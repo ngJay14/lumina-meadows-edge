@@ -37,6 +37,7 @@ const RemoteWarden = memo(function RemoteWarden({
   const downedBadgeRef = useRef<HTMLDivElement>(null);
   const attackCycleRef = useRef(0);
   const dodgeCycleRef = useRef(0);
+  const netVelRef = useRef(new THREE.Vector2(0, 0));
 
   // Cached DOM state refs to avoid 60Hz unnecessary style/text DOM mutations per player
   const lastCanSeeRef = useRef<boolean | null>(null);
@@ -76,12 +77,32 @@ const RemoteWarden = memo(function RemoteWarden({
     if (!rp || !groupRef.current) return;
 
     const dt = Math.min(rawDelta, 0.1);
+    const now = performance.now();
 
     const prevX = rp.currentPos.x;
     const prevZ = rp.currentPos.z;
-    rp.currentPos.x = THREE.MathUtils.damp(rp.currentPos.x, rp.targetPos.x, 16, dt);
-    rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, rp.targetPos.y, 16, dt);
-    rp.currentPos.z = THREE.MathUtils.damp(rp.currentPos.z, rp.targetPos.z, 16, dt);
+    const netVel = netVelRef.current;
+
+    // Velocity Dead-Reckoning + Smooth Spring Interpolation for silky 60-120 FPS teammate/opponent movement
+    rp.currentPos.x += netVel.x * dt;
+    rp.currentPos.z += netVel.y * dt;
+
+    const ageSec = Math.min(0.12, Math.max(0, (now - rp.receivedAt) / 1000));
+    const targetX = rp.targetPos.x + rp.velX * ageSec;
+    const targetZ = rp.targetPos.z + rp.velZ * ageSec;
+    const errDx = targetX - rp.currentPos.x;
+    const errDz = targetZ - rp.currentPos.z;
+
+    if (errDx * errDx + errDz * errDz > 30.25) {
+      rp.currentPos.set(targetX, rp.targetPos.y, targetZ);
+      netVel.set(rp.velX, rp.velZ);
+    } else {
+      rp.currentPos.x = THREE.MathUtils.damp(rp.currentPos.x, targetX, 15, dt);
+      rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, rp.targetPos.y, 16, dt);
+      rp.currentPos.z = THREE.MathUtils.damp(rp.currentPos.z, targetZ, 15, dt);
+      netVel.x = THREE.MathUtils.damp(netVel.x, rp.velX, 18, dt);
+      netVel.y = THREE.MathUtils.damp(netVel.y, rp.velZ, 18, dt);
+    }
 
     // Smoothly track currentYaw so Spectator POV camera glides smoothly behind the player
     const yawDiff = shortestAngleDelta(rp.currentYaw, rp.targetYaw);
@@ -124,8 +145,10 @@ const RemoteWarden = memo(function RemoteWarden({
       nameplateRef.current.style.display = canSee ? 'flex' : 'none';
     }
 
-    const moved =
+    const velSpeed = Math.hypot(netVel.x, netVel.y);
+    const corrSpeed =
       Math.hypot(rp.currentPos.x - prevX, rp.currentPos.z - prevZ) / Math.max(0.001, dt);
+    const moved = Math.max(velSpeed, corrSpeed * 0.78);
 
     if (rp.isAttacking) {
       attackCycleRef.current = (attackCycleRef.current + dt / 0.3) % 1;

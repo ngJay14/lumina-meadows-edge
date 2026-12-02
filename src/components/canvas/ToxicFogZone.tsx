@@ -204,8 +204,8 @@ export function ToxicFogZone() {
     const t = state.clock.elapsedTime;
     const currentFog = store.pvpFog;
 
-    // Host advances authoritative Toxic Fog timeline — accelerates automatically with fewer living players!
-    if (store.isHost && !store.pvpMatchEnded) {
+    // Host advances authoritative Toxic Fog timeline ONLY in fallback mode; in Server-Authoritative mode, Server drives fog!
+    if (store.isHost && !gameRefs.serverAuthoritativeSim && !store.pvpMatchEnded) {
       const livingPlayers = store.roomPlayers.filter((p) => p.alive !== false).length || 2;
       const speedMult = 1 / getFogTimeScaleForPlayers(livingPlayers);
       elapsedRef.current += dt * speedMult;

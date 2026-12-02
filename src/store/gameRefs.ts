@@ -22,6 +22,9 @@ export interface RemotePlayerRuntime {
   cloakColor: string;
   targetPos: THREE.Vector3;
   currentPos: THREE.Vector3;
+  velX: number;
+  velZ: number;
+  receivedAt: number;
   targetYaw: number;
   currentYaw: number;
   playerState: PlayerState;
@@ -57,8 +60,19 @@ export interface RemotePlayerRuntime {
 
 export interface EnemyNetTarget {
   pos: THREE.Vector3;
+  vx: number;
+  vz: number;
   yaw: number;
   state: EnemyState;
+  receivedAt: number;
+}
+
+export interface BossNetTarget {
+  pos: THREE.Vector3;
+  vx: number;
+  vz: number;
+  yaw: number;
+  receivedAt: number;
 }
 
 /**
@@ -164,9 +178,11 @@ export const gameRefs = {
   bossYaws: new Map<string, number>(),
   bossTargetPositions: new Map<string, THREE.Vector3>(),
   bossTargetYaws: new Map<string, number>(),
+  bossNetTargets: new Map<string, BossNetTarget>(),
   bossKnockbacks: new Map<string, THREE.Vector3>(),
   bossBurns: new Map<string, { until: number; lastTickAt: number; dps: number }>(),
 
+  serverAuthoritativeSim: false,
   enemyPositions: new Map<string, THREE.Vector3>(),
   enemyYaws: new Map<string, number>(),
   enemyStates: new Map<string, EnemyState>(),
@@ -174,6 +190,7 @@ export const gameRefs = {
   enemyKnockbacks: new Map<string, THREE.Vector3>(),
   enemyAiRuntime: new Map<string, EnemyAiRuntime>(),
   optimisticEnemyHitAt: new Map<string, number>(),
+  optimisticBossHitAt: new Map<string, number>(),
   lastHostAiFrameAt: 0,
 
   // Live telemetry for HUD FPS & Network Ping badge (zero React re-renders per frame!)

@@ -10,12 +10,14 @@ import { recordSoloMatchResult } from '../../net/dbClient';
 function buildLocalPlayerPacket(now: number) {
   const store = useGameStore.getState();
   const p = gameRefs.playerPosition;
+  const v = gameRefs.playerVelocity;
   return {
     position: [
       Number(p.x.toFixed(2)),
       Number(p.y.toFixed(2)),
       Number(p.z.toFixed(2)),
     ] as [number, number, number],
+    velocity: [Number(v.x.toFixed(2)), Number(v.z.toFixed(2))] as [number, number],
     yaw: Number(gameRefs.playerYaw.toFixed(3)),
     playerState: store.playerState,
     hp: store.player.currentHp,
@@ -232,9 +234,15 @@ export function NetworkSync() {
       }
     }
 
-    // Compact Host World Snapshot: 10Hz (100ms) delta snapshots + full keyframe every 2.5s or when player count changes
+    // Compact Host World Snapshot (legacy fallback only — disabled when Server-Authoritative 20Hz Sim is active!)
     const hasGuests = store.roomPlayers.length > 1;
-    if (store.isHost && store.started && hasGuests && now - lastWorldSyncRef.current >= 100) {
+    if (
+      !gameRefs.serverAuthoritativeSim &&
+      store.isHost &&
+      store.started &&
+      hasGuests &&
+      now - lastWorldSyncRef.current >= 100
+    ) {
       lastWorldSyncRef.current = now;
       const rosterChanged = store.roomPlayers.length !== lastPlayerCountRef.current;
       lastPlayerCountRef.current = store.roomPlayers.length;
@@ -245,7 +253,7 @@ export function NetworkSync() {
   };
 
   // Fallback heartbeat when tab is in background (where requestAnimationFrame/useFrame pauses):
-  // keeps Host Enemy AI running & world snapshots flowing so Guests ALWAYS get chased & attacked!
+  // keeps local player state flowing and (only in legacy Host-auth fallback) Host Enemy AI stepping.
   useEffect(() => {
     let lastBgStepAt = performance.now();
     const id = setInterval(() => {
@@ -254,6 +262,7 @@ export function NetworkSync() {
       const isMultiplayer = store.mode === 'COOP' || store.mode === 'PVP';
 
       if (
+        !gameRefs.serverAuthoritativeSim &&
         isMultiplayer &&
         store.isHost &&
         store.started &&

@@ -27,6 +27,7 @@ export const CLOAK_PRESETS = [
 
 export interface PlayerStatePacket {
   position: [number, number, number];
+  velocity?: [number, number];
   yaw: number;
   playerState: PlayerState;
   hp: number;
@@ -335,6 +336,9 @@ class MultiplayerClient {
           cloakColor: p.cloakColor,
           targetPos: spawn.clone(),
           currentPos: spawn.clone(),
+          velX: 0,
+          velZ: 0,
+          receivedAt: performance.now(),
           targetYaw: Math.PI,
           currentYaw: Math.PI,
           playerState: 'IDLE',
@@ -447,15 +451,23 @@ class MultiplayerClient {
 
         // Co-op drop-in join if already started
         if (room.started && roomMode === 'COOP' && !store.started) {
-          void store.launchWithGeneratedMap(
-            'COOP',
-            room.mapSeed,
-            undefined,
-            undefined,
-            room.players.length,
-            undefined,
-            roomDiff
-          );
+          const initialSim = (msg.initialSim as Record<string, unknown> | undefined) ?? null;
+          gameRefs.serverAuthoritativeSim = Boolean(msg.serverAuthoritative || initialSim);
+          void store
+            .launchWithGeneratedMap(
+              'COOP',
+              room.mapSeed,
+              undefined,
+              undefined,
+              room.players.length,
+              undefined,
+              roomDiff
+            )
+            .then(() => {
+              if (initialSim) {
+                useGameStore.getState().applyInitialServerSim(initialSim);
+              }
+            });
         }
         break;
       }
@@ -554,15 +566,28 @@ class MultiplayerClient {
 
         const mySpawn = store.myPlayerId ? room.spawns?.[store.myPlayerId] : undefined;
         const allSpawns = room.spawns ? Object.values(room.spawns) : [];
-        void store.launchWithGeneratedMap(
-          roomMode,
-          room.mapSeed,
-          mySpawn,
-          room.fogCenter,
-          room.players.length,
-          allSpawns,
-          roomDiff
-        );
+        const initialSim = (msg.initialSim as Record<string, unknown> | undefined) ?? null;
+        gameRefs.serverAuthoritativeSim = Boolean(msg.serverAuthoritative || initialSim);
+        void store
+          .launchWithGeneratedMap(
+            roomMode,
+            room.mapSeed,
+            mySpawn,
+            room.fogCenter,
+            room.players.length,
+            allSpawns,
+            roomDiff
+          )
+          .then(() => {
+            if (initialSim) {
+              useGameStore.getState().applyInitialServerSim(initialSim);
+            }
+          });
+        break;
+      }
+
+      case 'SIM_TICK': {
+        store.applyServerSimTick(msg);
         break;
       }
 
@@ -609,6 +634,8 @@ class MultiplayerClient {
         if (!pid || pid === store.myPlayerId) break;
         const pos = msg.position as [number, number, number] | undefined;
         if (!pos) break;
+        const vel = Array.isArray(msg.velocity) ? (msg.velocity as [number, number]) : null;
+        const nowRecv = performance.now();
 
         let rp = gameRefs.remotePlayers.get(pid);
         if (!rp) {
@@ -618,6 +645,9 @@ class MultiplayerClient {
             cloakColor: String(msg.cloakColor ?? '#2563eb'),
             targetPos: new THREE.Vector3(...pos),
             currentPos: new THREE.Vector3(...pos),
+            velX: vel ? Number(vel[0] ?? 0) : 0,
+            velZ: vel ? Number(vel[1] ?? 0) : 0,
+            receivedAt: nowRecv,
             targetYaw: Number(msg.yaw ?? Math.PI),
             currentYaw: Number(msg.yaw ?? Math.PI),
             playerState: (msg.playerState as PlayerState) ?? 'IDLE',
@@ -652,6 +682,9 @@ class MultiplayerClient {
           gameRefs.remotePlayers.set(pid, rp);
         } else {
           rp.targetPos.set(pos[0], pos[1], pos[2]);
+          rp.velX = vel ? Number(vel[0] ?? 0) : 0;
+          rp.velZ = vel ? Number(vel[1] ?? 0) : 0;
+          rp.receivedAt = nowRecv;
           rp.targetYaw = Number(msg.yaw ?? rp.targetYaw);
           rp.playerState = (msg.playerState as PlayerState) ?? rp.playerState;
           const nowTs = performance.now();
@@ -735,7 +768,7 @@ class MultiplayerClient {
 
     switch (ev) {
       case 'HIT_ENEMY': {
-        if (!store.isHost) break;
+        if (!store.isHost || gameRefs.serverAuthoritativeSim) break;
         store.applyAuthoritativeEnemyDamage(
           String(payload.enemyId),
           Number(payload.damage ?? 10),
@@ -748,7 +781,7 @@ class MultiplayerClient {
       }
 
       case 'HIT_BOSS': {
-        if (!store.isHost) break;
+        if (!store.isHost || gameRefs.serverAuthoritativeSim) break;
         store.applyAuthoritativeBossDamage(
           Number(payload.damage ?? 10),
           Boolean(payload.isCrit),
@@ -760,7 +793,7 @@ class MultiplayerClient {
       }
 
       case 'ENEMY_HP_SYNC': {
-        if (store.isHost) break;
+        if (store.isHost && !gameRefs.serverAuthoritativeSim) break;
         const localHurtUntil =
           Boolean(payload.isHurt) || Number(payload.hurtFlashUntil ?? 0) > 0
             ? performance.now() + 150
@@ -776,7 +809,7 @@ class MultiplayerClient {
       }
 
       case 'BOSS_HP_SYNC': {
-        if (store.isHost) break;
+        if (store.isHost && !gameRefs.serverAuthoritativeSim) break;
         const localBossHurtUntil =
           Boolean(payload.isHurt) || Number(payload.hurtFlashUntil ?? 0) > 0
             ? performance.now() + 150
@@ -947,9 +980,9 @@ class MultiplayerClient {
         const dps = Number(payload.dps ?? 6);
         if (kind === 'PLAYER') {
           store.applyLocalBurn(dur);
-        } else if (kind === 'ENEMY' && store.isHost && payload.targetId) {
+        } else if (kind === 'ENEMY' && store.isHost && !gameRefs.serverAuthoritativeSim && payload.targetId) {
           store.applyEnemyBurn(String(payload.targetId), dur, dps);
-        } else if (kind === 'BOSS' && store.isHost) {
+        } else if (kind === 'BOSS' && store.isHost && !gameRefs.serverAuthoritativeSim) {
           store.applyBossBurn(dur, dps, payload.bossId ? String(payload.bossId) : 'boss-1');
         }
         break;
@@ -969,7 +1002,7 @@ class MultiplayerClient {
       }
 
       case 'BOSS_ACTIVATE': {
-        if (store.isHost) {
+        if (store.isHost && !gameRefs.serverAuthoritativeSim) {
           store.activateBoss(payload.bossId ? String(payload.bossId) : 'boss-1');
         }
         break;
@@ -1025,13 +1058,14 @@ class MultiplayerClient {
 
       case 'LOOT_SPAWN': {
         const items = payload.items as DroppedItem[];
-        if (Array.isArray(items) && !store.isHost) {
+        if (Array.isArray(items) && (gameRefs.serverAuthoritativeSim || !store.isHost)) {
           store.mergeRemoteDroppedItems(items);
         }
         break;
       }
 
-      case 'LOOT_PICKUP': {
+      case 'LOOT_PICKUP':
+      case 'LOOT_REMOVED': {
         const itemId = String(payload.itemId ?? '');
         if (itemId) {
           store.removeDroppedItemById(itemId);

@@ -43,6 +43,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
   enemyRef.current = enemy;
 
   const guestPosRef = useRef(new THREE.Vector3(...enemy.position));
+  const netVelRef = useRef(new THREE.Vector2(0, 0));
   const yawRef = useRef(0);
   const aiStateRef = useRef<EnemyState>(enemy.state);
   const wolfPhaseRef = useRef(0);
@@ -149,9 +150,14 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
 
   useEffect(() => {
     const store = useGameStore.getState();
-    const isGuestNow = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
-    if (isGuestNow) {
-      guestPosRef.current.set(...enemy.position);
+    const useNetSim =
+      (store.mode === 'COOP' || store.mode === 'PVP') &&
+      (gameRefs.serverAuthoritativeSim || !store.isHost);
+    if (useNetSim) {
+      const net = gameRefs.enemyNetTargets.get(enemy.id);
+      if (net) guestPosRef.current.copy(net.pos);
+      else guestPosRef.current.set(...enemy.position);
+      netVelRef.current.set(net?.vx ?? 0, net?.vz ?? 0);
       gameRefs.enemyPositions.set(enemy.id, guestPosRef.current);
     } else {
       getOrCreateEnemyRuntime(enemy);
@@ -163,27 +169,39 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     };
   }, [enemy.id]);
 
-  // Only snap back to spawn on Host respawn (DEAD -> PATROL), NEVER on Guest snapshots!
+  // Snap cleanly on respawn (DEAD -> PATROL) for both Local AI and Server-Authoritative Sim
   useEffect(() => {
     const store = useGameStore.getState();
-    const isGuestNow = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
+    const useNetSim =
+      (store.mode === 'COOP' || store.mode === 'PVP') &&
+      (gameRefs.serverAuthoritativeSim || !store.isHost);
     const justRespawned = prevStateRef.current === 'DEAD' && enemy.state === 'PATROL';
     prevStateRef.current = enemy.state;
 
-    if (!isGuestNow && justRespawned) {
-      const rt = getOrCreateEnemyRuntime(enemy);
-      rt.pos.set(...enemy.spawnPos);
-      rt.vel.set(0, 0);
-      rt.aiState = 'PATROL';
-      rt.stateTimer = 0;
+    if (justRespawned) {
+      if (useNetSim) {
+        const net = gameRefs.enemyNetTargets.get(enemy.id);
+        if (net) guestPosRef.current.copy(net.pos);
+        else guestPosRef.current.set(...enemy.spawnPos);
+        netVelRef.current.set(0, 0);
+      } else {
+        const rt = getOrCreateEnemyRuntime(enemy);
+        rt.pos.set(...enemy.spawnPos);
+        rt.vel.set(0, 0);
+        rt.aiState = 'PATROL';
+        rt.stateTimer = 0;
+      }
     }
   }, [enemy.id, enemy.state]);
 
   useEffect(() => {
     const store = useGameStore.getState();
-    const isGuestNow = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
-    if (isGuestNow) {
+    const useNetSim =
+      (store.mode === 'COOP' || store.mode === 'PVP') &&
+      (gameRefs.serverAuthoritativeSim || !store.isHost);
+    if (useNetSim) {
       guestPosRef.current.set(...enemy.position);
+      netVelRef.current.set(0, 0);
       gameRefs.enemyPositions.set(enemy.id, guestPosRef.current);
     } else {
       const rt = getOrCreateEnemyRuntime(enemy);
@@ -202,16 +220,18 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     }
 
     const now = performance.now();
-    const isGuest = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
+    const useNetSim =
+      (store.mode === 'COOP' || store.mode === 'PVP') &&
+      (gameRefs.serverAuthoritativeSim || !store.isHost);
     const dt = Math.min(rawDelta, 0.1);
     const t = state.clock.elapsedTime;
 
-    if (!isGuest) {
+    if (!useNetSim) {
       gameRefs.lastHostAiFrameAt = now;
     }
 
     if (enemy.state === 'DEAD') {
-      if (!isGuest && store.started) {
+      if (!useNetSim && store.started) {
         stepHostEnemyAi(enemy, dt, now, t, store);
       }
       return;
@@ -229,8 +249,9 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     let pos: THREE.Vector3;
     let movingSpeed = 0;
 
-    if (isGuest) {
+    if (useNetSim) {
       pos = guestPosRef.current;
+      const netVel = netVelRef.current;
       if (gameRefs.enemyPositions.get(enemy.id) !== pos) {
         gameRefs.enemyPositions.set(enemy.id, pos);
       }
@@ -238,12 +259,32 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
       if (net) {
         const prevX = pos.x;
         const prevZ = pos.z;
-        pos.x = THREE.MathUtils.damp(pos.x, net.pos.x, 14, dt);
-        pos.y = THREE.MathUtils.damp(pos.y, net.pos.y, 14, dt);
-        pos.z = THREE.MathUtils.damp(pos.z, net.pos.z, 14, dt);
+        // Velocity Dead-Reckoning + Smooth Spring Interpolation (silky 60-120 FPS between 20Hz server ticks!)
+        pos.x += netVel.x * dt;
+        pos.z += netVel.y * dt;
+
+        const ageSec = Math.min(0.14, Math.max(0, (now - net.receivedAt) / 1000));
+        const targetX = net.pos.x + net.vx * ageSec;
+        const targetZ = net.pos.z + net.vz * ageSec;
+        const dx = targetX - pos.x;
+        const dz = targetZ - pos.z;
+
+        if (dx * dx + dz * dz > 20.25) {
+          pos.set(targetX, net.pos.y, targetZ);
+          netVel.set(net.vx, net.vz);
+        } else {
+          pos.x = THREE.MathUtils.damp(pos.x, targetX, 13, dt);
+          pos.y = THREE.MathUtils.damp(pos.y, net.pos.y, 13, dt);
+          pos.z = THREE.MathUtils.damp(pos.z, targetZ, 13, dt);
+          netVel.x = THREE.MathUtils.damp(netVel.x, net.vx, 18, dt);
+          netVel.y = THREE.MathUtils.damp(netVel.y, net.vz, 18, dt);
+        }
+
         yawRef.current = net.yaw;
         aiStateRef.current = net.state;
-        movingSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
+        const velSpeed = Math.hypot(netVel.x, netVel.y);
+        const corrSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
+        movingSpeed = Math.max(velSpeed, corrSpeed * 0.72);
       }
     } else {
       const rt = stepHostEnemyAi(enemy, dt, now, t, store);

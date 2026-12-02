@@ -205,20 +205,48 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     if (now < gameRefs.hitStopUntil) return;
 
     const isMultiplayer = store.mode === 'COOP' || store.mode === 'PVP';
-    const isGuest = isMultiplayer && !store.isHost;
+    const useNetSim = isMultiplayer && (gameRefs.serverAuthoritativeSim || !store.isHost);
     let movingSpeed = 0;
 
-    if (isGuest) {
+    if (useNetSim) {
       const prevX = pos.x;
       const prevZ = pos.z;
-      const netTarget = gameRefs.bossTargetPositions.get(bossId) ?? gameRefs.bossTargetPos;
-      const netYaw = gameRefs.bossTargetYaws.get(bossId) ?? gameRefs.bossTargetYaw;
-      pos.x = THREE.MathUtils.damp(pos.x, netTarget.x, 12, dt);
-      pos.y = THREE.MathUtils.damp(pos.y, netTarget.y, 12, dt);
-      pos.z = THREE.MathUtils.damp(pos.z, netTarget.z, 12, dt);
-      yawRef.current = netYaw;
-      syncBossPos();
-      movingSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
+      const bNet = gameRefs.bossNetTargets.get(bossId);
+      if (bNet) {
+        // Velocity Dead-Reckoning + Smooth Spring Interpolation (silky 60-120 FPS for BOTH Host and Guest!)
+        pos.x += velRef.current.x * dt;
+        pos.z += velRef.current.y * dt;
+
+        const ageSec = Math.min(0.14, Math.max(0, (now - bNet.receivedAt) / 1000));
+        const targetX = bNet.pos.x + bNet.vx * ageSec;
+        const targetZ = bNet.pos.z + bNet.vz * ageSec;
+        const dx = targetX - pos.x;
+        const dz = targetZ - pos.z;
+        if (dx * dx + dz * dz > 25) {
+          pos.set(targetX, bNet.pos.y, targetZ);
+          velRef.current.set(bNet.vx, bNet.vz);
+        } else {
+          pos.x = THREE.MathUtils.damp(pos.x, targetX, 12, dt);
+          pos.y = THREE.MathUtils.damp(pos.y, bNet.pos.y, 12, dt);
+          pos.z = THREE.MathUtils.damp(pos.z, targetZ, 12, dt);
+          velRef.current.x = THREE.MathUtils.damp(velRef.current.x, bNet.vx, 16, dt);
+          velRef.current.y = THREE.MathUtils.damp(velRef.current.y, bNet.vz, 16, dt);
+        }
+        yawRef.current = bNet.yaw;
+        syncBossPos();
+        const velSpeed = Math.hypot(velRef.current.x, velRef.current.y);
+        const corrSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
+        movingSpeed = Math.max(velSpeed, corrSpeed * 0.72);
+      } else {
+        const netTarget = gameRefs.bossTargetPositions.get(bossId) ?? gameRefs.bossTargetPos;
+        const netYaw = gameRefs.bossTargetYaws.get(bossId) ?? gameRefs.bossTargetYaw;
+        pos.x = THREE.MathUtils.damp(pos.x, netTarget.x, 12, dt);
+        pos.y = THREE.MathUtils.damp(pos.y, netTarget.y, 12, dt);
+        pos.z = THREE.MathUtils.damp(pos.z, netTarget.z, 12, dt);
+        yawRef.current = netYaw;
+        syncBossPos();
+        movingSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
+      }
 
       if (slamFillRef.current && b.currentSkill === 'GROUND_SLAM') {
         const pulse = 0.55 + 0.4 * Math.sin(t * 9);
@@ -609,13 +637,13 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     }
 
     const isTelegraphSlam =
-      (!isGuest && aiPhaseRef.current === 'TELEGRAPH' && skillRef.current === 'GROUND_SLAM') ||
-      (isGuest && b.currentSkill === 'GROUND_SLAM');
+      (!useNetSim && aiPhaseRef.current === 'TELEGRAPH' && skillRef.current === 'GROUND_SLAM') ||
+      (useNetSim && b.currentSkill === 'GROUND_SLAM');
     const isTelegraphMire =
-      (!isGuest && aiPhaseRef.current === 'TELEGRAPH' && skillRef.current === 'MIRE_SPIT') ||
-      (isGuest && b.currentSkill === 'MIRE_SPIT');
+      (!useNetSim && aiPhaseRef.current === 'TELEGRAPH' && skillRef.current === 'MIRE_SPIT') ||
+      (useNetSim && b.currentSkill === 'MIRE_SPIT');
     const isTelegraphAny =
-      (!isGuest && aiPhaseRef.current === 'TELEGRAPH') || (isGuest && b.currentSkill !== 'NONE');
+      (!useNetSim && aiPhaseRef.current === 'TELEGRAPH') || (useNetSim && b.currentSkill !== 'NONE');
     const isSlammingDown = now < slamFollowThroughUntilRef.current;
 
     // Crossfade THREE.AnimationMixer across IDLE <-> RUN <-> ATTACK

@@ -21,6 +21,7 @@ import {
   upsertActiveRoom,
   upsertPlayerProfile,
 } from './db.mjs';
+import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -562,6 +563,7 @@ export function startMultiplayerServer(port = PORT) {
       const winnerId = living[0]?.id ?? null;
       const winnerName = living[0]?.name ?? 'Không có';
       const leaderboard = buildLeaderboard(room);
+      room.sim?.stop();
       broadcastRoom(room, {
         type: 'PVP_MATCH_ENDED',
         winnerId,
@@ -595,6 +597,8 @@ export function startMultiplayerServer(port = PORT) {
     markRoomListDirty();
 
     if (room.players.size === 0) {
+      room.sim?.stop();
+      room.sim = null;
       rooms.delete(room.code);
       // Room has no members left -> delete room & transient room data from PostgreSQL immediately!
       void deleteClosedRoomFromDb(room.code);
@@ -880,6 +884,8 @@ export function startMultiplayerServer(port = PORT) {
         room.players.size === 0 ||
         (room.lastActivityAt && now - room.lastActivityAt > STALE_ROOM_IDLE_MS)
       ) {
+        room.sim?.stop();
+        room.sim = null;
         rooms.delete(code);
         void deleteClosedRoomFromDb(code);
         markRoomListDirty();
@@ -1146,7 +1152,11 @@ export function startMultiplayerServer(port = PORT) {
             type: 'ROOM_JOINED',
             playerId: client.id,
             room: serialized,
+            initialSim: room.sim ? room.sim.getInitialRosterPayload() : null,
           });
+          if (room.sim) {
+            room.sim.syncEnemiesToTotalPlayerLevel();
+          }
 
           broadcastRoom(
             room,
@@ -1237,10 +1247,50 @@ export function startMultiplayerServer(port = PORT) {
             room.fogCenter = [0, 0];
           }
 
+          // Initialize player live coords for Server-Authoritative 20Hz Simulation
+          for (const p of room.players.values()) {
+            const sp = room.spawns[p.id];
+            p.x = sp ? sp[0] : 0;
+            p.z = sp ? sp[2] : 29;
+            p.vx = 0;
+            p.vz = 0;
+            p.playerState = 'IDLE';
+            p.isDowned = false;
+            p.inForge = false;
+          }
+
+          room.sim?.stop();
+          room.sim = new RoomSimulation(room, {
+            broadcastRoom,
+            sendToPlayer: (rm, pid, payload) => {
+              const target = rm.players.get(pid);
+              if (target) sendJson(target.ws, payload);
+            },
+            broadcastStatsUpdate: (rm) => {
+              broadcastRoom(rm, {
+                type: 'PVP_STATS_UPDATE',
+                room: serializeRoom(rm),
+                leaderboard: buildLeaderboard(rm),
+              });
+            },
+            onCoopVictory: (rm) => {
+              rm.matchEnded = true;
+              syncActiveRoomToDb(rm);
+              persistRoomMatchAsync(rm, {
+                winnerName: 'Đội Co-op',
+                victory: true,
+              });
+            },
+          });
+          const initialSim = room.sim.getInitialRosterPayload();
+          room.sim.start();
+
           broadcastRoom(room, {
             type: 'GAME_STARTED',
             room: serializeRoom(room),
             leaderboard: buildLeaderboard(room),
+            initialSim,
+            serverAuthoritative: true,
           });
           break;
         }
@@ -1352,9 +1402,25 @@ export function startMultiplayerServer(port = PORT) {
           if (!member) break;
           room.lastActivityAt = now;
 
+          if (Array.isArray(msg.position) && msg.position.length >= 3) {
+            member.x = Number(msg.position[0]) || 0;
+            member.z = Number(msg.position[2]) || 0;
+          }
+          if (Array.isArray(msg.velocity) && msg.velocity.length >= 2) {
+            member.vx = Number(msg.velocity[0]) || 0;
+            member.vz = Number(msg.velocity[1]) || 0;
+          }
+          if (typeof msg.playerState === 'string') member.playerState = msg.playerState;
+          member.isDowned = Boolean(msg.isDowned);
+          member.inForge = Boolean(msg.inForge);
+
+          const prevLv = member.level;
           if (typeof msg.hp === 'number') member.hp = msg.hp;
           if (typeof msg.maxHp === 'number') member.maxHp = msg.maxHp;
           if (typeof msg.level === 'number') member.level = msg.level;
+          if (member.level !== prevLv && room.sim) {
+            room.sim.syncEnemiesToTotalPlayerLevel();
+          }
           if (typeof msg.damageDealt === 'number' && Number.isFinite(msg.damageDealt)) {
             member.damageDealt = Math.max(member.damageDealt ?? 0, Math.round(msg.damageDealt));
           }
@@ -1383,6 +1449,7 @@ export function startMultiplayerServer(port = PORT) {
               name: member.name,
               cloakColor: member.cloakColor,
               position: msg.position,
+              velocity: msg.velocity,
               yaw: msg.yaw,
               playerState: msg.playerState,
               hp: member.hp,
@@ -1435,6 +1502,70 @@ export function startMultiplayerServer(port = PORT) {
           const room = rooms.get(client.roomCode);
           if (!room) break;
           room.lastActivityAt = now;
+
+          // Server-Authoritative Simulation Event Handling (1x RTT for Host & Guests equally!)
+          if (room.sim) {
+            const p = msg.payload || {};
+            if (msg.event === 'HIT_ENEMY') {
+              room.sim.applyEnemyDamage(
+                String(p.enemyId || ''),
+                Number(p.damage ?? 10),
+                Boolean(p.isCrit),
+                p.knockbackDir,
+                Number(p.knockbackStrength ?? 6.2),
+                client.id
+              );
+              break;
+            }
+            if (msg.event === 'HIT_BOSS') {
+              room.sim.applyBossDamage(
+                p.bossId ? String(p.bossId) : 'boss-1',
+                Number(p.damage ?? 10),
+                Boolean(p.isCrit),
+                p.knockbackDir,
+                client.id
+              );
+              break;
+            }
+            if (msg.event === 'BOSS_ACTIVATE') {
+              room.sim.activateBoss(p.bossId ? String(p.bossId) : 'boss-1');
+              break;
+            }
+            if (msg.event === 'WEAPON_ART_BURN' && (p.targetKind === 'ENEMY' || p.targetKind === 'BOSS')) {
+              if (p.targetKind === 'ENEMY' && p.targetId) {
+                room.sim.applyEnemyBurn(String(p.targetId), Number(p.durationMs ?? 3000), Number(p.dps ?? 6));
+              } else if (p.targetKind === 'BOSS') {
+                room.sim.applyBossBurn(p.bossId ? String(p.bossId) : 'boss-1', Number(p.durationMs ?? 3000), Number(p.dps ?? 6));
+              }
+              break;
+            }
+            if (msg.event === 'TRIGGER_BEAR_TRAP' && p.victimKind === 'ENEMY' && p.victimId) {
+              room.sim.rootEnemy(String(p.victimId), 2000);
+            }
+            if (msg.event === 'LOOT_PICKUP' && p.itemId) {
+              if (!room.sim.claimLoot(String(p.itemId))) {
+                // Already picked up by someone else -> still tell sender to remove local visual
+                sendJson(ws, {
+                  type: 'GAME_EVENT',
+                  senderId: 'SERVER',
+                  event: 'LOOT_REMOVED',
+                  payload: { itemId: String(p.itemId) },
+                });
+                break;
+              }
+              broadcastRoom(
+                room,
+                {
+                  type: 'GAME_EVENT',
+                  senderId: client.id,
+                  event: 'LOOT_REMOVED',
+                  payload: { itemId: String(p.itemId) },
+                },
+                client.id
+              );
+              break;
+            }
+          }
 
           if (msg.event === 'PVP_HIT_PLAYER' && msg.targetId) {
             const targetMember = room.players.get(String(msg.targetId));

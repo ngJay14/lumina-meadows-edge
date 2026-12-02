@@ -88,7 +88,7 @@ export function LightingAndSky() {
     const store = useGameStore.getState();
     const shrineLit = store.shrineLit;
     const isPvp = store.mode === 'PVP';
-    const isHostOrSolo = store.mode === 'SOLO' || store.isHost;
+    const isHostOrSolo = store.mode === 'SOLO' || (store.isHost && !gameRefs.serverAuthoritativeSim);
 
     // 1. Host / Solo Authoritative Day/Night Cycle Clock
     if (store.started && !store.pvpMatchEnded && isHostOrSolo) {
