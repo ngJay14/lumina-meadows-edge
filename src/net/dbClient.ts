@@ -1,0 +1,390 @@
+const PROFILE_ID_STORAGE_KEY = 'lumina_profile_id_v1';
+const AUTH_TOKEN_STORAGE_KEY = 'lumina_auth_token_v1';
+
+export interface PersistentPlayerProfile {
+  profileId: string;
+  username: string | null;
+  isRegistered: boolean;
+  displayName: string;
+  cloakColor: string;
+  language: string;
+  matchesPlayed: number;
+  pvpWins: number;
+  coopWins: number;
+  soloWins: number;
+  totalKills: number;
+  totalDeaths: number;
+  totalAssists: number;
+  totalMobKills: number;
+  totalDamageDealt: number;
+  totalDamageTaken: number;
+  totalHealingDone: number;
+  highestLevel: number;
+  bestScore: number;
+  lastLoginAt?: string | null;
+  updatedAt?: string;
+}
+
+export interface PersistentMatchParticipant {
+  profileId: string | null;
+  playerName: string;
+  cloakColor: string;
+  level: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  mobKills: number;
+  damageDealt: number;
+  damageTaken: number;
+  healingDone: number;
+  placement: number | null;
+  deathCause: string | null;
+  won: boolean;
+}
+
+export interface PersistentMatchRecord {
+  id: number;
+  roomCode: string | null;
+  mode: 'SOLO' | 'COOP' | 'PVP' | string;
+  difficultyPreset: string;
+  playerCount: number;
+  winnerName: string | null;
+  victory: boolean;
+  durationSec: number;
+  endedAt: string;
+  participants: PersistentMatchParticipant[];
+}
+
+export interface ServerHealthSnapshot {
+  ok: boolean;
+  activeRooms: number;
+  maxRooms: number;
+  onlinePlayers: number;
+  uptimeSec: number;
+  memoryMb: number;
+  db: {
+    connected: boolean;
+    database: string;
+    poolTotal: number;
+    poolIdle: number;
+    poolWaiting: number;
+    lastError: string | null;
+  };
+}
+
+export interface AuthResult {
+  ok: boolean;
+  token?: string;
+  user?: PersistentPlayerProfile;
+  code?: string;
+  error?: string;
+}
+
+let cachedGuestProfileId: string | null = null;
+let activeAuthUser: PersistentPlayerProfile | null = null;
+const authListeners = new Set<(user: PersistentPlayerProfile | null) => void>();
+
+export function subscribeAuthUser(
+  listener: (user: PersistentPlayerProfile | null) => void
+): () => void {
+  authListeners.add(listener);
+  return () => {
+    authListeners.delete(listener);
+  };
+}
+
+function setActiveAuthUser(user: PersistentPlayerProfile | null): void {
+  activeAuthUser = user;
+  for (const fn of authListeners) {
+    fn(user);
+  }
+}
+
+export function getActiveAuthUser(): PersistentPlayerProfile | null {
+  return activeAuthUser;
+}
+
+export function getStoredAuthToken(): string | null {
+  try {
+    const t = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return t && t.length >= 32 ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function buildAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const token = getStoredAuthToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+/**
+ * Generates or retrieves the local browser guest profile ID.
+ */
+export function getGuestProfileId(): string {
+  if (cachedGuestProfileId) return cachedGuestProfileId;
+  try {
+    const existing = window.localStorage.getItem(PROFILE_ID_STORAGE_KEY);
+    if (existing && existing.length >= 6) {
+      cachedGuestProfileId = existing;
+      return existing;
+    }
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    const next = `w_${rand}`;
+    window.localStorage.setItem(PROFILE_ID_STORAGE_KEY, next);
+    cachedGuestProfileId = next;
+    return next;
+  } catch {
+    cachedGuestProfileId = `w_${Date.now().toString(36)}`;
+    return cachedGuestProfileId;
+  }
+}
+
+/**
+ * Returns the authenticated user's profileId when signed in,
+ * or falls back cleanly to the browser's guest profileId.
+ */
+export function getOrCreateProfileId(): string {
+  return activeAuthUser?.profileId ?? getGuestProfileId();
+}
+
+export async function registerAccount(payload: {
+  username: string;
+  password: string;
+  displayName: string;
+  cloakColor: string;
+  language: string;
+}): Promise<AuthResult> {
+  try {
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        guestProfileId: getGuestProfileId(),
+      }),
+    });
+    const data = (await res.json()) as AuthResult;
+    if (data.ok && data.token && data.user) {
+      storeAuthToken(data.token);
+      setActiveAuthUser(data.user);
+    }
+    return data;
+  } catch {
+    return { ok: false, error: 'Không thể kết nối tới server đăng ký.' };
+  }
+}
+
+export async function loginAccount(payload: {
+  username: string;
+  password: string;
+}): Promise<AuthResult> {
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as AuthResult;
+    if (data.ok && data.token && data.user) {
+      storeAuthToken(data.token);
+      setActiveAuthUser(data.user);
+    }
+    return data;
+  } catch {
+    return { ok: false, error: 'Không thể kết nối tới server đăng nhập.' };
+  }
+}
+
+export async function fetchAuthMe(): Promise<{
+  dbConnected: boolean;
+  authenticated: boolean;
+  user: PersistentPlayerProfile | null;
+}> {
+  const token = getStoredAuthToken();
+  if (!token) {
+    setActiveAuthUser(null);
+    return { dbConnected: true, authenticated: false, user: null };
+  }
+  try {
+    const res = await fetch('/api/auth/me', {
+      cache: 'no-store',
+      headers: buildAuthHeaders(),
+    });
+    if (!res.ok) {
+      return { dbConnected: false, authenticated: false, user: null };
+    }
+    const data = await res.json();
+    const user = (data.user as PersistentPlayerProfile) ?? null;
+    if (!user && data.dbConnected) {
+      // Token expired or revoked -> clear locally
+      storeAuthToken(null);
+    }
+    setActiveAuthUser(user);
+    return {
+      dbConnected: Boolean(data.dbConnected),
+      authenticated: Boolean(user),
+      user,
+    };
+  } catch {
+    return { dbConnected: false, authenticated: false, user: null };
+  }
+}
+
+export async function logoutAccount(): Promise<void> {
+  const token = getStoredAuthToken();
+  storeAuthToken(null);
+  setActiveAuthUser(null);
+  if (!token) return;
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // ignore network error on logout
+  }
+}
+
+export async function fetchServerHealth(): Promise<ServerHealthSnapshot | null> {
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (!res.ok) return null;
+    return (await res.json()) as ServerHealthSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncPlayerProfileToDb(payload: {
+  displayName: string;
+  cloakColor: string;
+  language: string;
+}): Promise<PersistentPlayerProfile | null> {
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        profileId: getOrCreateProfileId(),
+        ...payload,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const profile = (data.profile as PersistentPlayerProfile) ?? null;
+    if (profile && activeAuthUser && profile.profileId === activeAuthUser.profileId) {
+      setActiveAuthUser(profile);
+    }
+    return profile;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMyProfile(): Promise<{
+  dbConnected: boolean;
+  profile: PersistentPlayerProfile | null;
+}> {
+  if (getStoredAuthToken()) {
+    const me = await fetchAuthMe();
+    if (me.user) {
+      return { dbConnected: me.dbConnected, profile: me.user };
+    }
+  }
+  try {
+    const res = await fetch(`/api/profile/${encodeURIComponent(getOrCreateProfileId())}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return { dbConnected: false, profile: null };
+    const data = await res.json();
+    return {
+      dbConnected: Boolean(data.dbConnected),
+      profile: (data.profile as PersistentPlayerProfile) ?? null,
+    };
+  } catch {
+    return { dbConnected: false, profile: null };
+  }
+}
+
+export async function fetchLeaderboard(
+  mode: 'ALL' | 'PVP' | 'COOP' | 'SOLO' = 'ALL',
+  limit = 20
+): Promise<{ dbConnected: boolean; entries: PersistentPlayerProfile[] }> {
+  try {
+    const res = await fetch(`/api/leaderboard?mode=${mode}&limit=${limit}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return { dbConnected: false, entries: [] };
+    const data = await res.json();
+    return {
+      dbConnected: Boolean(data.dbConnected),
+      entries: Array.isArray(data.entries) ? data.entries : [],
+    };
+  } catch {
+    return { dbConnected: false, entries: [] };
+  }
+}
+
+export async function fetchMatchHistory(
+  onlyMine = false,
+  limit = 15
+): Promise<{ dbConnected: boolean; matches: PersistentMatchRecord[] }> {
+  try {
+    const query = onlyMine
+      ? `/api/matches?profileId=${encodeURIComponent(getOrCreateProfileId())}&limit=${limit}`
+      : `/api/matches?limit=${limit}`;
+    const res = await fetch(query, { cache: 'no-store' });
+    if (!res.ok) return { dbConnected: false, matches: [] };
+    const data = await res.json();
+    return {
+      dbConnected: Boolean(data.dbConnected),
+      matches: Array.isArray(data.matches) ? data.matches : [],
+    };
+  } catch {
+    return { dbConnected: false, matches: [] };
+  }
+}
+
+export async function recordSoloMatchResult(payload: {
+  playerName: string;
+  cloakColor: string;
+  difficultyPreset: string;
+  victory: boolean;
+  durationSec: number;
+  level: number;
+  deaths: number;
+  mobKills: number;
+  damageDealt: number;
+  damageTaken: number;
+  healingDone: number;
+  deathCause: string | null;
+}): Promise<void> {
+  try {
+    await fetch('/api/matches/solo', {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        profileId: getOrCreateProfileId(),
+        ...payload,
+      }),
+    });
+  } catch {
+    // non-fatal when offline
+  }
+}

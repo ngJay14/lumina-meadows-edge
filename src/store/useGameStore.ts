@@ -1,0 +1,4628 @@
+import { create } from 'zustand';
+import * as THREE from 'three';
+import {
+  AirdropChestEntity,
+  BearTrapEntity,
+  BossArena,
+  BossEntity,
+  BossMudPuddle,
+  BossSkill,
+  ChatMessage,
+  ConnectionStatus,
+  DifficultyConfig,
+  DroppedItem,
+  EnemyEntity,
+  EnemyState,
+  ExplosivePodEntity,
+  FloatingDamage,
+  GameMode,
+  KillFeedItem,
+  MeshVfxEntity,
+  PerkId,
+  PlayerKdaEntry,
+  PlayerMatchStats,
+  PlayerState,
+  PlayerStats,
+  ProjectileEntity,
+  PublicRoomInfo,
+  RingVfx,
+  RoomMode,
+  RoomPlayerMeta,
+  SlashVfx,
+  SmokeCloudEntity,
+  SpectatorCameraMode,
+  TacticalItemKind,
+  ToxicFogState,
+  WeaponData,
+  WindShrineEntity,
+  WorldNetSnapshot,
+  ZoneId,
+} from '../types/game';
+import {
+  createLegendaryDrop,
+  rollAirdropWeaponDrop,
+  rollMobWeaponDrop,
+  STARTER_BOW,
+  STARTER_MELEE,
+  WEAPON_POOL,
+} from '../data/weapons';
+import {
+  FORGE_UPGRADE_COSTS,
+  MAX_TORCHES,
+  PERK_CATALOG,
+  PERK_LEVEL_MILESTONES,
+  rollPerkChoices,
+  SHOP_PRICES,
+  TORCH_DURATION_MS,
+} from '../data/perks';
+import {
+  computeScaledEnemyStats,
+  createDistributedEnemies,
+  createEnemyFromSpawn,
+  createPvpInitialEnemies,
+  ENEMY_TEMPLATES,
+  INITIAL_ENEMY_SPAWNS,
+} from '../data/enemies';
+import {
+  generateDynamicWorldAsync,
+  generateTutorialWorldBundle,
+  getActiveBossArenas,
+  getActiveExplosivePods,
+  getActiveWindShrines,
+  getBushIdAt,
+  getWorldHalfSizeForPlayers,
+  PLAYER_SPAWN,
+  setActiveSmokeCloudsForStealth,
+  SHRINE_CENTER,
+  STEALTH_BREAK_DURATION_MS,
+} from '../data/worldLayout';
+import {
+  computeScaledBossStats,
+  DIFFICULTY_PRESETS,
+  loadSavedDifficulty,
+  sanitizeDifficultyConfig,
+  saveDifficulty,
+} from '../data/difficulty';
+import {
+  hasCompletedTutorial,
+  Language,
+  loadSavedLanguage,
+  markTutorialCompleted,
+  PERK_TEXT_I18N,
+  saveLanguage,
+  TUTORIAL_LANDMARKS,
+  TUTORIAL_STEPS,
+} from '../i18n/translations';
+import { gameRefs, triggerCameraShake, triggerHitStop } from './gameRefs';
+import { soundEngine } from '../utils/audio';
+import { multiplayerClient } from '../net/multiplayerClient';
+import {
+  cycleGraphicsQuality,
+  getDefaultGraphicsQuality,
+  GraphicsQuality,
+  saveGraphicsQuality,
+} from '../utils/graphicsQuality';
+
+export const PVP_MAX_LEVEL = 15;
+export const SPAWN_PROTECTION_MS = 5000;
+
+function pushImmediatePlayerState(state: GameStoreState): void {
+  if ((state.mode !== 'COOP' && state.mode !== 'PVP') || !state.roomCode) return;
+  const now = performance.now();
+  const p = gameRefs.playerPosition;
+  multiplayerClient.sendPlayerState({
+    position: [
+      Number(p.x.toFixed(2)),
+      Number(p.y.toFixed(2)),
+      Number(p.z.toFixed(2)),
+    ],
+    yaw: Number(gameRefs.playerYaw.toFixed(3)),
+    playerState: state.playerState,
+    hp: state.player.currentHp,
+    maxHp: state.player.maxHp,
+    level: state.player.level,
+    meleeColor: state.player.equippedMelee.colorHex,
+    meleeType: state.player.equippedMelee.type,
+    meleeRarity: state.player.equippedMelee.rarity,
+    bowColor: state.player.equippedBow.colorHex,
+    isAttacking: gameRefs.isAttackingLocal,
+    usingBow: gameRefs.usingBowLocal,
+    isDodging: gameRefs.isInvincible,
+    comboStep: state.comboStep,
+    hurtFlash: now < gameRefs.playerHurtFlashUntil,
+    stealthBroken: now < gameRefs.stealthBrokenUntil,
+    isSpawnProtected: now < gameRefs.spawnProtectionUntil,
+    isDowned: state.playerState === 'DOWNED',
+    downedRemainingSec:
+      state.playerState === 'DOWNED' && gameRefs.downedUntil > now
+        ? Number(((gameRefs.downedUntil - now) / 1000).toFixed(1))
+        : 0,
+    isRooted: now < gameRefs.rootedUntil,
+    hasWindBuff: now < gameRefs.windBuffUntil || now < gameRefs.windStepUntil,
+    torchActive: now < gameRefs.torchUntil,
+    inForge: state.forgeOpen || state.pendingPerkChoices.length > 0,
+    damageDealt: gameRefs.matchDamageDealt,
+    damageTaken: gameRefs.matchDamageTaken,
+    healingDone: gameRefs.matchHealingDone,
+    deaths: gameRefs.matchDeaths,
+    deathCause: gameRefs.deathCause,
+  });
+}
+
+function createInitialMatchStats(): PlayerMatchStats {
+  return {
+    damageDealt: 0,
+    damageTaken: 0,
+    healingDone: 0,
+    deaths: 0,
+    deathCause: null,
+  };
+}
+
+function resetLocalMatchStatsRefs(): PlayerMatchStats {
+  gameRefs.matchDamageDealt = 0;
+  gameRefs.matchDamageTaken = 0;
+  gameRefs.matchHealingDone = 0;
+  gameRefs.matchDeaths = 0;
+  gameRefs.lastDamageSource = null;
+  gameRefs.deathCause = null;
+  return createInitialMatchStats();
+}
+
+export function calcExpToNextLevel(level: number): number {
+  return Math.floor(100 * Math.pow(level, 1.5));
+}
+
+function createInitialPlayerStats(): PlayerStats {
+  return {
+    level: 1,
+    exp: 0,
+    expToNextLevel: calcExpToNextLevel(1),
+    maxHp: 100,
+    currentHp: 100,
+    baseAttack: 15,
+    defense: 2,
+    moveSpeed: 6.0,
+    critChance: 0.1,
+    critMultiplier: 1.5,
+    embers: 0,
+    potions: 2,
+    arrows: 15,
+    maxArrows: 15,
+    torches: 0,
+    maxTorches: MAX_TORCHES,
+    equippedMelee: STARTER_MELEE,
+    equippedBow: STARTER_BOW,
+    inventory: [STARTER_MELEE, STARTER_BOW],
+    tacticalItems: [],
+    perks: [],
+  };
+}
+
+function createBossForArena(
+  arena: BossArena,
+  totalArenas: number,
+  partySize: number,
+  difficulty: DifficultyConfig
+): BossEntity {
+  const stats = computeScaledBossStats(partySize, difficulty);
+  const spawnX = arena.center[0];
+  const spawnZ = arena.center[1] - 2.5;
+  return {
+    id: arena.arenaId,
+    arenaId: arena.arenaId,
+    arenaIndex: arena.index,
+    arenaCenter: [...arena.center] as [number, number],
+    name:
+      totalArenas > 1
+        ? `Ancient Forest Guardian ${arena.romanNumeral}`
+        : 'Ancient Forest Guardian',
+    active: false,
+    defeated: false,
+    phase: 1,
+    phase2Threshold: stats.phase2Threshold,
+    hp: stats.maxHp,
+    maxHp: stats.maxHp,
+    attack: stats.attack,
+    defense: stats.defense,
+    expReward: stats.expReward,
+    position: [spawnX, 0, spawnZ],
+    state: 'IDLE',
+    currentSkill: 'NONE',
+    telegraphPos: [arena.center[0], 0, arena.center[1]],
+    telegraphTargets: [],
+    telegraphRadius: 3.5,
+    telegraphProgress: 0,
+    summonedMinions: false,
+    hurtFlashUntil: 0,
+  };
+}
+
+function resetBossRuntimeMaps(bosses: BossEntity[]): void {
+  gameRefs.bossPositions.clear();
+  gameRefs.bossYaws.clear();
+  gameRefs.bossTargetPositions.clear();
+  gameRefs.bossTargetYaws.clear();
+  gameRefs.bossKnockbacks.clear();
+  gameRefs.bossBurns.clear();
+  gameRefs.lockedBossArenaId = null;
+  gameRefs.isLockedInBossArena = false;
+  gameRefs.bossBurn.until = 0;
+  gameRefs.bossKnockback.set(0, 0, 0);
+
+  for (const b of bosses) {
+    const pos = new THREE.Vector3(b.position[0], b.position[1], b.position[2]);
+    gameRefs.bossPositions.set(b.id, pos);
+    gameRefs.bossTargetPositions.set(b.id, pos.clone());
+    gameRefs.bossYaws.set(b.id, 0);
+    gameRefs.bossTargetYaws.set(b.id, 0);
+    gameRefs.bossKnockbacks.set(b.id, new THREE.Vector3());
+  }
+  const first = bosses[0];
+  if (first) {
+    gameRefs.bossPosition.set(first.position[0], first.position[1], first.position[2]);
+    gameRefs.bossTargetPos.set(first.position[0], first.position[1], first.position[2]);
+    gameRefs.bossYaw = 0;
+    gameRefs.bossTargetYaw = 0;
+  }
+}
+
+function createInitialBosses(
+  arenas: BossArena[] = getActiveBossArenas(),
+  partySize = 1,
+  difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NORMAL
+): BossEntity[] {
+  const list = arenas.map((a) => createBossForArena(a, arenas.length, partySize, difficulty));
+  resetBossRuntimeMaps(list);
+  return list;
+}
+
+function createInitialBoss(difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NORMAL): BossEntity {
+  const firstArena = getActiveBossArenas()[0] ?? {
+    arenaId: 'boss-1',
+    index: 0,
+    romanNumeral: 'I',
+    center: [...SHRINE_CENTER] as [number, number],
+    radius: 13.5,
+    wallRadius: 14.8,
+    isAwakened: false,
+    isCleared: false,
+  };
+  return createBossForArena(firstArena, 1, 1, difficulty);
+}
+
+function createInitialFog(
+  center: [number, number] = [0, 0],
+  active = false,
+  playerCount = 2
+): ToxicFogState {
+  const maxR = Math.round(getWorldHalfSizeForPlayers(playerCount) * 1.32);
+  return {
+    active,
+    centerX: center[0],
+    centerZ: center[1],
+    radius: maxR,
+    nextRadius: Math.round(maxR * 0.65),
+    phase: 1,
+    shrinking: false,
+    elapsedSec: 0,
+    damagePerSec: 4,
+  };
+}
+
+function createInitialEnemies(
+  difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NORMAL,
+  totalPlayerLevel = 1
+): EnemyEntity[] {
+  return INITIAL_ENEMY_SPAWNS.map((spawn) =>
+    createEnemyFromSpawn(spawn, false, difficulty, undefined, totalPlayerLevel)
+  );
+}
+
+function computeTotalPlayersLevel(state: {
+  mode: GameMode;
+  tutorialMode: boolean;
+  myPlayerId: string | null;
+  player: { level: number };
+  roomPlayers: RoomPlayerMeta[];
+}): number {
+  if (state.tutorialMode || state.mode === 'SOLO') {
+    return Math.max(1, state.player.level);
+  }
+  let total = Math.max(1, state.player.level);
+  const seen = new Set<string>();
+  if (state.myPlayerId) seen.add(state.myPlayerId);
+
+  for (let i = 0; i < state.roomPlayers.length; i++) {
+    const member = state.roomPlayers[i];
+    if (seen.has(member.id)) continue;
+    seen.add(member.id);
+    const live = gameRefs.remotePlayers.get(member.id);
+    total += Math.max(1, live?.level ?? member.level ?? 1);
+  }
+  for (const [id, rp] of gameRefs.remotePlayers.entries()) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    total += Math.max(1, rp.level ?? 1);
+  }
+  return Math.max(1, total);
+}
+
+let uidCounter = 1;
+const nextUid = (prefix: string) => `${prefix}-${Date.now()}-${uidCounter++}`;
+const DEFAULT_NICKNAME = `Warden-${Math.floor(100 + Math.random() * 900)}`;
+
+export interface MultiplayerPatch {
+  mode?: GameMode;
+  roomMode?: RoomMode;
+  connectionStatus?: ConnectionStatus;
+  myPlayerId?: string | null;
+  playerName?: string;
+  cloakColor?: string;
+  roomCode?: string | null;
+  isHost?: boolean;
+  roomPlayers?: RoomPlayerMeta[];
+  publicRooms?: PublicRoomInfo[];
+  roomError?: string | null;
+  roomNotice?: string | null;
+  pvpLeaderboard?: PlayerKdaEntry[];
+  pvpMatchEnded?: boolean;
+  pvpWinnerName?: string | null;
+  difficultyConfig?: DifficultyConfig;
+}
+
+export interface GameStoreState {
+  // Dynamic Map Generation state
+  mapSeed: number;
+  worldVersion: number;
+  mapGenerating: boolean;
+  mapGenProgress: number;
+  mapGenMessage: string;
+  difficultyConfig: DifficultyConfig;
+
+  // Core gameplay flags
+  language: Language;
+  tutorialMode: boolean;
+  tutorialStep: number;
+  tutorialCompleted: boolean;
+  started: boolean;
+  gameOver: boolean;
+  victory: boolean;
+  victoryDismissed: boolean;
+  inventoryOpen: boolean;
+  forgeOpen: boolean;
+  pauseOpen: boolean;
+  muted: boolean;
+  graphicsQuality: GraphicsQuality;
+  currentZone: ZoneId;
+  chestOpened: boolean;
+  levelUpBannerUntil: number;
+  lastLevelReached: number;
+  nearbyLootId: string | null;
+  nearbyChest: boolean;
+  nearbyForge: boolean;
+  nearbyAirdropId: string | null;
+  nearbyDownedPlayerId: string | null;
+  holdActionLabel: string | null;
+  holdActionProgress: number;
+  eventBannerText: string | null;
+  eventBannerUntil: number;
+  pendingPerkChoices: PerkId[];
+  perkFlashUntil: number;
+  perkFlashColor: string;
+  inStealthBush: boolean;
+  inMudSlow: boolean;
+  inBossMud: boolean;
+  stealthBrokenUntil: number;
+  spawnProtectionUntil: number;
+  rootedUntil: number;
+  windBuffUntil: number;
+  windStepUntil: number;
+  downedUntil: number | null;
+  shrineLit: boolean;
+  isNight: boolean;
+  dayNightRemainingSec: number;
+  torchActiveUntil: number;
+  torchDurationMs: number;
+  resetCounter: number;
+
+  // Multiplayer (Co-op & PvP Battle Royale, max 5 players/room)
+  mode: GameMode;
+  roomMode: RoomMode;
+  connectionStatus: ConnectionStatus;
+  myPlayerId: string | null;
+  playerName: string;
+  cloakColor: string;
+  roomCode: string | null;
+  isHost: boolean;
+  maxPlayers: number;
+  roomPlayers: RoomPlayerMeta[];
+  publicRooms: PublicRoomInfo[];
+  roomError: string | null;
+  roomNotice: string | null;
+  chatMessages: ChatMessage[];
+  coopRespawnAt: number | null;
+  localInActiveBossFight: boolean;
+
+  // PvP Toxic Fog, KDA & Spectator Mode
+  pvpFog: ToxicFogState;
+  fogExposureSec: number;
+  pvpLeaderboard: PlayerKdaEntry[];
+  pvpMatchEnded: boolean;
+  pvpWinnerName: string | null;
+  killFeed: KillFeedItem[];
+  isSpectating: boolean;
+  spectatingPlayerId: string | null;
+  spectatorCameraMode: SpectatorCameraMode;
+
+  // Player
+  player: PlayerStats;
+  localMatchStats: PlayerMatchStats;
+  playerState: PlayerState;
+  comboStep: number;
+  dodgeCooldownUntil: number;
+  dodgeCooldownDurationMs: number;
+  attackCooldownUntil: number;
+  attackCooldownDurationMs: number;
+  bowCooldownUntil: number;
+  bowCooldownDurationMs: number;
+  weaponArtCooldownUntil: number;
+  weaponArtCooldownDurationMs: number;
+  arrowRegenStartedAt: number | null;
+  arrowRegenDurationMs: number;
+
+  // Entities
+  enemies: EnemyEntity[];
+  boss: BossEntity;
+  bosses: BossEntity[];
+  bossArenas: BossArena[];
+  bossMudPuddles: BossMudPuddle[];
+  explosivePods: ExplosivePodEntity[];
+  windShrines: WindShrineEntity[];
+  smokeClouds: SmokeCloudEntity[];
+  bearTraps: BearTrapEntity[];
+  airdropChests: AirdropChestEntity[];
+  droppedItems: DroppedItem[];
+  projectiles: (ProjectileEntity & { cosmeticOnly?: boolean })[];
+
+  // VFX
+  floatingDamages: FloatingDamage[];
+  slashEffects: SlashVfx[];
+  ringEffects: RingVfx[];
+  meshEffects: MeshVfxEntity[];
+
+  // Map Generation & Launch
+  setDifficultyConfig: (cfg: DifficultyConfig) => void;
+  launchWithGeneratedMap: (
+    mode: GameMode,
+    seed?: number,
+    customSpawn?: [number, number, number],
+    fogCenter?: [number, number],
+    playerCount?: number,
+    reservedSpawns?: [number, number, number][],
+    difficultyOverride?: DifficultyConfig
+  ) => Promise<void>;
+
+  // Multiplayer & PvP Actions
+  setMultiplayerPatch: (patch: MultiplayerPatch) => void;
+  setPlayerProfile: (name: string, cloakColor: string) => void;
+  leaveCoopRoom: () => void;
+  respawnLocalCoopPlayer: () => void;
+  addChatMessage: (msg: ChatMessage) => void;
+  setLocalInActiveBossFight: (inFight: boolean) => void;
+  applyWorldSnapshot: (snapshot: WorldNetSnapshot) => void;
+  applyRemoteEnemySync: (
+    enemyId: string,
+    hp: number,
+    maxHp: number,
+    state: EnemyState,
+    hurtFlashUntil: number
+  ) => void;
+  applyRemoteBossSync: (
+    hp: number,
+    maxHp: number,
+    active: boolean,
+    defeated: boolean,
+    phase: 1 | 2,
+    hurtFlashUntil: number,
+    shrineLit: boolean,
+    bossId?: string
+  ) => void;
+  handleRemoteBossVictory: (bonusEmbers: number, bossId?: string, allCleared?: boolean) => void;
+  mergeRemoteDroppedItems: (items: DroppedItem[]) => void;
+  removeDroppedItemById: (itemId: string) => void;
+  updatePvpFog: (fog: ToxicFogState) => void;
+  setFogExposureSec: (sec: number) => void;
+  applyFogTickDamage: (amount: number) => void;
+  damageRemotePlayer: (
+    targetId: string,
+    weapon: WeaponData,
+    comboMultiplier: number,
+    knockbackDir?: [number, number]
+  ) => void;
+  applyIncomingPvpDamage: (rawDamage: number, isCrit: boolean, attackerId: string) => void;
+  handlePvpKillEvent: (
+    killText: string,
+    leaderboard: PlayerKdaEntry[],
+    roomPlayers: RoomPlayerMeta[],
+    killerId: string | null,
+    victimLevel: number,
+    victimId: string
+  ) => void;
+  handlePvpMatchEnded: (
+    winnerName: string,
+    leaderboard: PlayerKdaEntry[],
+    roomPlayers: RoomPlayerMeta[]
+  ) => void;
+  enterSpectatorMode: () => void;
+  setSpectatingPlayer: (playerId: string) => void;
+  cycleSpectator: (delta: 1 | -1) => void;
+  setSpectatorCameraMode: (mode: SpectatorCameraMode) => void;
+
+  // Core Actions
+  setLanguage: (lang: Language) => void;
+  startTutorial: () => void;
+  setTutorialStep: (step: number) => void;
+  exitTutorial: (markDone?: boolean) => void;
+  startGame: () => void;
+  resetGame: () => void;
+  resetGameLocalOnly: () => void;
+  continueAfterVictory: () => void;
+  toggleInventory: (open?: boolean) => void;
+  toggleForge: (open?: boolean) => void;
+  togglePause: (open?: boolean) => void;
+  quitToMainMenu: () => void;
+  toggleMute: () => void;
+  setGraphicsQuality: (quality: GraphicsQuality) => void;
+  cycleGraphicsQualityMode: () => void;
+  setZone: (zone: ZoneId) => void;
+  setPlayerState: (state: PlayerState) => void;
+  setComboStep: (step: number) => void;
+  setDodgeCooldown: (until: number, durationMs: number) => void;
+  setAttackCooldown: (until: number, durationMs: number) => void;
+  setBowCooldown: (until: number, durationMs: number) => void;
+  setWeaponArtCooldown: (until: number, durationMs: number) => void;
+  setNearbyLootId: (id: string | null) => void;
+  setNearbyChest: (near: boolean) => void;
+  setNearbyForge: (near: boolean) => void;
+  setNearbyAirdropId: (id: string | null) => void;
+  setNearbyDownedPlayerId: (id: string | null) => void;
+  setHoldActionUi: (label: string | null, progress: number) => void;
+  showEventBanner: (text: string, durationMs?: number) => void;
+  setInStealthBush: (inBush: boolean) => void;
+  setMudStatus: (inMudSlow: boolean, inBossMud: boolean) => void;
+  breakLocalStealth: () => void;
+  openStarterChest: () => void;
+
+  // Forge Altar, Tactical Shop, Perks, Status Effects & Co-op Revive
+  upgradeEquippedWeapon: (slot: 'MELEE' | 'BOW') => boolean;
+  buyShopPotion: () => boolean;
+  buyShopArrows: () => boolean;
+  buyShopTorch: () => boolean;
+  useTorch: () => boolean;
+  syncDayNightState: (isNight: boolean, remainingSec: number) => void;
+  buyTacticalItem: (kind: TacticalItemKind) => boolean;
+  useNextTacticalItem: () => boolean;
+  spawnSmokeCloud: (cloud: Omit<SmokeCloudEntity, 'id' | 'createdAt'> & { id?: string; createdAt?: number }) => SmokeCloudEntity;
+  placeBearTrap: (trap: Omit<BearTrapEntity, 'id' | 'createdAt'> & { id?: string; createdAt?: number }) => BearTrapEntity;
+  triggerBearTrap: (trapId: string, victimKind: 'LOCAL' | 'ENEMY' | 'REMOTE', victimId: string) => void;
+  triggerExplosivePod: (podId: string) => void;
+  completePodExplosion: (podId: string) => void;
+  activateWindShrine: (shrineId: string) => void;
+  spawnAirdropChest: (x: number, z: number, id?: string) => AirdropChestEntity;
+  openAirdropChest: (airdropId: string) => void;
+  selectPerk: (perkId: PerkId) => void;
+  applyLocalRoot: (durationMs: number) => void;
+  applyLocalWindBuff: (durationMs: number) => void;
+  applyLocalWindStep: (durationMs: number) => void;
+  applyLocalBurn: (durationMs: number) => void;
+  applyEnemyRoot: (enemyId: string, durationMs: number) => void;
+  applyEnemyBurn: (enemyId: string, durationMs: number, dps?: number) => void;
+  applyBossBurn: (durationMs: number, dps?: number, bossId?: string) => void;
+  bleedOutDownedPlayer: () => void;
+  reviveLocalPlayer: (reviverName?: string) => void;
+  completeReviveTeammate: (targetId: string) => void;
+
+  // Boss temporary mud puddles (Mire Spit)
+  spawnBossMudPuddle: (
+    puddle: Omit<BossMudPuddle, 'id' | 'createdAt'> & { id?: string; createdAt?: number }
+  ) => BossMudPuddle;
+  removeBossMudPuddle: (id: string) => void;
+  applyBossMudDotDamage: (amount: number, kind?: 'BOSS_MUD' | 'BURN') => void;
+
+  // Combat & Stats
+  calculatePlayerDamage: (
+    weapon: WeaponData,
+    comboMultiplier: number,
+    targetDefense: number
+  ) => { damage: number; isCrit: boolean };
+  damagePlayer: (rawAttack: number, knockbackDir?: [number, number], sourceLabel?: string) => void;
+  healPlayerWithPotion: () => void;
+  consumeArrow: () => boolean;
+  regenArrow: () => void;
+  gainExp: (amount: number) => void;
+  equipWeapon: (weaponId: string) => void;
+
+  // Enemies & Boss
+  damageEnemy: (
+    enemyId: string,
+    weapon: WeaponData,
+    comboMultiplier: number,
+    knockbackDir?: [number, number]
+  ) => void;
+  applyAuthoritativeEnemyDamage: (
+    enemyId: string,
+    damage: number,
+    isCrit: boolean,
+    knockbackDir?: [number, number],
+    knockbackStrength?: number,
+    attackerId?: string
+  ) => void;
+  updateEnemyState: (enemyId: string, state: EnemyState, pos?: [number, number, number]) => void;
+  respawnEnemy: (enemyId: string) => void;
+  syncEnemiesToTotalPlayerLevel: () => void;
+  killEnemyByFog: (enemyId: string) => void;
+  activateBoss: (bossId?: string) => void;
+  updateBossTelemetry: (patch: Partial<BossEntity>, bossId?: string) => void;
+  damageBoss: (
+    weapon: WeaponData,
+    comboMultiplier: number,
+    knockbackDir?: [number, number],
+    bossId?: string
+  ) => void;
+  applyAuthoritativeBossDamage: (
+    damage: number,
+    isCrit: boolean,
+    knockbackDir?: [number, number],
+    attackerId?: string,
+    bossId?: string
+  ) => void;
+  summonBossMinions: (bossId?: string) => void;
+
+  // Projectiles
+  spawnProjectile: (
+    proj: Omit<ProjectileEntity, 'id' | 'createdAt'> & { cosmeticOnly?: boolean }
+  ) => void;
+  removeProjectile: (id: string) => void;
+
+  // Loot
+  spawnMobLoot: (pos: [number, number, number]) => void;
+  spawnBossLoot: (pos: [number, number, number]) => void;
+  pickupItem: (itemId: string) => void;
+
+  // VFX helpers
+  addFloatingDamage: (item: Omit<FloatingDamage, 'id' | 'createdAt'>) => void;
+  addSlashVfx: (item: Omit<SlashVfx, 'id' | 'createdAt'>) => void;
+  addRingVfx: (item: Omit<RingVfx, 'id' | 'createdAt'>) => void;
+  addMeshVfx: (item: Omit<MeshVfxEntity, 'id' | 'createdAt'>) => void;
+  cleanupVfx: (now: number) => void;
+}
+
+export const useGameStore = create<GameStoreState>((set, get) => ({
+  mapSeed: 42077,
+  worldVersion: 1,
+  mapGenerating: false,
+  mapGenProgress: 0,
+  mapGenMessage: '',
+  difficultyConfig: loadSavedDifficulty(),
+
+  language: loadSavedLanguage(),
+  tutorialMode: false,
+  tutorialStep: 0,
+  tutorialCompleted: hasCompletedTutorial(),
+  started: false,
+  gameOver: false,
+  victory: false,
+  victoryDismissed: false,
+  inventoryOpen: false,
+  forgeOpen: false,
+  pauseOpen: false,
+  muted: false,
+  graphicsQuality: getDefaultGraphicsQuality(),
+  currentZone: 'START_CLEARING',
+  chestOpened: false,
+  levelUpBannerUntil: 0,
+  lastLevelReached: 1,
+  nearbyLootId: null,
+  nearbyChest: false,
+  nearbyForge: false,
+  nearbyAirdropId: null,
+  nearbyDownedPlayerId: null,
+  holdActionLabel: null,
+  holdActionProgress: 0,
+  eventBannerText: null,
+  eventBannerUntil: 0,
+  pendingPerkChoices: [],
+  perkFlashUntil: 0,
+  perkFlashColor: '#facc15',
+  inStealthBush: false,
+  inMudSlow: false,
+  inBossMud: false,
+  stealthBrokenUntil: 0,
+  spawnProtectionUntil: 0,
+  rootedUntil: 0,
+  windBuffUntil: 0,
+  windStepUntil: 0,
+  downedUntil: null,
+  shrineLit: false,
+  isNight: false,
+  dayNightRemainingSec: 180,
+  torchActiveUntil: 0,
+  torchDurationMs: TORCH_DURATION_MS,
+  resetCounter: 0,
+
+  mode: 'SOLO',
+  roomMode: 'COOP',
+  connectionStatus: 'DISCONNECTED',
+  myPlayerId: null,
+  playerName: DEFAULT_NICKNAME,
+  cloakColor: '#b83227',
+  roomCode: null,
+  isHost: false,
+  maxPlayers: 5,
+  roomPlayers: [],
+  publicRooms: [],
+  roomError: null,
+  roomNotice: null,
+  chatMessages: [],
+  coopRespawnAt: null,
+  localInActiveBossFight: false,
+
+  pvpFog: createInitialFog([0, 0], false),
+  fogExposureSec: 0,
+  pvpLeaderboard: [],
+  pvpMatchEnded: false,
+  pvpWinnerName: null,
+  killFeed: [],
+  isSpectating: false,
+  spectatingPlayerId: null,
+  spectatorCameraMode: 'ISOMETRIC',
+
+  player: createInitialPlayerStats(),
+  localMatchStats: createInitialMatchStats(),
+  playerState: 'IDLE',
+  comboStep: 0,
+  dodgeCooldownUntil: 0,
+  dodgeCooldownDurationMs: 800,
+  attackCooldownUntil: 0,
+  attackCooldownDurationMs: 300,
+  bowCooldownUntil: 0,
+  bowCooldownDurationMs: 420,
+  weaponArtCooldownUntil: 0,
+  weaponArtCooldownDurationMs: 8000,
+  arrowRegenStartedAt: null,
+  arrowRegenDurationMs: 4000,
+
+  enemies: createInitialEnemies(),
+  boss: createInitialBoss(),
+  bosses: createInitialBosses(),
+  bossArenas: getActiveBossArenas(),
+  bossMudPuddles: [],
+  explosivePods: [],
+  windShrines: [],
+  smokeClouds: [],
+  bearTraps: [],
+  airdropChests: [],
+  droppedItems: [],
+  projectiles: [],
+
+  floatingDamages: [],
+  slashEffects: [],
+  ringEffects: [],
+  meshEffects: [],
+
+  setDifficultyConfig: (cfg) => {
+    const clean = sanitizeDifficultyConfig(cfg);
+    saveDifficulty(clean);
+    set({ difficultyConfig: clean });
+    const s = get();
+    if (s.roomCode && s.isHost && !s.started) {
+      multiplayerClient.setRoomDifficulty(clean);
+    }
+  },
+
+  launchWithGeneratedMap: async (
+    mode,
+    seedInput,
+    customSpawn,
+    fogCenter,
+    providedPlayerCount,
+    reservedSpawns = [],
+    difficultyOverride
+  ) => {
+    soundEngine.unlock();
+    const current = get();
+    const activeDifficulty = difficultyOverride
+      ? sanitizeDifficultyConfig(difficultyOverride)
+      : current.difficultyConfig;
+    let seed = seedInput ?? Math.floor(100000 + Math.random() * 899999);
+    if (seedInput === undefined && seed === current.mapSeed) {
+      seed = ((seed + 7919) % 899999) + 100000;
+    }
+
+    const playerCount =
+      typeof providedPlayerCount === 'number'
+        ? Math.max(1, Math.min(5, providedPlayerCount))
+        : mode === 'SOLO'
+        ? 1
+        : Math.max(1, Math.min(5, current.roomPlayers.length || 1));
+
+    gameRefs.tutorialForceNight = false;
+    gameRefs.tutorialCameraFocusPos = null;
+    gameRefs.tutorialWorldTargetPos = null;
+    gameRefs.tutorialScreenTarget.visible = false;
+    gameRefs.inForgeShop = false;
+    gameRefs.inPerkChoice = false;
+    gameRefs.aimPreview.active = false;
+
+    set({
+      mode,
+      difficultyConfig: activeDifficulty,
+      tutorialMode: false,
+      tutorialStep: 0,
+      mapSeed: seed,
+      mapGenerating: true,
+      mapGenProgress: 4,
+      mapGenMessage:
+        current.language === 'en'
+          ? 'Initializing procedural map...'
+          : 'Đang khởi tạo bản đồ ngẫu nhiên...',
+      pvpMatchEnded: false,
+      pvpWinnerName: null,
+      gameOver: false,
+      victory: false,
+      victoryDismissed: false,
+      isSpectating: false,
+      spectatingPlayerId: null,
+    });
+
+    const bundle = await generateDynamicWorldAsync(
+      seed,
+      mode,
+      playerCount,
+      (pct, label) => {
+        set({ mapGenProgress: pct, mapGenMessage: label });
+      },
+      reservedSpawns
+    );
+
+    const spawnPos: [number, number, number] = customSpawn ? [...customSpawn] : [...PLAYER_SPAWN];
+    const now = performance.now();
+    const spawnProtUntil = now + SPAWN_PROTECTION_MS;
+
+    gameRefs.localSpawnPosition = spawnPos;
+    gameRefs.playerPosition.set(...spawnPos);
+    gameRefs.playerVisualPosition.set(...spawnPos);
+    gameRefs.playerVelocity.set(0, 0, 0);
+    gameRefs.playerYaw = Math.atan2(-spawnPos[0], -spawnPos[2]);
+    gameRefs.isInvincible = false;
+    gameRefs.isAttackingLocal = false;
+    gameRefs.usingBowLocal = false;
+    gameRefs.isLockedInBossArena = false;
+    gameRefs.lockedBossArenaId = null;
+    gameRefs.localBushId = null;
+    gameRefs.stealthBrokenUntil = 0;
+    gameRefs.hitStopUntil = 0;
+    gameRefs.playerHurtFlashUntil = 0;
+    gameRefs.spawnProtectionUntil = spawnProtUntil;
+    gameRefs.mudSpeedMult = 1;
+    gameRefs.inMudSlow = false;
+    gameRefs.inBossMud = false;
+    gameRefs.lastBossMudDotAt = 0;
+    gameRefs.rootedUntil = 0;
+    gameRefs.windBuffUntil = 0;
+    gameRefs.windStepUntil = 0;
+    gameRefs.burnUntil = 0;
+    gameRefs.lastBurnTickAt = 0;
+    gameRefs.downedUntil = 0;
+    gameRefs.holdingInteractKey = false;
+    gameRefs.revivingTargetId = null;
+    gameRefs.reviveProgress = 0;
+    gameRefs.airdropHoldId = null;
+    gameRefs.airdropProgress = 0;
+    gameRefs.activeSmokeClouds = [];
+    setActiveSmokeCloudsForStealth([]);
+    gameRefs.isNight = false;
+    gameRefs.nightFactor = 0;
+    gameRefs.dayNightRemainingSec = 180;
+    gameRefs.torchUntil = 0;
+    gameRefs.pvpInitialPlayerCount = playerCount;
+    gameRefs.enemyRootUntil.clear();
+    gameRefs.enemyBurn.clear();
+    gameRefs.bossBurn.until = 0;
+    gameRefs.lastAttackerId = null;
+    gameRefs.lastAttackedAt = 0;
+    gameRefs.fogExposureSec = 0;
+    gameRefs.isSpectating = false;
+    gameRefs.spectatingPlayerId = null;
+    gameRefs.enemyKnockbacks.clear();
+    gameRefs.enemyNetTargets.clear();
+    gameRefs.enemyAiRuntime.clear();
+    gameRefs.bossKnockback.set(0, 0, 0);
+
+    const isPvp = mode === 'PVP';
+    const initialTotalLevel = mode === 'SOLO' ? 1 : Math.max(1, playerCount);
+    const enemies = isPvp
+      ? createPvpInitialEnemies(
+          seed,
+          playerCount,
+          activeDifficulty,
+          initialTotalLevel,
+          reservedSpawns
+        )
+      : createDistributedEnemies({
+          mode,
+          seed,
+          playerCount,
+          difficulty: activeDifficulty,
+          totalPlayerLevel: initialTotalLevel,
+        });
+    const bosses = createInitialBosses(bundle.bossArenas, playerCount, activeDifficulty);
+    const bossArenas = bundle.bossArenas.map((a) => ({ ...a, isAwakened: false, isCleared: false }));
+    const fog = createInitialFog(fogCenter ?? [0, 0], isPvp, playerCount);
+    const explosivePods: ExplosivePodEntity[] = getActiveExplosivePods().map((p) => ({
+      id: p.id,
+      x: p.x,
+      z: p.z,
+      exploded: false,
+      detonatingAt: null,
+    }));
+    const windShrines: WindShrineEntity[] = getActiveWindShrines().map((ws) => ({
+      id: ws.id,
+      x: ws.x,
+      z: ws.z,
+      rotationY: ws.rotationY,
+      cooldownUntil: 0,
+    }));
+
+    const freshMatchStats = resetLocalMatchStatsRefs();
+
+    set((s) => ({
+      mode,
+      mapSeed: seed,
+      worldVersion: s.worldVersion + 1,
+      mapGenerating: false,
+      mapGenProgress: 100,
+      started: true,
+      gameOver: false,
+      victory: false,
+      victoryDismissed: false,
+      inventoryOpen: false,
+      forgeOpen: false,
+      pauseOpen: false,
+      localMatchStats: freshMatchStats,
+      chestOpened: isPvp,
+      shrineLit: false,
+      isNight: false,
+      dayNightRemainingSec: 180,
+      torchActiveUntil: 0,
+      nearbyForge: false,
+      nearbyAirdropId: null,
+      nearbyDownedPlayerId: null,
+      holdActionLabel: null,
+      holdActionProgress: 0,
+      eventBannerText: null,
+      eventBannerUntil: 0,
+      pendingPerkChoices: [],
+  perkFlashUntil: 0,
+  perkFlashColor: '#facc15',
+      inStealthBush: false,
+      inMudSlow: false,
+      inBossMud: false,
+      stealthBrokenUntil: 0,
+      spawnProtectionUntil: spawnProtUntil,
+      rootedUntil: 0,
+      windBuffUntil: 0,
+      windStepUntil: 0,
+      downedUntil: null,
+      coopRespawnAt: null,
+      localInActiveBossFight: false,
+      pvpFog: fog,
+      fogExposureSec: 0,
+      pvpMatchEnded: false,
+      pvpWinnerName: null,
+      killFeed: [],
+      isSpectating: false,
+      spectatingPlayerId: null,
+      resetCounter: s.resetCounter + 1,
+      player: createInitialPlayerStats(),
+      playerState: 'IDLE',
+      comboStep: 0,
+      dodgeCooldownUntil: 0,
+      attackCooldownUntil: 0,
+      bowCooldownUntil: 0,
+      weaponArtCooldownUntil: 0,
+      arrowRegenStartedAt: null,
+      arrowRegenDurationMs: 4000,
+      enemies,
+      boss: bosses[0] ?? createInitialBoss(activeDifficulty),
+      bosses,
+      bossArenas,
+      bossMudPuddles: [],
+      explosivePods,
+      windShrines,
+      smokeClouds: [],
+      bearTraps: [],
+      airdropChests: [],
+      droppedItems: [],
+      projectiles: [],
+      floatingDamages: [],
+      slashEffects: [],
+      ringEffects: [],
+      meshEffects: [],
+    }));
+    pushImmediatePlayerState(get());
+  },
+
+  setMultiplayerPatch: (patch) => set((s) => ({ ...s, ...patch })),
+
+  setPlayerProfile: (playerName, cloakColor) => set({ playerName, cloakColor }),
+
+  addChatMessage: (msg) =>
+    set((s) => {
+      if (s.chatMessages.some((m) => m.id === msg.id)) return s;
+      return { chatMessages: [...s.chatMessages.slice(-39), msg] };
+    }),
+
+  setLocalInActiveBossFight: (inFight) => {
+    if (get().localInActiveBossFight !== inFight) {
+      set({ localInActiveBossFight: inFight });
+    }
+  },
+
+  leaveCoopRoom: () => {
+    gameRefs.remotePlayers.clear();
+    gameRefs.enemyNetTargets.clear();
+    gameRefs.isSpectating = false;
+    gameRefs.spectatingPlayerId = null;
+    gameRefs.isNight = false;
+    gameRefs.nightFactor = 0;
+    gameRefs.dayNightRemainingSec = 180;
+    gameRefs.torchUntil = 0;
+    set({
+      mode: 'SOLO',
+      roomCode: null,
+      isHost: false,
+      roomPlayers: [],
+      roomError: null,
+      roomNotice: null,
+      chatMessages: [],
+      localInActiveBossFight: false,
+      tutorialMode: false,
+      tutorialStep: 0,
+      started: false,
+      gameOver: false,
+      victory: false,
+      victoryDismissed: false,
+      inventoryOpen: false,
+      forgeOpen: false,
+      pauseOpen: false,
+      pendingPerkChoices: [],
+      coopRespawnAt: null,
+      isSpectating: false,
+      spectatingPlayerId: null,
+      pvpMatchEnded: false,
+      pvpWinnerName: null,
+      pvpLeaderboard: [],
+      killFeed: [],
+      inMudSlow: false,
+      inBossMud: false,
+      bossMudPuddles: [],
+      pvpFog: createInitialFog([0, 0], false),
+      isNight: false,
+      dayNightRemainingSec: 180,
+      torchActiveUntil: 0,
+    });
+  },
+
+  respawnLocalCoopPlayer: () => {
+    const s = get();
+    const spawnProtUntil = performance.now() + SPAWN_PROTECTION_MS;
+    gameRefs.localSpawnPosition = [...PLAYER_SPAWN];
+    gameRefs.playerPosition.set(...PLAYER_SPAWN);
+    gameRefs.playerVisualPosition.set(...PLAYER_SPAWN);
+    gameRefs.playerVelocity.set(0, 0, 0);
+    gameRefs.isInvincible = false;
+    gameRefs.isAttackingLocal = false;
+    gameRefs.usingBowLocal = false;
+    gameRefs.isLockedInBossArena = false;
+    gameRefs.lockedBossArenaId = null;
+    gameRefs.localBushId = null;
+    gameRefs.stealthBrokenUntil = 0;
+    gameRefs.hitStopUntil = 0;
+    gameRefs.playerHurtFlashUntil = 0;
+    gameRefs.spawnProtectionUntil = spawnProtUntil;
+    gameRefs.mudSpeedMult = 1;
+    gameRefs.inMudSlow = false;
+    gameRefs.inBossMud = false;
+    gameRefs.lastBossMudDotAt = 0;
+    gameRefs.rootedUntil = 0;
+    gameRefs.burnUntil = 0;
+    gameRefs.downedUntil = 0;
+    gameRefs.torchUntil = 0;
+    set({
+      gameOver: false,
+      coopRespawnAt: null,
+      localInActiveBossFight: false,
+      downedUntil: null,
+      playerState: 'IDLE',
+      comboStep: 0,
+      dodgeCooldownUntil: 0,
+      attackCooldownUntil: 0,
+      bowCooldownUntil: 0,
+      torchActiveUntil: 0,
+      inStealthBush: false,
+      inMudSlow: false,
+      inBossMud: false,
+      rootedUntil: 0,
+      stealthBrokenUntil: 0,
+      spawnProtectionUntil: spawnProtUntil,
+      resetCounter: s.resetCounter + 1,
+      player: {
+        ...s.player,
+        currentHp: s.player.maxHp,
+      },
+    });
+    pushImmediatePlayerState(get());
+  },
+
+  applyWorldSnapshot: (snapshot) => {
+    const current = get();
+    // 1. Update high-frequency interpolation targets in mutable gameRefs (ZERO React re-render!)
+    for (let i = 0; i < snapshot.enemies.length; i++) {
+      const ne = snapshot.enemies[i];
+      let target = gameRefs.enemyNetTargets.get(ne.id);
+      if (!target) {
+        target = {
+          pos: new THREE.Vector3(...ne.position),
+          yaw: ne.yaw,
+          state: ne.state,
+        };
+        gameRefs.enemyNetTargets.set(ne.id, target);
+      } else {
+        target.pos.set(ne.position[0], ne.position[1], ne.position[2]);
+        target.yaw = ne.yaw;
+        target.state = ne.state;
+      }
+    }
+
+    // Sync multi-boss interpolation targets into mutable gameRefs (ZERO React re-render!)
+    const snapBosses = snapshot.bosses && snapshot.bosses.length > 0 ? snapshot.bosses : [snapshot.boss];
+    for (let i = 0; i < snapBosses.length; i++) {
+      const nb = snapBosses[i];
+      const bid = nb.id || `boss-${i + 1}`;
+      let tPos = gameRefs.bossTargetPositions.get(bid);
+      if (!tPos) {
+        tPos = new THREE.Vector3(nb.position[0], nb.position[1], nb.position[2]);
+        gameRefs.bossTargetPositions.set(bid, tPos);
+      } else {
+        tPos.set(nb.position[0], nb.position[1], nb.position[2]);
+      }
+      gameRefs.bossTargetYaws.set(bid, nb.yaw);
+      if (i === 0) {
+        gameRefs.bossTargetPos.set(nb.position[0], nb.position[1], nb.position[2]);
+        gameRefs.bossTargetYaw = nb.yaw;
+      }
+    }
+
+    // 2. Diff-check Zustand state: ONLY call set() when HP/state/roster/boss/loot/fog actually changed!
+    // This eliminates 95% of React re-renders on Guest and prevents lag/jitter.
+    let enemiesChanged = snapshot.enemies.length !== current.enemies.length;
+    if (!enemiesChanged) {
+      for (let i = 0; i < snapshot.enemies.length; i++) {
+        const ne = snapshot.enemies[i];
+        const ce = current.enemies[i];
+        if (
+          ce.id !== ne.id ||
+          ce.hp !== ne.hp ||
+          ce.maxHp !== ne.maxHp ||
+          (ce.level ?? 1) !== (ne.level ?? 1) ||
+          (ce.state === 'DEAD') !== (ne.state === 'DEAD') ||
+          ce.hurtFlashUntil !== ne.hurtFlashUntil
+        ) {
+          enemiesChanged = true;
+          break;
+        }
+      }
+    }
+
+    let bossesChanged = snapBosses.length !== current.bosses.length;
+    if (!bossesChanged) {
+      for (let i = 0; i < snapBosses.length; i++) {
+        const nb = snapBosses[i];
+        const cb = current.bosses[i];
+        if (
+          !cb ||
+          cb.id !== (nb.id || `boss-${i + 1}`) ||
+          cb.active !== nb.active ||
+          cb.defeated !== nb.defeated ||
+          cb.phase !== nb.phase ||
+          cb.hp !== nb.hp ||
+          cb.maxHp !== nb.maxHp ||
+          cb.currentSkill !== nb.currentSkill ||
+          cb.telegraphRadius !== nb.telegraphRadius ||
+          cb.hurtFlashUntil !== nb.hurtFlashUntil ||
+          cb.telegraphPos[0] !== nb.telegraphPos[0] ||
+          cb.telegraphPos[2] !== nb.telegraphPos[2] ||
+          (cb.telegraphTargets?.length ?? 0) !== (nb.telegraphTargets?.length ?? 0)
+        ) {
+          bossesChanged = true;
+          break;
+        }
+      }
+    }
+
+    const difficultyChanged = Boolean(
+      snapshot.difficultyConfig &&
+        (snapshot.difficultyConfig.preset !== current.difficultyConfig.preset ||
+          snapshot.difficultyConfig.bossHpMult !== current.difficultyConfig.bossHpMult ||
+          snapshot.difficultyConfig.bossAtkMult !== current.difficultyConfig.bossAtkMult ||
+          snapshot.difficultyConfig.bossSpeedMult !== current.difficultyConfig.bossSpeedMult)
+    );
+
+    let lootChanged = snapshot.droppedItems.length !== current.droppedItems.length;
+    if (!lootChanged) {
+      for (let i = 0; i < snapshot.droppedItems.length; i++) {
+        if (snapshot.droppedItems[i].id !== current.droppedItems[i].id) {
+          lootChanged = true;
+          break;
+        }
+      }
+    }
+
+    const fogChanged = Boolean(
+      snapshot.fog &&
+        (Math.abs(snapshot.fog.radius - current.pvpFog.radius) >= 0.05 ||
+          snapshot.fog.phase !== current.pvpFog.phase ||
+          snapshot.fog.shrinking !== current.pvpFog.shrinking)
+    );
+
+    const flagsChanged =
+      snapshot.shrineLit !== current.shrineLit || snapshot.chestOpened !== current.chestOpened;
+
+    const podsChanged = Boolean(
+      snapshot.explosivePods &&
+        (snapshot.explosivePods.length !== current.explosivePods.length ||
+          snapshot.explosivePods.some(
+            (p, idx) =>
+              p.exploded !== current.explosivePods[idx]?.exploded ||
+              Boolean(p.detonatingAt) !== Boolean(current.explosivePods[idx]?.detonatingAt)
+          ))
+    );
+    const shrinesChanged = Boolean(
+      snapshot.windShrines &&
+        (snapshot.windShrines.length !== current.windShrines.length ||
+          snapshot.windShrines.some(
+            (ws, idx) =>
+              Math.abs((ws.cooldownUntil || 0) - (current.windShrines[idx]?.cooldownUntil || 0)) > 500
+          ))
+    );
+    const airdropsChanged = Boolean(
+      snapshot.airdropChests &&
+        (snapshot.airdropChests.length !== current.airdropChests.length ||
+          snapshot.airdropChests.some(
+            (a, idx) =>
+              a.id !== current.airdropChests[idx]?.id || a.opened !== current.airdropChests[idx]?.opened
+          ))
+    );
+    const trapsChanged = Boolean(
+      snapshot.bearTraps &&
+        (snapshot.bearTraps.length !== current.bearTraps.length ||
+          snapshot.bearTraps.some(
+            (t, idx) =>
+              t.id !== current.bearTraps[idx]?.id || t.triggered !== current.bearTraps[idx]?.triggered
+          ))
+    );
+    const smokeChanged = Boolean(
+      snapshot.smokeClouds &&
+        (snapshot.smokeClouds.length !== current.smokeClouds.length ||
+          snapshot.smokeClouds.some((c, idx) => c.id !== current.smokeClouds[idx]?.id))
+    );
+
+    const dayNightChanged = Boolean(
+      snapshot.dayNight &&
+        (snapshot.dayNight.isNight !== current.isNight ||
+          Math.abs(snapshot.dayNight.remainingSec - current.dayNightRemainingSec) >= 1)
+    );
+
+    if (snapshot.dayNight) {
+      gameRefs.isNight = snapshot.dayNight.isNight;
+      gameRefs.dayNightRemainingSec = snapshot.dayNight.remainingSec;
+    }
+
+    if (
+      !enemiesChanged &&
+      !bossesChanged &&
+      !difficultyChanged &&
+      !lootChanged &&
+      !fogChanged &&
+      !flagsChanged &&
+      !podsChanged &&
+      !shrinesChanged &&
+      !airdropsChanged &&
+      !trapsChanged &&
+      !smokeChanged &&
+      !dayNightChanged
+    ) {
+      return;
+    }
+
+    const patch: Partial<GameStoreState> = {};
+
+    if (difficultyChanged && snapshot.difficultyConfig) {
+      patch.difficultyConfig = sanitizeDifficultyConfig(snapshot.difficultyConfig);
+    }
+
+    if (enemiesChanged) {
+      const existingById = new Map(current.enemies.map((e) => [e.id, e]));
+      const activeDiff = patch.difficultyConfig ?? current.difficultyConfig;
+      patch.enemies = snapshot.enemies.map((ne) => {
+        const prev = existingById.get(ne.id);
+        const enemyLevel = ne.level ?? prev?.level ?? 1;
+        // Preserve exact previous object reference when nothing render-relevant changed (enables React.memo!)
+        if (
+          prev &&
+          !difficultyChanged &&
+          prev.hp === ne.hp &&
+          prev.maxHp === ne.maxHp &&
+          (prev.level ?? 1) === enemyLevel &&
+          prev.state === ne.state &&
+          prev.hurtFlashUntil === ne.hurtFlashUntil
+        ) {
+          return prev;
+        }
+        const tpl = ENEMY_TEMPLATES[ne.kind];
+        const scaled = computeScaledEnemyStats(ne.kind, enemyLevel, activeDiff);
+        return {
+          id: ne.id,
+          kind: ne.kind,
+          name: ne.name,
+          level: enemyLevel,
+          spawnPos: prev ? prev.spawnPos : ne.spawnPos,
+          position: ne.position,
+          hp: ne.hp,
+          maxHp: ne.maxHp,
+          attack: scaled.attack,
+          defense: scaled.defense,
+          speed: tpl.speed,
+          expReward: scaled.expReward,
+          state: ne.state,
+          respawnAt: null,
+          hurtFlashUntil: ne.hurtFlashUntil,
+          isMinion: ne.isMinion,
+          arenaId: ne.arenaId ?? prev?.arenaId,
+        };
+      });
+    }
+
+    if (bossesChanged) {
+      const existingBossById = new Map(current.bosses.map((b) => [b.id, b]));
+      const nextBosses: BossEntity[] = snapBosses.map((nb, idx) => {
+        const bid = nb.id || `boss-${idx + 1}`;
+        const prev = existingBossById.get(bid) ?? current.bosses[idx] ?? current.boss;
+        return {
+          ...prev,
+          id: bid,
+          arenaId: nb.arenaId || bid,
+          arenaIndex: typeof nb.arenaIndex === 'number' ? nb.arenaIndex : idx,
+          arenaCenter: nb.arenaCenter ?? prev.arenaCenter ?? [...SHRINE_CENTER],
+          name: nb.name || prev.name,
+          active: nb.active,
+          defeated: nb.defeated,
+          phase: nb.phase,
+          hp: nb.hp,
+          maxHp: nb.maxHp,
+          position: nb.position,
+          state: nb.state,
+          currentSkill: nb.currentSkill,
+          telegraphPos: nb.telegraphPos,
+          telegraphTargets: nb.telegraphTargets ?? [],
+          telegraphRadius: nb.telegraphRadius,
+          hurtFlashUntil: nb.hurtFlashUntil,
+        };
+      });
+      patch.bosses = nextBosses;
+      patch.boss = nextBosses[0] ?? current.boss;
+      if (snapshot.bossArenas && snapshot.bossArenas.length > 0) {
+        patch.bossArenas = snapshot.bossArenas;
+      } else {
+        patch.bossArenas = current.bossArenas.map((a) => {
+          const matched = nextBosses.find((b) => b.id === a.arenaId);
+          return matched ? { ...a, isAwakened: matched.active, isCleared: matched.defeated } : a;
+        });
+      }
+    }
+
+    if (flagsChanged) {
+      patch.shrineLit = snapshot.shrineLit;
+      patch.chestOpened = snapshot.chestOpened;
+    }
+
+    if (lootChanged) {
+      patch.droppedItems = snapshot.droppedItems;
+    }
+
+    if (fogChanged && snapshot.fog) {
+      patch.pvpFog = snapshot.fog;
+    }
+
+    if (podsChanged && snapshot.explosivePods) {
+      patch.explosivePods = snapshot.explosivePods;
+    }
+    if (shrinesChanged && snapshot.windShrines) {
+      patch.windShrines = snapshot.windShrines;
+    }
+    if (airdropsChanged && snapshot.airdropChests) {
+      patch.airdropChests = snapshot.airdropChests;
+    }
+    if (trapsChanged && snapshot.bearTraps) {
+      patch.bearTraps = snapshot.bearTraps;
+    }
+    if (dayNightChanged && snapshot.dayNight) {
+      patch.isNight = snapshot.dayNight.isNight;
+      patch.dayNightRemainingSec = snapshot.dayNight.remainingSec;
+      if (snapshot.dayNight.isNight && !current.isNight) {
+        patch.eventBannerText = '🌙 Màn đêm buông xuống — Tầm nhìn bị thu hẹp & Quái vật mạnh hơn!';
+        patch.eventBannerUntil = performance.now() + 5500;
+      }
+    }
+
+    if (smokeChanged && snapshot.smokeClouds) {
+      // Normalize createdAt against local clock for newly arrived smoke clouds
+      const localNow = performance.now();
+      const existingMap = new Map(current.smokeClouds.map((c) => [c.id, c]));
+      const syncedClouds = snapshot.smokeClouds.map(
+        (c) => existingMap.get(c.id) ?? { ...c, createdAt: localNow }
+      );
+      patch.smokeClouds = syncedClouds;
+      gameRefs.activeSmokeClouds = syncedClouds;
+      setActiveSmokeCloudsForStealth(syncedClouds);
+    }
+
+    set(patch);
+  },
+
+  applyRemoteEnemySync: (enemyId, hp, maxHp, enemyState, hurtFlashUntil) => {
+    if (!enemyId) return;
+    const net = gameRefs.enemyNetTargets.get(enemyId);
+    if (net) {
+      net.state = enemyState;
+    }
+    set((s) => ({
+      enemies: s.enemies.map((e) =>
+        e.id === enemyId
+          ? {
+              ...e,
+              hp,
+              maxHp,
+              state: enemyState,
+              hurtFlashUntil,
+            }
+          : e
+      ),
+    }));
+  },
+
+  applyRemoteBossSync: (hp, maxHp, active, defeated, phase, hurtFlashUntil, shrineLit, bossId = 'boss-1') => {
+    set((s) => {
+      const nextBosses = s.bosses.map((b) =>
+        b.id === bossId
+          ? {
+              ...b,
+              hp,
+              maxHp,
+              active,
+              defeated,
+              phase,
+              state: (defeated ? 'DEAD' : active ? 'CHASE' : b.state) as EnemyState,
+              hurtFlashUntil,
+            }
+          : b
+      );
+      const nextArenas = s.bossArenas.map((a) =>
+        a.arenaId === bossId ? { ...a, isAwakened: active, isCleared: defeated } : a
+      );
+      return {
+        shrineLit: shrineLit || s.shrineLit,
+        bosses: nextBosses,
+        bossArenas: nextArenas,
+        boss: nextBosses[0] ?? s.boss,
+      };
+    });
+  },
+
+  updatePvpFog: (pvpFog) => set({ pvpFog }),
+
+  setFogExposureSec: (fogExposureSec) => {
+    gameRefs.fogExposureSec = fogExposureSec;
+    if (Math.abs(get().fogExposureSec - fogExposureSec) >= 0.08 || fogExposureSec === 0) {
+      set({ fogExposureSec });
+    }
+  },
+
+  applyFogTickDamage: (amount) => {
+    const state = get();
+    const now = performance.now();
+    if (
+      state.gameOver ||
+      state.isSpectating ||
+      state.pvpMatchEnded ||
+      now < gameRefs.spawnProtectionUntil
+    ) {
+      return;
+    }
+
+    const nextHp = Math.max(0, state.player.currentHp - amount);
+    const actualLoss = Math.max(0, state.player.currentHp - nextHp);
+    gameRefs.matchDamageTaken += actualLoss;
+    gameRefs.lastDamageSource = 'Sương Mù Độc';
+    const p = gameRefs.playerPosition;
+    soundEngine.playPlayerHurt();
+    state.addFloatingDamage({
+      text: `-${amount} ☠`,
+      position: [p.x, p.y + 1.65, p.z],
+      color: '#86efac',
+    });
+
+    if (nextHp <= 0) {
+      const recentKiller =
+        gameRefs.lastAttackerId && now - gameRefs.lastAttackedAt <= 10000
+          ? gameRefs.lastAttackerId
+          : null;
+      const killerName = recentKiller
+        ? gameRefs.remotePlayers.get(recentKiller)?.name ??
+          state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
+          null
+        : null;
+      const cause = killerName ? `Sương Mù Độc (${killerName})` : 'Sương Mù Độc';
+      gameRefs.matchDeaths += 1;
+      gameRefs.deathCause = cause;
+      set((s) => ({
+        player: { ...s.player, currentHp: 0 },
+        playerState: 'DEAD',
+        gameOver: true,
+        localMatchStats: {
+          damageDealt: gameRefs.matchDamageDealt,
+          damageTaken: gameRefs.matchDamageTaken,
+          healingDone: gameRefs.matchHealingDone,
+          deaths: gameRefs.matchDeaths,
+          deathCause: gameRefs.deathCause,
+        },
+      }));
+      pushImmediatePlayerState(get());
+      if (state.mode === 'PVP') {
+        multiplayerClient.sendPvpEliminated(recentKiller, recentKiller ? 'COMBAT' : 'FOG', cause);
+        get().enterSpectatorMode();
+      }
+    } else {
+      set((s) => ({
+        player: { ...s.player, currentHp: nextHp },
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageTaken: gameRefs.matchDamageTaken,
+        },
+      }));
+      pushImmediatePlayerState(get());
+    }
+  },
+
+  damageRemotePlayer: (targetId, weapon, comboMultiplier, knockbackDir) => {
+    const state = get();
+    if (state.mode !== 'PVP' || state.pvpMatchEnded) return;
+    const rp = gameRefs.remotePlayers.get(targetId);
+    if (!rp || !rp.alive || rp.hp <= 0) return;
+
+    // 5-second Spawn Protection ("No-Touch"): target cannot take damage while blinking
+    if (rp.isSpawnProtected) {
+      state.addFloatingDamage({
+        text: 'MIỄN ST',
+        position: [rp.currentPos.x, rp.currentPos.y + 1.75, rp.currentPos.z],
+        color: '#38bdf8',
+      });
+      return;
+    }
+
+    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, 2);
+    gameRefs.matchDamageDealt += damage;
+    state.breakLocalStealth();
+    if (weapon.type !== 'BOW' && state.player.perks.includes('LIFESTEAL')) {
+      const heal = Math.max(1, Math.round(damage * 0.08));
+      const actualHeal = Math.max(
+        0,
+        Math.min(state.player.maxHp, state.player.currentHp + heal) - state.player.currentHp
+      );
+      gameRefs.matchHealingDone += actualHeal;
+      set((s) => ({
+        player: {
+          ...s.player,
+          currentHp: Math.min(s.player.maxHp, s.player.currentHp + heal),
+        },
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageDealt: gameRefs.matchDamageDealt,
+          healingDone: gameRefs.matchHealingDone,
+        },
+      }));
+    } else {
+      set((s) => ({
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageDealt: gameRefs.matchDamageDealt,
+        },
+      }));
+    }
+    soundEngine.playHit(isCrit);
+    triggerHitStop(45);
+    if (isCrit) triggerCameraShake(0.22, 140);
+
+    state.addFloatingDamage({
+      text: isCrit ? `${damage}!` : `${damage}`,
+      position: [rp.currentPos.x, rp.currentPos.y + 1.6, rp.currentPos.z],
+      color: isCrit ? '#facc15' : '#ff6b6b',
+      isCrit,
+    });
+
+    // Optimistically reflect hit immediately on target's HP bar while server/victim confirms
+    rp.hp = Math.max(0, rp.hp - Math.max(1, damage - 1));
+    rp.hurtFlash = true;
+
+    multiplayerClient.sendGameEvent(
+      'PVP_HIT_PLAYER',
+      { damage, isCrit, knockbackDir },
+      'PLAYER',
+      targetId
+    );
+  },
+
+  applyIncomingPvpDamage: (rawDamage, isCrit, attackerId) => {
+    const state = get();
+    const now = performance.now();
+    if (
+      state.mode !== 'PVP' ||
+      state.gameOver ||
+      state.isSpectating ||
+      gameRefs.isInvincible ||
+      now < gameRefs.spawnProtectionUntil
+    ) {
+      return;
+    }
+
+    if (now < gameRefs.playerHurtFlashUntil + 180) return;
+
+    const dmg = Math.max(1, Math.floor(rawDamage - state.player.defense * 0.5));
+    const nextHp = Math.max(0, state.player.currentHp - dmg);
+    const actualLoss = Math.max(0, state.player.currentHp - nextHp);
+    const attackerName =
+      gameRefs.remotePlayers.get(attackerId)?.name ??
+      state.roomPlayers.find((rp) => rp.id === attackerId)?.name ??
+      'Đối thủ PvP';
+    gameRefs.matchDamageTaken += actualLoss;
+    gameRefs.lastDamageSource = `Bị ${attackerName} hạ gục`;
+    gameRefs.playerHurtFlashUntil = now + 240;
+    gameRefs.lastAttackerId = attackerId;
+    gameRefs.lastAttackedAt = now;
+
+    soundEngine.playPlayerHurt();
+    triggerCameraShake(isCrit ? 0.42 : 0.28, 190);
+
+    const p = gameRefs.playerPosition;
+    state.addFloatingDamage({
+      text: isCrit ? `-${dmg}!` : `-${dmg}`,
+      position: [p.x, p.y + 1.65, p.z],
+      color: '#ff4757',
+      isCrit,
+    });
+
+    if (nextHp <= 0) {
+      const cause = `Bị ${attackerName} hạ gục`;
+      gameRefs.matchDeaths += 1;
+      gameRefs.deathCause = cause;
+      set((s) => ({
+        player: { ...s.player, currentHp: 0 },
+        playerState: 'DEAD',
+        gameOver: true,
+        localMatchStats: {
+          damageDealt: gameRefs.matchDamageDealt,
+          damageTaken: gameRefs.matchDamageTaken,
+          healingDone: gameRefs.matchHealingDone,
+          deaths: gameRefs.matchDeaths,
+          deathCause: gameRefs.deathCause,
+        },
+      }));
+      pushImmediatePlayerState(get());
+      multiplayerClient.sendPvpEliminated(attackerId, 'COMBAT', cause);
+      get().enterSpectatorMode();
+    } else {
+      set((s) => ({
+        player: { ...s.player, currentHp: nextHp },
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageTaken: gameRefs.matchDamageTaken,
+        },
+      }));
+      // Immediately push updated HP so attacker sees live HP drop without waiting for next tick!
+      pushImmediatePlayerState(get());
+    }
+  },
+
+  handlePvpKillEvent: (killText, leaderboard, roomPlayers, killerId, victimLevel, victimId) => {
+    const state = get();
+    const feedEntry: KillFeedItem = {
+      id: nextUid('kf'),
+      text: killText,
+      createdAt: performance.now(),
+    };
+
+    set((s) => ({
+      pvpLeaderboard: leaderboard,
+      roomPlayers,
+      killFeed: [...s.killFeed.slice(-5), feedEntry],
+    }));
+
+    // Reward the killer with bonus EXP & Embers!
+    if (killerId && killerId === state.myPlayerId) {
+      const expBonus = 80 + victimLevel * 25;
+      get().gainExp(expBonus);
+      set((s) => ({
+        player: { ...s.player, embers: s.player.embers + 35 },
+      }));
+    }
+
+    // If we were spectating the player who just died, switch to another living player!
+    if (state.isSpectating && state.spectatingPlayerId === victimId) {
+      get().cycleSpectator(1);
+    }
+  },
+
+  handlePvpMatchEnded: (winnerName, leaderboard, roomPlayers) => {
+    soundEngine.playVictory();
+    set({
+      pvpMatchEnded: true,
+      pvpWinnerName: winnerName,
+      pvpLeaderboard: leaderboard,
+      roomPlayers,
+      pauseOpen: false,
+      forgeOpen: false,
+      inventoryOpen: false,
+    });
+  },
+
+  enterSpectatorMode: () => {
+    const state = get();
+    const livingRemotes = state.roomPlayers.filter(
+      (p) => p.id !== state.myPlayerId && p.alive !== false
+    );
+    const firstTarget = livingRemotes[0]?.id ?? null;
+    gameRefs.isSpectating = true;
+    gameRefs.spectatingPlayerId = firstTarget;
+    gameRefs.inForgeShop = false;
+    gameRefs.inPerkChoice = false;
+    gameRefs.aimPreview.active = false;
+    set({
+      isSpectating: true,
+      spectatingPlayerId: firstTarget,
+      localInActiveBossFight: false,
+      forgeOpen: false,
+      inventoryOpen: false,
+      pauseOpen: false,
+    });
+  },
+
+  setSpectatingPlayer: (playerId) => {
+    gameRefs.spectatingPlayerId = playerId;
+    set({ spectatingPlayerId: playerId });
+  },
+
+  cycleSpectator: (delta) => {
+    const state = get();
+    const candidates = state.roomPlayers.filter(
+      (p) => p.id !== state.myPlayerId && p.alive !== false
+    );
+    if (candidates.length === 0) {
+      gameRefs.spectatingPlayerId = null;
+      set({ spectatingPlayerId: null });
+      return;
+    }
+    const curIdx = candidates.findIndex((c) => c.id === state.spectatingPlayerId);
+    const nextIdx =
+      curIdx === -1
+        ? 0
+        : (curIdx + delta + candidates.length) % candidates.length;
+    const nextId = candidates[nextIdx].id;
+    gameRefs.spectatingPlayerId = nextId;
+    set({ spectatingPlayerId: nextId });
+  },
+
+  setSpectatorCameraMode: (spectatorCameraMode) => {
+    gameRefs.spectatorCameraMode = spectatorCameraMode;
+    set({ spectatorCameraMode });
+  },
+
+  handleRemoteBossVictory: (bonusEmbers, bossId = 'boss-1', allCleared = true) => {
+    soundEngine.playVictory();
+    triggerCameraShake(0.55, 500);
+    set((s) => {
+      const nextBosses = s.bosses.map((b) =>
+        b.id === bossId
+          ? {
+              ...b,
+              hp: 0,
+              active: false,
+              defeated: true,
+              state: 'DEAD' as EnemyState,
+              currentSkill: 'NONE' as BossSkill,
+            }
+          : b
+      );
+      const nextArenas = s.bossArenas.map((a) =>
+        a.arenaId === bossId ? { ...a, isAwakened: false, isCleared: true } : a
+      );
+      const everyDefeated = allCleared || nextBosses.every((b) => b.defeated);
+      return {
+        shrineLit: everyDefeated || s.shrineLit,
+        victory: s.mode === 'PVP' ? false : everyDefeated,
+        player: {
+          ...s.player,
+          embers: s.player.embers + bonusEmbers,
+        },
+        bosses: nextBosses,
+        bossArenas: nextArenas,
+        boss: nextBosses[0] ?? s.boss,
+      };
+    });
+  },
+
+  mergeRemoteDroppedItems: (items) => {
+    set((s) => {
+      const existing = new Set(s.droppedItems.map((i) => i.id));
+      const fresh = items.filter((i) => !existing.has(i.id));
+      if (fresh.length === 0) return s;
+      return { droppedItems: [...s.droppedItems, ...fresh] };
+    });
+  },
+
+  removeDroppedItemById: (itemId) => {
+    set((s) => ({
+      droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+      nearbyLootId: s.nearbyLootId === itemId ? null : s.nearbyLootId,
+    }));
+  },
+
+  setLanguage: (lang) => {
+    saveLanguage(lang);
+    set({ language: lang });
+  },
+
+  startTutorial: () => {
+    soundEngine.unlock();
+    const bundle = generateTutorialWorldBundle();
+    const spawnPos: [number, number, number] = [...TUTORIAL_LANDMARKS.SPAWN];
+    const now = performance.now();
+
+    gameRefs.localSpawnPosition = spawnPos;
+    gameRefs.playerPosition.set(...spawnPos);
+    gameRefs.playerVisualPosition.set(...spawnPos);
+    gameRefs.playerVelocity.set(0, 0, 0);
+    gameRefs.playerYaw = Math.PI;
+    gameRefs.isInvincible = false;
+    gameRefs.isAttackingLocal = false;
+    gameRefs.usingBowLocal = false;
+    gameRefs.isLockedInBossArena = false;
+    gameRefs.localBushId = null;
+    gameRefs.stealthBrokenUntil = 0;
+    gameRefs.hitStopUntil = 0;
+    gameRefs.playerHurtFlashUntil = 0;
+    gameRefs.spawnProtectionUntil = now + 2000;
+    gameRefs.mudSpeedMult = 1;
+    gameRefs.inMudSlow = false;
+    gameRefs.inBossMud = false;
+    gameRefs.lastBossMudDotAt = 0;
+    gameRefs.rootedUntil = 0;
+    gameRefs.windBuffUntil = 0;
+    gameRefs.windStepUntil = 0;
+    gameRefs.burnUntil = 0;
+    gameRefs.downedUntil = 0;
+    gameRefs.isNight = false;
+    gameRefs.nightFactor = 0;
+    gameRefs.dayNightRemainingSec = 180;
+    gameRefs.torchUntil = 0;
+    gameRefs.activeSmokeClouds = [];
+    setActiveSmokeCloudsForStealth([]);
+    gameRefs.enemyKnockbacks.clear();
+    gameRefs.enemyAiRuntime.clear();
+    gameRefs.enemyRootUntil.clear();
+    gameRefs.enemyBurn.clear();
+    gameRefs.bossBurn.until = 0;
+    gameRefs.bossKnockback.set(0, 0, 0);
+    gameRefs.bossPosition.set(SHRINE_CENTER[0], 0, SHRINE_CENTER[1] - 2.5);
+    gameRefs.bossTargetPos.set(SHRINE_CENTER[0], 0, SHRINE_CENTER[1] - 2.5);
+    gameRefs.bossYaw = 0;
+
+    const firstStep = TUTORIAL_STEPS[0];
+    gameRefs.tutorialForceNight = Boolean(firstStep?.forceNight);
+    gameRefs.tutorialCameraFocusPos = firstStep?.cameraFocusPos ?? null;
+    gameRefs.tutorialWorldTargetPos = firstStep?.worldPos ?? null;
+    gameRefs.tutorialScreenTarget.visible = false;
+
+    // Equip Rare Meadow Blade + Common/Epic Bow so newbie can test Weapon Arts [R] & Arsenal [I]
+    const rareSword = { ...WEAPON_POOL[1], id: 'tut-meadow-blade' };
+    const starterBow = { ...WEAPON_POOL[4], id: 'tut-shortbow' };
+    const epicBow = { ...WEAPON_POOL[5], id: 'tut-starlight-bow' };
+
+    const tutPlayer: PlayerStats = {
+      ...createInitialPlayerStats(),
+      maxHp: 300,
+      currentHp: 300,
+      baseAttack: 22,
+      embers: 150,
+      potions: 3,
+      arrows: 15,
+      maxArrows: 15,
+      torches: 3,
+      maxTorches: MAX_TORCHES,
+      equippedMelee: rareSword,
+      equippedBow: starterBow,
+      inventory: [rareSword, starterBow, epicBow],
+      tacticalItems: ['SMOKE_BOMB', 'BEAR_TRAP'],
+    };
+
+    const tutEnemies: EnemyEntity[] = [
+      createEnemyFromSpawn({
+        id: 'tut-slime',
+        kind: 'SLIME',
+        position: [TUTORIAL_LANDMARKS.SLIME[0], 0, TUTORIAL_LANDMARKS.SLIME[2]],
+      }),
+      createEnemyFromSpawn({
+        id: 'tut-wisp',
+        kind: 'WISP',
+        position: [TUTORIAL_LANDMARKS.WISP[0], 0, TUTORIAL_LANDMARKS.WISP[2]],
+      }),
+      createEnemyFromSpawn({
+        id: 'tut-wolf',
+        kind: 'WOLF',
+        position: [TUTORIAL_LANDMARKS.WOLF[0], 0, TUTORIAL_LANDMARKS.WOLF[2]],
+      }),
+    ];
+
+    set((s) => ({
+      mode: 'SOLO',
+      roomCode: null,
+      isHost: true,
+      tutorialMode: true,
+      tutorialStep: 0,
+      mapSeed: bundle.seed,
+      worldVersion: s.worldVersion + 1,
+      mapGenerating: false,
+      started: true,
+      gameOver: false,
+      victory: false,
+      victoryDismissed: false,
+      inventoryOpen: false,
+      forgeOpen: false,
+      pauseOpen: false,
+      currentZone: 'START_CLEARING',
+      chestOpened: false,
+      levelUpBannerUntil: 0,
+      lastLevelReached: 1,
+      nearbyLootId: null,
+      nearbyChest: false,
+      nearbyForge: false,
+      nearbyAirdropId: null,
+      nearbyDownedPlayerId: null,
+      holdActionLabel: null,
+      holdActionProgress: 0,
+      eventBannerText: null,
+      eventBannerUntil: 0,
+      pendingPerkChoices: [],
+  perkFlashUntil: 0,
+  perkFlashColor: '#facc15',
+      inStealthBush: false,
+      inMudSlow: false,
+      inBossMud: false,
+      stealthBrokenUntil: 0,
+      spawnProtectionUntil: now + 2000,
+      rootedUntil: 0,
+      windBuffUntil: 0,
+      windStepUntil: 0,
+      downedUntil: null,
+      shrineLit: false,
+      isNight: false,
+      dayNightRemainingSec: 180,
+      torchActiveUntil: 0,
+      pvpMatchEnded: false,
+      pvpWinnerName: null,
+      isSpectating: false,
+      spectatingPlayerId: null,
+      pvpFog: createInitialFog([0, 0], false),
+      resetCounter: s.resetCounter + 1,
+      player: tutPlayer,
+      playerState: 'IDLE',
+      comboStep: 0,
+      dodgeCooldownUntil: 0,
+      attackCooldownUntil: 0,
+      bowCooldownUntil: 0,
+      weaponArtCooldownUntil: 0,
+      arrowRegenStartedAt: null,
+      enemies: tutEnemies,
+      boss: createInitialBoss(DIFFICULTY_PRESETS.EASY),
+      bosses: createInitialBosses(bundle.bossArenas, 1, DIFFICULTY_PRESETS.EASY),
+      bossArenas: bundle.bossArenas.map((a) => ({ ...a, isAwakened: false, isCleared: false })),
+      bossMudPuddles: [],
+      explosivePods: bundle.explosivePods.map((p) => ({
+        id: p.id,
+        x: p.x,
+        z: p.z,
+        exploded: false,
+        detonatingAt: null,
+      })),
+      windShrines: bundle.windShrines.map((w) => ({
+        id: w.id,
+        x: w.x,
+        z: w.z,
+        rotationY: w.rotationY,
+        cooldownUntil: 0,
+      })),
+      smokeClouds: [],
+      bearTraps: [],
+      airdropChests: [],
+      droppedItems: [],
+      projectiles: [],
+      floatingDamages: [],
+      slashEffects: [],
+      ringEffects: [],
+      meshEffects: [],
+    }));
+  },
+
+  setTutorialStep: (stepIndex) => {
+    const clamped = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, stepIndex));
+    const step = TUTORIAL_STEPS[clamped];
+    gameRefs.tutorialForceNight = Boolean(step?.forceNight);
+    gameRefs.tutorialCameraFocusPos = step?.cameraFocusPos ?? null;
+    gameRefs.tutorialWorldTargetPos = step?.worldPos ?? null;
+    if (!step?.worldPos) {
+      gameRefs.tutorialScreenTarget.visible = false;
+    }
+    set({
+      tutorialStep: clamped,
+      // Keep tutorial night state synced right away when toggling night preview step
+      ...(step?.forceNight ? { isNight: true } : { isNight: false }),
+    });
+  },
+
+  exitTutorial: (markDone = true) => {
+    if (markDone) {
+      markTutorialCompleted();
+    }
+    gameRefs.tutorialForceNight = false;
+    gameRefs.tutorialCameraFocusPos = null;
+    gameRefs.tutorialWorldTargetPos = null;
+    gameRefs.tutorialScreenTarget.visible = false;
+    gameRefs.inForgeShop = false;
+    gameRefs.inPerkChoice = false;
+    gameRefs.aimPreview.active = false;
+    gameRefs.isNight = false;
+    gameRefs.nightFactor = 0;
+    gameRefs.torchUntil = 0;
+    set({
+      tutorialMode: false,
+      tutorialStep: 0,
+      tutorialCompleted: markDone ? true : get().tutorialCompleted,
+      started: false,
+      inventoryOpen: false,
+      forgeOpen: false,
+      isNight: false,
+      torchActiveUntil: 0,
+    });
+  },
+
+  startGame: () => {
+    void get().launchWithGeneratedMap('SOLO');
+  },
+
+  resetGameLocalOnly: () => {
+    void get().launchWithGeneratedMap(get().mode);
+  },
+
+  resetGame: () => {
+    const s = get();
+    if ((s.mode === 'COOP' || s.mode === 'PVP') && s.isHost && s.roomCode) {
+      multiplayerClient.startRoomGame();
+      return;
+    }
+    void s.launchWithGeneratedMap(s.mode);
+  },
+
+  continueAfterVictory: () => set({ victoryDismissed: true }),
+
+  toggleInventory: (open) => {
+    set((s) => {
+      const next = open !== undefined ? open : !s.inventoryOpen;
+      const nextForge = next ? false : s.forgeOpen;
+      gameRefs.inForgeShop = nextForge;
+      if (next) gameRefs.aimPreview.active = false;
+      return {
+        inventoryOpen: next,
+        forgeOpen: nextForge,
+        pauseOpen: next ? false : s.pauseOpen,
+      };
+    });
+    pushImmediatePlayerState(get());
+  },
+
+  toggleForge: (open) => {
+    const s = get();
+    const next = open !== undefined ? open : !s.forgeOpen;
+
+    // PvP Rule: Store/Forge can ONLY be opened when standing next to an Ancient Forge Altar!
+    if (next && s.mode === 'PVP' && !s.nearbyForge) {
+      s.showEventBanner(
+        s.language === 'en'
+          ? '⚒️ PvP Rule: Walk up to a glowing Ancient Forge Altar to open the Shop!'
+          : '⚒️ Chế độ PvP: Chỉ có thể mở Cửa hàng khi đứng gần Bàn Rèn Cổ (phát sáng cam)!',
+        2800
+      );
+      return;
+    }
+
+    gameRefs.inForgeShop = next;
+    if (next) gameRefs.aimPreview.active = false;
+    set({
+      forgeOpen: next,
+      inventoryOpen: next ? false : s.inventoryOpen,
+      pauseOpen: next ? false : s.pauseOpen,
+    });
+    pushImmediatePlayerState(get());
+  },
+
+  togglePause: (open) => {
+    const s = get();
+    if (!s.started || s.mapGenerating || s.pvpMatchEnded) return;
+    const next = open !== undefined ? open : !s.pauseOpen;
+    if (next) {
+      gameRefs.inForgeShop = false;
+      gameRefs.aimPreview.active = false;
+    }
+    set({
+      pauseOpen: next,
+      inventoryOpen: next ? false : s.inventoryOpen,
+      forgeOpen: next ? false : s.forgeOpen,
+    });
+    pushImmediatePlayerState(get());
+  },
+
+  quitToMainMenu: () => {
+    const s = get();
+    if (s.tutorialMode) {
+      s.exitTutorial(false);
+      set({ pauseOpen: false });
+      return;
+    }
+    if ((s.mode === 'COOP' || s.mode === 'PVP') && s.roomCode) {
+      multiplayerClient.leaveRoom();
+      return;
+    }
+    gameRefs.remotePlayers.clear();
+    gameRefs.enemyNetTargets.clear();
+    gameRefs.enemyAiRuntime.clear();
+    gameRefs.inForgeShop = false;
+    gameRefs.inPerkChoice = false;
+    gameRefs.aimPreview.active = false;
+    gameRefs.isSpectating = false;
+    gameRefs.spectatingPlayerId = null;
+    gameRefs.isLockedInBossArena = false;
+    gameRefs.lockedBossArenaId = null;
+    gameRefs.downedUntil = 0;
+    gameRefs.isNight = false;
+    gameRefs.nightFactor = 0;
+    gameRefs.dayNightRemainingSec = 180;
+    gameRefs.torchUntil = 0;
+    set({
+      started: false,
+      pauseOpen: false,
+      inventoryOpen: false,
+      forgeOpen: false,
+      localInActiveBossFight: false,
+      chatMessages: [],
+      pendingPerkChoices: [],
+      gameOver: false,
+      victory: false,
+      victoryDismissed: false,
+      tutorialMode: false,
+      tutorialStep: 0,
+      coopRespawnAt: null,
+      isSpectating: false,
+      spectatingPlayerId: null,
+      pvpMatchEnded: false,
+      pvpWinnerName: null,
+      inMudSlow: false,
+      inBossMud: false,
+      isNight: false,
+      dayNightRemainingSec: 180,
+      torchActiveUntil: 0,
+      holdActionLabel: null,
+      holdActionProgress: 0,
+    });
+  },
+
+  toggleMute: () =>
+    set((s) => {
+      const next = !s.muted;
+      soundEngine.setMuted(next);
+      return { muted: next };
+    }),
+
+  setGraphicsQuality: (graphicsQuality) => {
+    saveGraphicsQuality(graphicsQuality);
+    set({ graphicsQuality });
+  },
+
+  cycleGraphicsQualityMode: () => {
+    const next = cycleGraphicsQuality(get().graphicsQuality);
+    saveGraphicsQuality(next);
+    set({ graphicsQuality: next });
+  },
+
+  setZone: (zone) => {
+    if (get().currentZone !== zone) {
+      set({ currentZone: zone });
+    }
+  },
+
+  setPlayerState: (playerState) => {
+    if (get().playerState !== playerState) {
+      set({ playerState });
+    }
+  },
+
+  setComboStep: (comboStep) => set({ comboStep }),
+  setDodgeCooldown: (dodgeCooldownUntil, dodgeCooldownDurationMs) =>
+    set({ dodgeCooldownUntil, dodgeCooldownDurationMs }),
+  setAttackCooldown: (attackCooldownUntil, attackCooldownDurationMs) =>
+    set({ attackCooldownUntil, attackCooldownDurationMs }),
+  setBowCooldown: (bowCooldownUntil, bowCooldownDurationMs) =>
+    set({ bowCooldownUntil, bowCooldownDurationMs }),
+  setWeaponArtCooldown: (weaponArtCooldownUntil, weaponArtCooldownDurationMs) =>
+    set({ weaponArtCooldownUntil, weaponArtCooldownDurationMs }),
+
+  setNearbyLootId: (nearbyLootId) => {
+    if (get().nearbyLootId !== nearbyLootId) {
+      set({ nearbyLootId });
+    }
+  },
+
+  setNearbyChest: (nearbyChest) => {
+    if (get().nearbyChest !== nearbyChest) {
+      set({ nearbyChest });
+    }
+  },
+
+  setNearbyForge: (nearbyForge) => {
+    if (get().nearbyForge !== nearbyForge) {
+      set({ nearbyForge });
+    }
+  },
+
+  setNearbyAirdropId: (nearbyAirdropId) => {
+    if (get().nearbyAirdropId !== nearbyAirdropId) {
+      set({ nearbyAirdropId });
+    }
+  },
+
+  setNearbyDownedPlayerId: (nearbyDownedPlayerId) => {
+    if (get().nearbyDownedPlayerId !== nearbyDownedPlayerId) {
+      set({ nearbyDownedPlayerId });
+    }
+  },
+
+  setHoldActionUi: (holdActionLabel, holdActionProgress) => {
+    const s = get();
+    if (
+      s.holdActionLabel !== holdActionLabel ||
+      Math.abs(s.holdActionProgress - holdActionProgress) >= 0.02
+    ) {
+      set({ holdActionLabel, holdActionProgress });
+    }
+  },
+
+  showEventBanner: (text, durationMs = 4500) => {
+    set({ eventBannerText: text, eventBannerUntil: performance.now() + durationMs });
+  },
+
+  setInStealthBush: (inStealthBush) => {
+    if (get().inStealthBush !== inStealthBush) {
+      set({ inStealthBush });
+    }
+  },
+
+  setMudStatus: (inMudSlow, inBossMud) => {
+    const s = get();
+    if (s.inMudSlow !== inMudSlow || s.inBossMud !== inBossMud) {
+      set({ inMudSlow, inBossMud });
+    }
+  },
+
+  spawnBossMudPuddle: (puddle) => {
+    const entry: BossMudPuddle = {
+      id: puddle.id ?? nextUid('boss-mud'),
+      x: puddle.x,
+      y: puddle.y,
+      z: puddle.z,
+      scale: puddle.scale,
+      rotationY: puddle.rotationY,
+      radius: puddle.radius,
+      createdAt: puddle.createdAt ?? performance.now(),
+      durationMs: puddle.durationMs,
+    };
+    set((s) => {
+      if (s.bossMudPuddles.some((m) => m.id === entry.id)) return s;
+      return { bossMudPuddles: [...s.bossMudPuddles.slice(-10), entry] };
+    });
+    return entry;
+  },
+
+  removeBossMudPuddle: (id) => {
+    set((s) => {
+      if (!s.bossMudPuddles.some((m) => m.id === id)) return s;
+      return { bossMudPuddles: s.bossMudPuddles.filter((m) => m.id !== id) };
+    });
+  },
+
+  applyBossMudDotDamage: (amount, kind = 'BOSS_MUD') => {
+    const state = get();
+    const now = performance.now();
+    if (
+      state.gameOver ||
+      state.isSpectating ||
+      state.pvpMatchEnded ||
+      state.playerState === 'DEAD' ||
+      (state.forgeOpen && (kind === 'BOSS_MUD' || state.mode !== 'PVP')) ||
+      gameRefs.isInvincible ||
+      now < gameRefs.spawnProtectionUntil
+    ) {
+      return;
+    }
+
+    const dmg = Math.max(1, Math.round(amount));
+    const nextHp = Math.max(0, state.player.currentHp - dmg);
+    const actualLoss = Math.max(0, state.player.currentHp - nextHp);
+    const sourceLabel = kind === 'BURN' ? 'Thiêu đốt (Solar Whirlwind)' : 'Bùn Độc của Boss';
+    gameRefs.matchDamageTaken += actualLoss;
+    gameRefs.lastDamageSource = sourceLabel;
+    const p = gameRefs.playerPosition;
+    state.addFloatingDamage({
+      text: kind === 'BURN' ? `-${dmg} Thiêu Đốt` : `-${dmg} Bùn Độc`,
+      position: [p.x, p.y + 1.55, p.z],
+      color: kind === 'BURN' ? '#fb923c' : '#c084fc',
+    });
+
+    if (nextHp <= 0) {
+      soundEngine.playPlayerHurt();
+      gameRefs.matchDeaths += 1;
+      if (state.mode === 'PVP') {
+        const recentKiller =
+          gameRefs.lastAttackerId && now - gameRefs.lastAttackedAt < 10000
+            ? gameRefs.lastAttackerId
+            : null;
+        const killerName = recentKiller
+          ? gameRefs.remotePlayers.get(recentKiller)?.name ??
+            state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
+            null
+          : null;
+        const cause = killerName ? `${sourceLabel} (${killerName})` : sourceLabel;
+        gameRefs.deathCause = cause;
+        set((s) => ({
+          player: { ...s.player, currentHp: 0 },
+          playerState: 'DEAD',
+          gameOver: true,
+          localMatchStats: {
+            damageDealt: gameRefs.matchDamageDealt,
+            damageTaken: gameRefs.matchDamageTaken,
+            healingDone: gameRefs.matchHealingDone,
+            deaths: gameRefs.matchDeaths,
+            deathCause: gameRefs.deathCause,
+          },
+        }));
+        pushImmediatePlayerState(get());
+        multiplayerClient.sendPvpEliminated(recentKiller, recentKiller ? 'COMBAT' : 'MOB', cause);
+        get().enterSpectatorMode();
+      } else {
+        gameRefs.deathCause = sourceLabel;
+        const respawnAt = state.mode === 'COOP' ? now + 5000 : null;
+        set((s) => ({
+          player: { ...s.player, currentHp: 0 },
+          playerState: 'DEAD',
+          gameOver: true,
+          coopRespawnAt: respawnAt,
+          localMatchStats: {
+            damageDealt: gameRefs.matchDamageDealt,
+            damageTaken: gameRefs.matchDamageTaken,
+            healingDone: gameRefs.matchHealingDone,
+            deaths: gameRefs.matchDeaths,
+            deathCause: gameRefs.deathCause,
+          },
+        }));
+        pushImmediatePlayerState(get());
+      }
+      return;
+    }
+
+    set((s) => ({
+      player: { ...s.player, currentHp: nextHp },
+      localMatchStats: {
+        ...s.localMatchStats,
+        damageTaken: gameRefs.matchDamageTaken,
+      },
+    }));
+    pushImmediatePlayerState(get());
+  },
+
+  breakLocalStealth: () => {
+    if (!gameRefs.localBushId) return;
+    const until = performance.now() + STEALTH_BREAK_DURATION_MS;
+    gameRefs.stealthBrokenUntil = until;
+    set({ inStealthBush: false, stealthBrokenUntil: until });
+  },
+
+  openStarterChest: () => {
+    const state = get();
+    if (state.chestOpened || state.mode === 'PVP') return;
+
+    if (state.mode === 'COOP' && !state.isHost) {
+      multiplayerClient.sendGameEvent('OPEN_CHEST', {}, 'HOST');
+      return;
+    }
+
+    soundEngine.playPickup(true);
+    const now = performance.now();
+    const partyCount = state.mode === 'COOP' ? Math.max(1, state.roomPlayers.length) : 1;
+    const chestItems: DroppedItem[] = [
+      {
+        id: nextUid('loot'),
+        type: 'POTION',
+        amount: 2 * partyCount,
+        spawnOrigin: [5.2, 0.8, 26.5],
+        position: [4.2, 0, 26.0],
+        createdAt: now,
+      },
+      {
+        id: nextUid('loot'),
+        type: 'EMBER',
+        amount: 15 * partyCount,
+        spawnOrigin: [5.2, 0.8, 26.5],
+        position: [5.8, 0, 25.4],
+        createdAt: now,
+      },
+    ];
+    set((s) => ({
+      chestOpened: true,
+      droppedItems: [...s.droppedItems, ...chestItems],
+    }));
+    get().addRingVfx({
+      position: [5.2, 0.2, 26.5],
+      maxRadius: 2.5,
+      color: '#facc15',
+      durationMs: 550,
+    });
+    if (state.mode === 'COOP') {
+      multiplayerClient.sendGameEvent('LOOT_SPAWN', { items: chestItems }, 'OTHERS');
+    }
+  },
+
+  calculatePlayerDamage: (weapon, comboMultiplier, targetDefense) => {
+    const state = get();
+    const { player } = state;
+    const rawDamage = (player.baseAttack + weapon.damageBonus) * comboMultiplier;
+    // Perk: Bush Assassin -> 100% Crit on first strike launched from Stealth (bush or smoke cloud)
+    const bushAssassinCrit =
+      state.inStealthBush && player.perks.includes('BUSH_ASSASSIN');
+    const isCrit = bushAssassinCrit || Math.random() < player.critChance + weapon.critChanceBonus;
+    const critMult = isCrit ? player.critMultiplier : 1.0;
+    const finalDamage = Math.max(1, Math.floor(rawDamage * critMult - targetDefense));
+    return { damage: finalDamage, isCrit };
+  },
+
+  damagePlayer: (rawAttack, _knockbackDir, sourceLabel) => {
+    const state = get();
+    const now = performance.now();
+    if (
+      state.gameOver ||
+      state.isSpectating ||
+      state.forgeOpen ||
+      state.pendingPerkChoices.length > 0 ||
+      state.playerState === 'DEAD' ||
+      state.playerState === 'DOWNED' ||
+      gameRefs.isInvincible ||
+      now < gameRefs.spawnProtectionUntil
+    ) {
+      return;
+    }
+
+    if (now < gameRefs.playerHurtFlashUntil + 220) return;
+
+    const dmg = Math.max(1, Math.floor(rawAttack - state.player.defense));
+    const minHp = state.tutorialMode ? Math.min(60, Math.floor(state.player.maxHp * 0.3)) : 0;
+    const nextHp = Math.max(minHp, state.player.currentHp - dmg);
+    const actualLoss = Math.max(0, state.player.currentHp - nextHp);
+    const resolvedSource = sourceLabel || 'Quái vật';
+    gameRefs.matchDamageTaken += actualLoss;
+    gameRefs.lastDamageSource = resolvedSource;
+    gameRefs.playerHurtFlashUntil = now + 260;
+
+    soundEngine.playPlayerHurt();
+    triggerCameraShake(0.32, 200);
+
+    const p = gameRefs.playerPosition;
+    state.addFloatingDamage({
+      text: `-${dmg}`,
+      position: [p.x, p.y + 1.6, p.z],
+      color: '#ff5252',
+    });
+
+    if (nextHp <= 0) {
+      // Co-op Revive Rule: enter 15s DOWNED crawl state if at least 1 other living non-downed teammate exists!
+      if (state.mode === 'COOP') {
+        let hasStandingTeammate = false;
+        for (const rp of gameRefs.remotePlayers.values()) {
+          if (rp.alive && rp.hp > 0 && rp.playerState !== 'DEAD' && !rp.isDowned && rp.playerState !== 'DOWNED') {
+            hasStandingTeammate = true;
+            break;
+          }
+        }
+        if (hasStandingTeammate) {
+          const until = now + 15000;
+          gameRefs.downedUntil = until;
+          set((s) => ({
+            player: { ...s.player, currentHp: 0 },
+            playerState: 'DOWNED',
+            downedUntil: until,
+            forgeOpen: false,
+            inventoryOpen: false,
+            localMatchStats: {
+              ...s.localMatchStats,
+              damageTaken: gameRefs.matchDamageTaken,
+            },
+          }));
+          state.showEventBanner('BẠN ĐÃ GỤC NGÃ! Bò tìm đồng đội để được cứu (15s)', 3500);
+          pushImmediatePlayerState(get());
+          return;
+        }
+      }
+
+      gameRefs.downedUntil = 0;
+      gameRefs.matchDeaths += 1;
+      const recentKiller =
+        state.mode === 'PVP' && gameRefs.lastAttackerId && now - gameRefs.lastAttackedAt <= 10000
+          ? gameRefs.lastAttackerId
+          : null;
+      const killerName = recentKiller
+        ? gameRefs.remotePlayers.get(recentKiller)?.name ??
+          state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
+          null
+        : null;
+      const cause = killerName ? `${resolvedSource} (${killerName})` : resolvedSource;
+      gameRefs.deathCause = cause;
+      set((s) => ({
+        player: { ...s.player, currentHp: 0 },
+        playerState: 'DEAD',
+        downedUntil: null,
+        gameOver: true,
+        coopRespawnAt: s.mode === 'COOP' ? now + 5000 : null,
+        localMatchStats: {
+          damageDealt: gameRefs.matchDamageDealt,
+          damageTaken: gameRefs.matchDamageTaken,
+          healingDone: gameRefs.matchHealingDone,
+          deaths: gameRefs.matchDeaths,
+          deathCause: gameRefs.deathCause,
+        },
+      }));
+      pushImmediatePlayerState(get());
+      if (state.mode === 'PVP') {
+        multiplayerClient.sendPvpEliminated(recentKiller, recentKiller ? 'COMBAT' : 'MOB', cause);
+        get().enterSpectatorMode();
+      }
+    } else {
+      set((s) => ({
+        player: { ...s.player, currentHp: nextHp },
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageTaken: gameRefs.matchDamageTaken,
+        },
+      }));
+      pushImmediatePlayerState(get());
+    }
+  },
+
+  healPlayerWithPotion: () => {
+    const state = get();
+    if (state.gameOver || state.isSpectating || state.player.potions <= 0) return;
+    if (state.player.currentHp >= state.player.maxHp) return;
+
+    const healAmount = Math.floor(state.player.maxHp * 0.4);
+    const nextHp = Math.min(state.player.maxHp, state.player.currentHp + healAmount);
+    const actualHeal = Math.max(0, nextHp - state.player.currentHp);
+    gameRefs.matchHealingDone += actualHeal;
+    soundEngine.playPotion();
+
+    const p = gameRefs.playerPosition;
+    state.addFloatingDamage({
+      text: `+${healAmount} HP`,
+      position: [p.x, p.y + 1.8, p.z],
+      color: '#4ade80',
+      isHeal: true,
+    });
+    state.addRingVfx({
+      position: [p.x, 0.12, p.z],
+      maxRadius: 2.2,
+      color: '#4ade80',
+      durationMs: 520,
+    });
+
+    if (state.mode === 'COOP' || state.mode === 'PVP') {
+      multiplayerClient.sendGameEvent(
+        'RING_VFX',
+        { position: [p.x, 0.12, p.z], maxRadius: 2.2, color: '#4ade80', durationMs: 520 },
+        'OTHERS'
+      );
+    }
+
+    set((s) => ({
+      player: {
+        ...s.player,
+        currentHp: nextHp,
+        potions: s.player.potions - 1,
+      },
+      localMatchStats: {
+        ...s.localMatchStats,
+        healingDone: gameRefs.matchHealingDone,
+      },
+    }));
+    pushImmediatePlayerState(get());
+  },
+
+  consumeArrow: () => {
+    const { player, arrowRegenStartedAt } = get();
+    if (player.arrows <= 0) return false;
+    const now = performance.now();
+    set((s) => ({
+      player: { ...s.player, arrows: Math.max(0, s.player.arrows - 1) },
+      arrowRegenStartedAt: arrowRegenStartedAt ?? now,
+    }));
+    return true;
+  },
+
+  regenArrow: () => {
+    const { player, gameOver } = get();
+    if (gameOver || player.arrows >= player.maxArrows) {
+      if (get().arrowRegenStartedAt !== null) {
+        set({ arrowRegenStartedAt: null });
+      }
+      return;
+    }
+    const nextArrows = Math.min(player.maxArrows, player.arrows + 1);
+    set((s) => ({
+      player: { ...s.player, arrows: nextArrows },
+      arrowRegenStartedAt: nextArrows < player.maxArrows ? performance.now() : null,
+    }));
+  },
+
+  gainExp: (amount) => {
+    const state = get();
+    const maxLevel = state.mode === 'PVP' ? PVP_MAX_LEVEL : Infinity;
+    let { level, exp, expToNextLevel, maxHp, currentHp, baseAttack, defense } = state.player;
+
+    if (level >= maxLevel) {
+      if (exp !== expToNextLevel) {
+        set((s) => ({ player: { ...s.player, exp: expToNextLevel } }));
+      }
+      return;
+    }
+
+    const prevLevel = level;
+    const prevHp = currentHp;
+    exp += amount;
+    let leveledUp = false;
+
+    while (exp >= expToNextLevel && level < maxLevel) {
+      exp -= expToNextLevel;
+      level += 1;
+      maxHp += 20;
+      currentHp = maxHp;
+      baseAttack += 4;
+      defense += 1;
+      expToNextLevel = calcExpToNextLevel(level);
+      leveledUp = true;
+    }
+
+    if (leveledUp) {
+      const levelHeal = Math.max(0, currentHp - prevHp);
+      gameRefs.matchHealingDone += levelHeal;
+    }
+
+    if (level >= maxLevel) {
+      exp = expToNextLevel;
+    }
+
+    // Trigger pausing Roguelike 3-Perk Selector upon reaching LV.3, LV.6, LV.9, or LV.12
+    const hitPerkMilestone = PERK_LEVEL_MILESTONES.some(
+      (milestone) => prevLevel < milestone && level >= milestone
+    );
+    const nextPerkChoices =
+      hitPerkMilestone && state.pendingPerkChoices.length === 0
+        ? rollPerkChoices(state.player.perks, 3)
+        : state.pendingPerkChoices;
+    if (nextPerkChoices.length > 0) {
+      gameRefs.inPerkChoice = true;
+      gameRefs.aimPreview.active = false;
+    }
+
+    set((s) => ({
+      player: {
+        ...s.player,
+        level,
+        exp,
+        expToNextLevel,
+        maxHp,
+        currentHp,
+        baseAttack,
+        defense,
+      },
+      localMatchStats: {
+        ...s.localMatchStats,
+        healingDone: gameRefs.matchHealingDone,
+      },
+      pendingPerkChoices: nextPerkChoices,
+      ...(leveledUp
+        ? {
+            levelUpBannerUntil: performance.now() + 2400,
+            lastLevelReached: level,
+          }
+        : {}),
+    }));
+
+    if (leveledUp) {
+      pushImmediatePlayerState(get());
+      get().syncEnemiesToTotalPlayerLevel();
+      soundEngine.playLevelUp();
+      const p = gameRefs.playerPosition;
+      get().addFloatingDamage({
+        text: level >= maxLevel ? 'MAX LEVEL 15!' : 'LEVEL UP!',
+        position: [p.x, p.y + 2.3, p.z],
+        color: '#facc15',
+        isLevelUp: true,
+      });
+      get().addRingVfx({
+        position: [p.x, 0.15, p.z],
+        maxRadius: 4.5,
+        color: '#facc15',
+        durationMs: 850,
+      });
+      if (state.mode === 'COOP' || state.mode === 'PVP') {
+        multiplayerClient.sendGameEvent(
+          'RING_VFX',
+          { position: [p.x, 0.15, p.z], maxRadius: 4.5, color: '#facc15', durationMs: 850 },
+          'OTHERS'
+        );
+      }
+    }
+  },
+
+  equipWeapon: (weaponId) => {
+    set((s) => {
+      const found = s.player.inventory.find((w) => w.id === weaponId);
+      if (!found) return s;
+      soundEngine.playPickup(true);
+      if (found.type === 'BOW') {
+        return { player: { ...s.player, equippedBow: found } };
+      }
+      return { player: { ...s.player, equippedMelee: found } };
+    });
+  },
+
+  damageEnemy: (enemyId, weapon, comboMultiplier, knockbackDir) => {
+    const state = get();
+    const target = state.enemies.find((e) => e.id === enemyId);
+    if (!target || target.state === 'DEAD') return;
+
+    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, target.defense);
+    gameRefs.matchDamageDealt += damage;
+    state.breakLocalStealth();
+    if (weapon.type !== 'BOW' && state.player.perks.includes('LIFESTEAL')) {
+      const heal = Math.max(1, Math.round(damage * 0.08));
+      const actualHeal = Math.max(
+        0,
+        Math.min(state.player.maxHp, state.player.currentHp + heal) - state.player.currentHp
+      );
+      gameRefs.matchHealingDone += actualHeal;
+      set((s) => ({
+        player: {
+          ...s.player,
+          currentHp: Math.min(s.player.maxHp, s.player.currentHp + heal),
+        },
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageDealt: gameRefs.matchDamageDealt,
+          healingDone: gameRefs.matchHealingDone,
+        },
+      }));
+    } else {
+      set((s) => ({
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageDealt: gameRefs.matchDamageDealt,
+        },
+      }));
+    }
+    const kbStrength = weapon.type === 'GREATSWORD' ? 9.5 : 6.2;
+
+    soundEngine.playHit(isCrit);
+    triggerHitStop(45);
+    if (isCrit) triggerCameraShake(0.22, 140);
+
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && !state.isHost) {
+      // Optimistically show hit feedback & HP bar update immediately on Guest while Host confirms!
+      const livePos = gameRefs.enemyPositions.get(enemyId);
+      const fxPos: [number, number, number] = livePos
+        ? [livePos.x, livePos.y + 1.5, livePos.z]
+        : [target.position[0], target.position[1] + 1.5, target.position[2]];
+      state.addFloatingDamage({
+        text: isCrit ? `${damage}!` : `${damage}`,
+        position: fxPos,
+        color: isCrit ? '#facc15' : '#ffffff',
+        isCrit,
+      });
+      const optimisticHp = Math.max(0, target.hp - damage);
+      const optimisticNow = performance.now();
+      set((s) => ({
+        enemies: s.enemies.map((e) =>
+          e.id === enemyId
+            ? {
+                ...e,
+                hp: optimisticHp,
+                state: optimisticHp <= 0 ? 'DEAD' : e.state,
+                hurtFlashUntil: optimisticNow + 150,
+              }
+            : e
+        ),
+      }));
+      multiplayerClient.sendGameEvent(
+        'HIT_ENEMY',
+        { enemyId, damage, isCrit, knockbackDir, knockbackStrength: kbStrength },
+        'HOST'
+      );
+      return;
+    }
+
+    state.applyAuthoritativeEnemyDamage(
+      enemyId,
+      damage,
+      isCrit,
+      knockbackDir,
+      kbStrength,
+      state.myPlayerId ?? 'LOCAL'
+    );
+  },
+
+  applyAuthoritativeEnemyDamage: (
+    enemyId,
+    damage,
+    isCrit,
+    knockbackDir,
+    knockbackStrength = 6.2,
+    attackerId
+  ) => {
+    const state = get();
+    const target = state.enemies.find((e) => e.id === enemyId);
+    if (!target || target.state === 'DEAD') return;
+
+    const nextHp = Math.max(0, target.hp - damage);
+    const now = performance.now();
+
+    const livePos = gameRefs.enemyPositions.get(enemyId);
+    const fxPos: [number, number, number] = livePos
+      ? [livePos.x, livePos.y + 1.5, livePos.z]
+      : [target.position[0], target.position[1] + 1.5, target.position[2]];
+
+    if (knockbackDir) {
+      const existing = gameRefs.enemyKnockbacks.get(enemyId);
+      if (existing) {
+        existing.set(knockbackDir[0] * knockbackStrength, 0, knockbackDir[1] * knockbackStrength);
+      } else {
+        gameRefs.enemyKnockbacks.set(
+          enemyId,
+          new THREE.Vector3(
+            knockbackDir[0] * knockbackStrength,
+            0,
+            knockbackDir[1] * knockbackStrength
+          )
+        );
+      }
+    }
+
+    const dmgPayload = {
+      text: isCrit ? `${damage}!` : `${damage}`,
+      position: fxPos,
+      color: isCrit ? '#facc15' : '#ffffff',
+      isCrit,
+    };
+    state.addFloatingDamage(dmgPayload);
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    if (isMultiplayer) {
+      // Send floating damage to OTHER observers (avoid duplicating for Guest who already displayed optimistic text)
+      const killerIsHost = !attackerId || attackerId === 'LOCAL' || attackerId === state.myPlayerId;
+      if (killerIsHost) {
+        multiplayerClient.sendGameEvent('FLOATING_TEXT', dmgPayload, 'OTHERS');
+      }
+    }
+
+    if (nextHp <= 0) {
+      const dropOrigin: [number, number, number] = livePos
+        ? [livePos.x, 0.5, livePos.z]
+        : [target.position[0], 0.5, target.position[2]];
+
+      set((s) => ({
+        enemies: s.enemies.map((e) =>
+          e.id === enemyId
+            ? {
+                ...e,
+                hp: 0,
+                state: 'DEAD',
+                respawnAt: e.isMinion ? null : now + (s.mode === 'PVP' ? 22000 : 30000),
+                hurtFlashUntil: now + 180,
+              }
+            : e
+        ),
+      }));
+
+      // Immediately push authoritative DEAD state to all Guests so dead mobs vanish at 0ms even if Host tab is throttled!
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'ENEMY_HP_SYNC',
+          {
+            enemyId,
+            hp: 0,
+            maxHp: target.maxHp,
+            state: 'DEAD',
+            hurtFlashUntil: now + 180,
+          },
+          'OTHERS'
+        );
+      }
+
+      const ringPayload = {
+        position: [dropOrigin[0], 0.15, dropOrigin[2]] as [number, number, number],
+        maxRadius: 2.0,
+        color: '#a855f7',
+        durationMs: 420,
+      };
+      state.addRingVfx(ringPayload);
+
+      if (state.mode === 'COOP') {
+        const killerIsHost = !attackerId || attackerId === 'LOCAL' || attackerId === state.myPlayerId;
+        const resolvedKillerId = killerIsHost ? state.myPlayerId ?? undefined : attackerId;
+        multiplayerClient.sendPvpMobKill(resolvedKillerId);
+        multiplayerClient.sendGameEvent('RING_VFX', ringPayload, 'OTHERS');
+        multiplayerClient.sendGameEvent('PARTY_EXP', { amount: target.expReward }, 'OTHERS');
+        state.gainExp(target.expReward);
+      } else if (state.mode === 'PVP') {
+        multiplayerClient.sendGameEvent('RING_VFX', ringPayload, 'OTHERS');
+        const killerIsHost = !attackerId || attackerId === 'LOCAL' || attackerId === state.myPlayerId;
+        const resolvedKillerId = killerIsHost ? state.myPlayerId ?? undefined : attackerId;
+        // Track mob kill count for post-match KDA & Mob Kills leaderboard!
+        multiplayerClient.sendPvpMobKill(resolvedKillerId);
+        if (killerIsHost) {
+          state.gainExp(target.expReward);
+        } else {
+          multiplayerClient.sendGameEvent(
+            'PARTY_EXP',
+            { amount: target.expReward },
+            'PLAYER',
+            attackerId
+          );
+        }
+      } else {
+        state.gainExp(target.expReward);
+      }
+
+      state.spawnMobLoot(dropOrigin);
+    } else {
+      set((s) => ({
+        enemies: s.enemies.map((e) =>
+          e.id === enemyId
+            ? {
+                ...e,
+                hp: nextHp,
+                hurtFlashUntil: now + 150,
+              }
+            : e
+        ),
+      }));
+
+      // Immediately push authoritative HP update to Guests!
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'ENEMY_HP_SYNC',
+          {
+            enemyId,
+            hp: nextHp,
+            maxHp: target.maxHp,
+            state: target.state,
+            hurtFlashUntil: now + 150,
+          },
+          'OTHERS'
+        );
+      }
+    }
+  },
+
+  updateEnemyState: (enemyId, enemyState, pos) => {
+    set((s) => ({
+      enemies: s.enemies.map((e) =>
+        e.id === enemyId
+          ? {
+              ...e,
+              state: enemyState,
+              position: pos ?? e.position,
+            }
+          : e
+      ),
+    }));
+  },
+
+  respawnEnemy: (enemyId) => {
+    const state = get();
+    const target = state.enemies.find((e) => e.id === enemyId);
+    const totalLevel = computeTotalPlayersLevel(state);
+    const scaled = target
+      ? computeScaledEnemyStats(target.kind, totalLevel, state.difficultyConfig)
+      : null;
+    set((s) => ({
+      enemies: s.enemies.map((e) =>
+        e.id === enemyId && scaled
+          ? {
+              ...e,
+              level: scaled.level,
+              hp: scaled.maxHp,
+              maxHp: scaled.maxHp,
+              attack: scaled.attack,
+              defense: scaled.defense,
+              expReward: scaled.expReward,
+              state: 'PATROL',
+              position: [...e.spawnPos],
+              respawnAt: null,
+              hurtFlashUntil: 0,
+            }
+          : e
+      ),
+    }));
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && state.isHost && target && scaled) {
+      multiplayerClient.sendGameEvent(
+        'ENEMY_HP_SYNC',
+        { enemyId, hp: scaled.maxHp, maxHp: scaled.maxHp, state: 'PATROL', hurtFlashUntil: 0 },
+        'OTHERS'
+      );
+    }
+  },
+
+  syncEnemiesToTotalPlayerLevel: () => {
+    const state = get();
+    if (!state.started || state.tutorialMode) return;
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && !state.isHost) return;
+
+    const targetLevel = computeTotalPlayersLevel(state);
+    const needsUpdate = state.enemies.some(
+      (e) => e.state !== 'DEAD' && (e.level ?? 1) !== targetLevel
+    );
+    if (!needsUpdate) return;
+
+    set((s) => ({
+      enemies: s.enemies.map((e) => {
+        if (e.state === 'DEAD' || (e.level ?? 1) === targetLevel) return e;
+        const scaled = computeScaledEnemyStats(e.kind, targetLevel, s.difficultyConfig);
+        const hpRatio = e.maxHp > 0 ? Math.max(0, Math.min(1, e.hp / e.maxHp)) : 1;
+        const nextHp = Math.max(1, Math.round(scaled.maxHp * hpRatio));
+        return {
+          ...e,
+          level: scaled.level,
+          hp: nextHp,
+          maxHp: scaled.maxHp,
+          attack: scaled.attack,
+          defense: scaled.defense,
+          expReward: scaled.expReward,
+        };
+      }),
+    }));
+  },
+
+  killEnemyByFog: (enemyId) => {
+    const state = get();
+    const target = state.enemies.find((e) => e.id === enemyId);
+    set((s) => ({
+      enemies: s.enemies.map((e) =>
+        e.id === enemyId ? { ...e, hp: 0, state: 'DEAD', respawnAt: null } : e
+      ),
+    }));
+    if (state.mode === 'PVP' && state.isHost && target) {
+      multiplayerClient.sendGameEvent(
+        'ENEMY_HP_SYNC',
+        { enemyId, hp: 0, maxHp: target.maxHp, state: 'DEAD', hurtFlashUntil: 0 },
+        'OTHERS'
+      );
+    }
+  },
+
+  activateBoss: (bossId = 'boss-1') => {
+    const state = get();
+    const targetBoss = state.bosses.find((b) => b.id === bossId) ?? state.bosses[0];
+    if (!targetBoss || targetBoss.active || targetBoss.defeated) return;
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    if (isMultiplayer && !state.isHost) {
+      multiplayerClient.sendGameEvent('BOSS_ACTIVATE', { bossId: targetBoss.id }, 'HOST');
+      return;
+    }
+
+    const partySize = isMultiplayer ? Math.max(1, state.roomPlayers.length) : 1;
+    const stats = computeScaledBossStats(partySize, state.difficultyConfig);
+
+    soundEngine.playBossSlam();
+    triggerCameraShake(0.42, 350);
+    set((s) => {
+      const nextBosses = s.bosses.map((b) =>
+        b.id === targetBoss.id
+          ? {
+              ...b,
+              active: true,
+              state: 'CHASE' as EnemyState,
+              hp: stats.maxHp,
+              maxHp: stats.maxHp,
+              attack: stats.attack,
+              defense: stats.defense,
+              expReward: stats.expReward,
+              phase2Threshold: stats.phase2Threshold,
+            }
+          : b
+      );
+      const nextArenas = s.bossArenas.map((a) =>
+        a.arenaId === targetBoss.id ? { ...a, isAwakened: true } : a
+      );
+      return {
+        bosses: nextBosses,
+        bossArenas: nextArenas,
+        boss: nextBosses[0] ?? s.boss,
+      };
+    });
+    const ringPayload = {
+      position: [targetBoss.arenaCenter[0], 0.2, targetBoss.arenaCenter[1]] as [
+        number,
+        number,
+        number,
+      ],
+      maxRadius: 14,
+      color: '#ff6b6b',
+      durationMs: 900,
+    };
+    get().addRingVfx(ringPayload);
+    if (isMultiplayer) {
+      multiplayerClient.sendGameEvent('RING_VFX', ringPayload, 'OTHERS');
+      multiplayerClient.sendGameEvent(
+        'BOSS_HP_SYNC',
+        {
+          bossId: targetBoss.id,
+          hp: stats.maxHp,
+          maxHp: stats.maxHp,
+          active: true,
+          defeated: false,
+          phase: 1,
+          hurtFlashUntil: 0,
+          shrineLit: false,
+        },
+        'OTHERS'
+      );
+    }
+  },
+
+  updateBossTelemetry: (patch, bossId = 'boss-1') => {
+    set((s) => {
+      const nextBosses = s.bosses.map((b) => (b.id === bossId ? { ...b, ...patch } : b));
+      return {
+        bosses: nextBosses,
+        boss: nextBosses[0] ?? s.boss,
+      };
+    });
+  },
+
+  damageBoss: (weapon, comboMultiplier, knockbackDir, bossId = 'boss-1') => {
+    const state = get();
+    const boss = state.bosses.find((b) => b.id === bossId) ?? state.bosses[0];
+    if (!boss || !boss.active || boss.defeated) return;
+
+    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, boss.defense);
+    gameRefs.matchDamageDealt += damage;
+    state.breakLocalStealth();
+    if (weapon.type !== 'BOW' && state.player.perks.includes('LIFESTEAL')) {
+      const heal = Math.max(1, Math.round(damage * 0.08));
+      const actualHeal = Math.max(
+        0,
+        Math.min(state.player.maxHp, state.player.currentHp + heal) - state.player.currentHp
+      );
+      gameRefs.matchHealingDone += actualHeal;
+      set((s) => ({
+        player: {
+          ...s.player,
+          currentHp: Math.min(s.player.maxHp, s.player.currentHp + heal),
+        },
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageDealt: gameRefs.matchDamageDealt,
+          healingDone: gameRefs.matchHealingDone,
+        },
+      }));
+    } else {
+      set((s) => ({
+        localMatchStats: {
+          ...s.localMatchStats,
+          damageDealt: gameRefs.matchDamageDealt,
+        },
+      }));
+    }
+    soundEngine.playHit(isCrit);
+    triggerHitStop(45);
+    if (isCrit) triggerCameraShake(0.24, 150);
+
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && !state.isHost) {
+      // Optimistic local floating damage & HP feedback for Guest
+      const bp = gameRefs.bossPositions.get(boss.id) ?? gameRefs.bossPosition;
+      state.addFloatingDamage({
+        text: isCrit ? `${damage}!` : `${damage}`,
+        position: [bp.x, 3.2, bp.z],
+        color: isCrit ? '#facc15' : '#ffffff',
+        isCrit,
+      });
+      set((s) => {
+        const nextBosses = s.bosses.map((b) =>
+          b.id === boss.id
+            ? {
+                ...b,
+                hp: Math.max(0, b.hp - damage),
+                hurtFlashUntil: performance.now() + 150,
+              }
+            : b
+        );
+        return {
+          bosses: nextBosses,
+          boss: nextBosses[0] ?? s.boss,
+        };
+      });
+      multiplayerClient.sendGameEvent(
+        'HIT_BOSS',
+        { bossId: boss.id, damage, isCrit, knockbackDir },
+        'HOST'
+      );
+      return;
+    }
+
+    state.applyAuthoritativeBossDamage(
+      damage,
+      isCrit,
+      knockbackDir,
+      state.myPlayerId ?? 'LOCAL',
+      boss.id
+    );
+  },
+
+  applyAuthoritativeBossDamage: (damage, isCrit, knockbackDir, attackerId, bossId = 'boss-1') => {
+    const state = get();
+    const boss = state.bosses.find((b) => b.id === bossId) ?? state.bosses[0];
+    if (!boss || !boss.active || boss.defeated) return;
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    const nextHp = Math.max(0, boss.hp - damage);
+    const now = performance.now();
+
+    if (knockbackDir) {
+      let kb = gameRefs.bossKnockbacks.get(boss.id);
+      if (!kb) {
+        kb = new THREE.Vector3();
+        gameRefs.bossKnockbacks.set(boss.id, kb);
+      }
+      kb.set(knockbackDir[0] * 1.4, 0, knockbackDir[1] * 1.4);
+      if (boss.id === 'boss-1') {
+        gameRefs.bossKnockback.set(knockbackDir[0] * 1.4, 0, knockbackDir[1] * 1.4);
+      }
+    }
+
+    const bp = gameRefs.bossPositions.get(boss.id) ?? gameRefs.bossPosition;
+    const dmgPayload = {
+      text: isCrit ? `${damage}!` : `${damage}`,
+      position: [bp.x, 3.2, bp.z] as [number, number, number],
+      color: isCrit ? '#facc15' : '#ffffff',
+      isCrit,
+    };
+    state.addFloatingDamage(dmgPayload);
+    const killerIsHost = !attackerId || attackerId === 'LOCAL' || attackerId === state.myPlayerId;
+    if (isMultiplayer && killerIsHost) {
+      multiplayerClient.sendGameEvent('FLOATING_TEXT', dmgPayload, 'OTHERS');
+    }
+
+    if (nextHp <= 0) {
+      soundEngine.playVictory();
+      triggerCameraShake(0.55, 500);
+      const nextBosses = state.bosses.map((b) =>
+        b.id === boss.id
+          ? {
+              ...b,
+              hp: 0,
+              active: false,
+              defeated: true,
+              state: 'DEAD' as EnemyState,
+              currentSkill: 'NONE' as BossSkill,
+              telegraphProgress: 0,
+            }
+          : b
+      );
+      const nextArenas = state.bossArenas.map((a) =>
+        a.arenaId === boss.id ? { ...a, isAwakened: false, isCleared: true } : a
+      );
+      const clearedCount = nextBosses.filter((b) => b.defeated).length;
+      const totalBosses = nextBosses.length;
+      const allBossesCleared = clearedCount >= totalBosses;
+
+      if (gameRefs.lockedBossArenaId === boss.id) {
+        gameRefs.lockedBossArenaId = null;
+        gameRefs.isLockedInBossArena = false;
+      }
+
+      const bonusEmbers = Math.round(100 * state.difficultyConfig.rewardMult);
+
+      set((s) => ({
+        bosses: nextBosses,
+        bossArenas: nextArenas,
+        boss: nextBosses[0] ?? s.boss,
+        shrineLit: s.mode === 'PVP' ? s.shrineLit : allBossesCleared,
+        // Co-op / Solo: Victory triggers ONLY once ALL Boss Arenas are cleared! PvP never ends early.
+        victory: s.mode === 'PVP' ? false : allBossesCleared,
+      }));
+
+      if (!allBossesCleared && state.mode === 'COOP') {
+        const bannerMsg =
+          state.language === 'en'
+            ? `🔥 ${boss.name} defeated! Bosses cleared: ${clearedCount}/${totalBosses}`
+            : `🔥 Đã hạ gục ${boss.name}! Tiến độ Boss: ${clearedCount}/${totalBosses}`;
+        state.showEventBanner(bannerMsg, 4500);
+      }
+
+      const victoryRing = {
+        position: [boss.arenaCenter[0], 0.25, boss.arenaCenter[1]] as [number, number, number],
+        maxRadius: 16,
+        color: '#facc15',
+        durationMs: 1200,
+      };
+      state.addRingVfx(victoryRing);
+      if (state.mode === 'COOP') {
+        multiplayerClient.sendGameEvent('RING_VFX', victoryRing, 'OTHERS');
+        multiplayerClient.sendGameEvent('PARTY_EXP', { amount: boss.expReward }, 'OTHERS');
+        multiplayerClient.sendGameEvent(
+          'BOSS_HP_SYNC',
+          {
+            bossId: boss.id,
+            hp: 0,
+            maxHp: boss.maxHp,
+            active: false,
+            defeated: true,
+            phase: 2,
+            hurtFlashUntil: now + 180,
+            shrineLit: allBossesCleared,
+          },
+          'OTHERS'
+        );
+        if (allBossesCleared) {
+          multiplayerClient.sendGameEvent(
+            'BOSS_VICTORY',
+            { bossId: boss.id, embers: bonusEmbers, allCleared: true },
+            'OTHERS'
+          );
+        }
+        state.gainExp(boss.expReward);
+      } else if (state.mode === 'PVP') {
+        multiplayerClient.sendGameEvent('RING_VFX', victoryRing, 'OTHERS');
+        multiplayerClient.sendGameEvent(
+          'BOSS_HP_SYNC',
+          {
+            bossId: boss.id,
+            hp: 0,
+            maxHp: boss.maxHp,
+            active: false,
+            defeated: true,
+            phase: 2,
+            hurtFlashUntil: now + 180,
+            shrineLit: false,
+          },
+          'OTHERS'
+        );
+        const resolvedKillerId = killerIsHost ? state.myPlayerId ?? undefined : attackerId;
+        multiplayerClient.sendPvpMobKill(resolvedKillerId);
+        if (killerIsHost) {
+          state.gainExp(boss.expReward);
+        } else if (attackerId) {
+          multiplayerClient.sendGameEvent('PARTY_EXP', { amount: boss.expReward }, 'PLAYER', attackerId);
+        }
+      } else {
+        state.gainExp(boss.expReward);
+      }
+      state.spawnBossLoot([bp.x, 0.8, bp.z]);
+    } else {
+      const threshold = boss.phase2Threshold ?? 0.5;
+      const enteringPhase2 = boss.phase === 1 && nextHp <= boss.maxHp * threshold;
+      const nextPhase: 1 | 2 = enteringPhase2 ? 2 : boss.phase;
+      set((s) => {
+        const nextBosses = s.bosses.map((b) =>
+          b.id === boss.id
+            ? {
+                ...b,
+                hp: nextHp,
+                phase: nextPhase,
+                hurtFlashUntil: now + 150,
+              }
+            : b
+        );
+        return {
+          bosses: nextBosses,
+          boss: nextBosses[0] ?? s.boss,
+        };
+      });
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'BOSS_HP_SYNC',
+          {
+            bossId: boss.id,
+            hp: nextHp,
+            maxHp: boss.maxHp,
+            active: true,
+            defeated: false,
+            phase: nextPhase,
+            hurtFlashUntil: now + 150,
+            shrineLit: false,
+          },
+          'OTHERS'
+        );
+      }
+      if (enteringPhase2) {
+        soundEngine.playBossSlam();
+        triggerCameraShake(0.45, 380);
+        const enrageText = {
+          text: 'ENRAGED!',
+          position: [bp.x, 4.0, bp.z] as [number, number, number],
+          color: '#ef4444',
+          isCrit: true,
+        };
+        const enrageRing = {
+          position: [bp.x, 0.2, bp.z] as [number, number, number],
+          maxRadius: 8,
+          color: '#ef4444',
+          durationMs: 700,
+        };
+        state.addFloatingDamage(enrageText);
+        state.addRingVfx(enrageRing);
+        if (isMultiplayer) {
+          multiplayerClient.sendGameEvent('FLOATING_TEXT', enrageText, 'OTHERS');
+          multiplayerClient.sendGameEvent('RING_VFX', enrageRing, 'OTHERS');
+        }
+      }
+    }
+  },
+
+  summonBossMinions: (bossId = 'boss-1') => {
+    const state = get();
+    const boss = state.bosses.find((b) => b.id === bossId) ?? state.bosses[0];
+    if (!boss || boss.summonedMinions) return;
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    const partySize = isMultiplayer ? Math.max(1, state.roomPlayers.length) : 1;
+    const stats = computeScaledBossStats(partySize, state.difficultyConfig);
+    const bp = gameRefs.bossPositions.get(boss.id) ?? gameRefs.bossPosition;
+    const minions: EnemyEntity[] = [];
+
+    const totalLevel = computeTotalPlayersLevel(state);
+    for (let i = 0; i < stats.minionCount; i++) {
+      const angle = (i / stats.minionCount) * Math.PI * 2 + 0.4;
+      const mx = Number((bp.x + Math.cos(angle) * 3.6).toFixed(2));
+      const mz = Number((bp.z + Math.sin(angle) * 3.6).toFixed(2));
+      minions.push(
+        createEnemyFromSpawn(
+          {
+            id: nextUid(`minion-${boss.id}-slime`),
+            kind: 'SLIME',
+            position: [mx, 0, mz],
+          },
+          true,
+          state.difficultyConfig,
+          boss.id,
+          totalLevel
+        )
+      );
+    }
+
+    set((s) => {
+      const nextBosses = s.bosses.map((b) =>
+        b.id === boss.id ? { ...b, summonedMinions: true } : b
+      );
+      return {
+        bosses: nextBosses,
+        boss: nextBosses[0] ?? s.boss,
+        enemies: [...s.enemies, ...minions],
+      };
+    });
+
+    for (const m of minions) {
+      get().addRingVfx({
+        position: [m.position[0], 0.15, m.position[2]],
+        maxRadius: 2.2,
+        color: '#a855f7',
+        durationMs: 500,
+      });
+    }
+  },
+
+  spawnProjectile: (proj) => {
+    const entity = {
+      ...proj,
+      id: nextUid('proj'),
+      createdAt: performance.now(),
+    };
+    set((s) => ({ projectiles: [...s.projectiles, entity] }));
+  },
+
+  removeProjectile: (id) => {
+    set((s) => ({ projectiles: s.projectiles.filter((p) => p.id !== id) }));
+  },
+
+  spawnMobLoot: (pos) => {
+    const state = get();
+    const now = performance.now();
+    const items: DroppedItem[] = [];
+    const scatter = (radius: number): [number, number, number] => {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.6 + Math.random() * radius;
+      return [pos[0] + Math.cos(a) * r, 0, pos[2] + Math.sin(a) * r];
+    };
+
+    items.push({
+      id: nextUid('ember'),
+      type: 'EMBER',
+      amount: Math.max(2, Math.round((5 + Math.floor(Math.random() * 11)) * state.difficultyConfig.rewardMult)),
+      spawnOrigin: [...pos],
+      position: scatter(1.2),
+      createdAt: now,
+    });
+
+    // Higher potion & weapon drop rates in PvP for exciting battle-royale looting!
+    const potionChance = state.mode === 'PVP' ? 0.45 : 0.3;
+    const weaponChance = state.mode === 'PVP' ? 0.42 : 0.25;
+
+    if (Math.random() < potionChance) {
+      items.push({
+        id: nextUid('potion'),
+        type: 'POTION',
+        amount: 1,
+        spawnOrigin: [...pos],
+        position: scatter(1.4),
+        createdAt: now,
+      });
+    }
+
+    if (Math.random() < weaponChance) {
+      // Rare 6% Legendary chance from PvP mobs so players can contest power spikes!
+      const weapon =
+        state.mode === 'PVP' && Math.random() < 0.08 ? createLegendaryDrop() : rollMobWeaponDrop();
+      items.push({
+        id: nextUid('weapon'),
+        type: 'WEAPON',
+        weapon,
+        spawnOrigin: [...pos],
+        position: scatter(1.6),
+        createdAt: now,
+      });
+    }
+
+    set((s) => ({ droppedItems: [...s.droppedItems, ...items] }));
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && state.isHost) {
+      multiplayerClient.sendGameEvent('LOOT_SPAWN', { items }, 'OTHERS');
+    }
+  },
+
+  spawnBossLoot: (pos) => {
+    const state = get();
+    const now = performance.now();
+    const partySize = state.mode === 'COOP' ? Math.max(1, state.roomPlayers.length) : 1;
+    const items: DroppedItem[] = [];
+
+    for (let i = 0; i < partySize; i++) {
+      const angle = (i / partySize) * Math.PI * 2;
+      const r = partySize === 1 ? 1.8 : 2.2;
+      items.push({
+        id: nextUid(`legendary-${i}`),
+        type: 'WEAPON',
+        weapon: createLegendaryDrop(),
+        spawnOrigin: [...pos],
+        position: [pos[0] + Math.sin(angle) * r, 0, pos[2] + Math.cos(angle) * r],
+        createdAt: now,
+      });
+    }
+
+    items.push(
+      {
+        id: nextUid('boss-potion'),
+        type: 'POTION',
+        amount: 2 * partySize,
+        spawnOrigin: [...pos],
+        position: [pos[0] - 2.4, 0, pos[2] + 1.0],
+        createdAt: now,
+      },
+      {
+        id: nextUid('boss-ember'),
+        type: 'EMBER',
+        amount: Math.max(25, Math.round(100 * state.difficultyConfig.rewardMult)),
+        spawnOrigin: [...pos],
+        position: [pos[0] + 2.4, 0, pos[2] + 1.0],
+        createdAt: now,
+      }
+    );
+
+    set((s) => ({ droppedItems: [...s.droppedItems, ...items] }));
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && state.isHost) {
+      multiplayerClient.sendGameEvent('LOOT_SPAWN', { items }, 'OTHERS');
+    }
+  },
+
+  pickupItem: (itemId) => {
+    const state = get();
+    if (state.isSpectating || state.gameOver) return;
+    const item = state.droppedItems.find((i) => i.id === itemId);
+    if (!item) return;
+
+    const p = gameRefs.playerPosition;
+    if (item.type === 'EMBER') {
+      const amt = item.amount ?? 10;
+      soundEngine.playPickup(false);
+      state.addFloatingDamage({
+        text: `+${amt} Embers`,
+        position: [p.x, p.y + 1.5, p.z],
+        color: '#fb923c',
+      });
+      set((s) => ({
+        player: { ...s.player, embers: s.player.embers + amt },
+        droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+      }));
+    } else if (item.type === 'POTION') {
+      const amt = item.amount ?? 1;
+      soundEngine.playPickup(false);
+      state.addFloatingDamage({
+        text: `+${amt} Potion`,
+        position: [p.x, p.y + 1.5, p.z],
+        color: '#4ade80',
+      });
+      set((s) => ({
+        player: { ...s.player, potions: s.player.potions + amt },
+        droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+      }));
+    } else if (item.type === 'WEAPON' && item.weapon) {
+      const newWeapon = item.weapon;
+      soundEngine.playPickup(true);
+      const isBow = newWeapon.type === 'BOW';
+      const currentEquipped = isBow ? state.player.equippedBow : state.player.equippedMelee;
+      const shouldAutoEquip = newWeapon.damageBonus > currentEquipped.damageBonus;
+
+      state.addFloatingDamage({
+        text: shouldAutoEquip ? `Equipped ${newWeapon.name}!` : `Looted ${newWeapon.name}`,
+        position: [p.x, p.y + 1.9, p.z],
+        color: newWeapon.colorHex,
+      });
+
+      set((s) => ({
+        player: {
+          ...s.player,
+          inventory: [...s.player.inventory, newWeapon],
+          equippedBow: isBow && shouldAutoEquip ? newWeapon : s.player.equippedBow,
+          equippedMelee: !isBow && shouldAutoEquip ? newWeapon : s.player.equippedMelee,
+        },
+        droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+        nearbyLootId: s.nearbyLootId === itemId ? null : s.nearbyLootId,
+      }));
+    }
+
+    if (state.mode === 'COOP' || state.mode === 'PVP') {
+      multiplayerClient.sendGameEvent('LOOT_PICKUP', { itemId }, 'OTHERS');
+    }
+  },
+
+  addFloatingDamage: (item) => {
+    const entry: FloatingDamage = {
+      ...item,
+      id: nextUid('dmg'),
+      createdAt: performance.now(),
+    };
+    set((s) => ({
+      floatingDamages: [...s.floatingDamages.slice(-13), entry],
+    }));
+  },
+
+  addSlashVfx: (item) => {
+    const entry: SlashVfx = {
+      ...item,
+      id: nextUid('slash'),
+      createdAt: performance.now(),
+    };
+    set((s) => ({
+      slashEffects: [...s.slashEffects.slice(-11), entry],
+    }));
+  },
+
+  addRingVfx: (item) => {
+    const entry: RingVfx = {
+      ...item,
+      id: nextUid('ring'),
+      createdAt: performance.now(),
+    };
+    set((s) => ({
+      ringEffects: [...s.ringEffects.slice(-13), entry],
+    }));
+  },
+
+  addMeshVfx: (item) => {
+    const entry: MeshVfxEntity = {
+      ...item,
+      id: nextUid('mvfx'),
+      createdAt: performance.now(),
+    };
+    set((s) => ({
+      meshEffects: [...s.meshEffects.slice(-7), entry],
+    }));
+  },
+
+  upgradeEquippedWeapon: (slot) => {
+    const state = get();
+    if (state.gameOver || state.isSpectating || state.playerState === 'DOWNED') return false;
+    const weapon = slot === 'MELEE' ? state.player.equippedMelee : state.player.equippedBow;
+    const currentLv = weapon.upgradeLevel ?? 0;
+    if (currentLv >= 3) return false;
+    const cost = FORGE_UPGRADE_COSTS[currentLv];
+    if (state.player.embers < cost) return false;
+
+    const baseDmg = weapon.baseDamageBonus ?? weapon.damageBonus;
+    const nextLv = currentLv + 1;
+    const nextDmg = Math.max(baseDmg + nextLv, Math.round(baseDmg * (1 + nextLv * 0.15)));
+    const upgraded: WeaponData = {
+      ...weapon,
+      baseDamageBonus: baseDmg,
+      upgradeLevel: nextLv,
+      damageBonus: nextDmg,
+    };
+
+    soundEngine.playLevelUp();
+    const p = gameRefs.playerPosition;
+    const vfx = {
+      kind: 'FORGE_UPGRADE' as const,
+      position: [p.x, 0.05, p.z] as [number, number, number],
+      yaw: gameRefs.playerYaw,
+      scale: 1.0,
+      durationMs: 1100,
+    };
+    state.addMeshVfx(vfx);
+    state.addFloatingDamage({
+      text: `${weapon.name} +${nextLv}!`,
+      position: [p.x, p.y + 2.1, p.z],
+      color: '#fbbf24',
+      isLevelUp: true,
+    });
+    if (state.mode === 'COOP' || state.mode === 'PVP') {
+      multiplayerClient.sendGameEvent('MESH_VFX', vfx, 'OTHERS');
+    }
+
+    set((s) => ({
+      player: {
+        ...s.player,
+        embers: s.player.embers - cost,
+        equippedMelee: slot === 'MELEE' ? upgraded : s.player.equippedMelee,
+        equippedBow: slot === 'BOW' ? upgraded : s.player.equippedBow,
+        inventory: s.player.inventory.map((w) => (w.id === weapon.id ? upgraded : w)),
+      },
+    }));
+    return true;
+  },
+
+  buyShopPotion: () => {
+    const state = get();
+    if (state.player.embers < SHOP_PRICES.POTION) return false;
+    soundEngine.playPickup(false);
+    set((s) => ({
+      player: {
+        ...s.player,
+        embers: s.player.embers - SHOP_PRICES.POTION,
+        potions: s.player.potions + 1,
+      },
+    }));
+    return true;
+  },
+
+  buyShopArrows: () => {
+    const state = get();
+    if (state.player.embers < SHOP_PRICES.ARROWS || state.player.arrows >= state.player.maxArrows) {
+      return false;
+    }
+    soundEngine.playPickup(false);
+    set((s) => ({
+      player: {
+        ...s.player,
+        embers: s.player.embers - SHOP_PRICES.ARROWS,
+        arrows: s.player.maxArrows,
+      },
+      arrowRegenStartedAt: null,
+    }));
+    return true;
+  },
+
+  buyShopTorch: () => {
+    const state = get();
+    if (
+      state.player.embers < SHOP_PRICES.TORCH ||
+      state.player.torches >= state.player.maxTorches
+    ) {
+      return false;
+    }
+    soundEngine.playPickup(false);
+    set((s) => ({
+      player: {
+        ...s.player,
+        embers: s.player.embers - SHOP_PRICES.TORCH,
+        torches: Math.min(s.player.maxTorches, s.player.torches + 1),
+      },
+    }));
+    return true;
+  },
+
+  useTorch: () => {
+    const state = get();
+    if (
+      !state.started ||
+      state.gameOver ||
+      state.isSpectating ||
+      state.pvpMatchEnded ||
+      state.playerState === 'DOWNED' ||
+      state.player.torches <= 0
+    ) {
+      return false;
+    }
+    const now = performance.now();
+    // Allow lighting when unlit, or extending when <= 5s left to avoid accidental double-burn!
+    if (gameRefs.torchUntil > now + 5000) return false;
+
+    const until = now + TORCH_DURATION_MS;
+    gameRefs.torchUntil = until;
+    soundEngine.playPickup(true);
+
+    const p = gameRefs.playerPosition;
+    state.addFloatingDamage({
+      text: '🔥 ĐÃ THẮP ĐUỐC (20s)',
+      position: [p.x, p.y + 1.9, p.z],
+      color: '#fb923c',
+    });
+    state.addRingVfx({
+      position: [p.x, 0.16, p.z],
+      maxRadius: 2.2,
+      color: '#f97316',
+      durationMs: 420,
+    });
+
+    set((s) => ({
+      torchActiveUntil: until,
+      player: {
+        ...s.player,
+        torches: Math.max(0, s.player.torches - 1),
+      },
+    }));
+    pushImmediatePlayerState(get());
+    return true;
+  },
+
+  syncDayNightState: (isNight, remainingSec) => {
+    const s = get();
+    const rounded = Math.max(0, Math.round(remainingSec));
+    const enteringNight = isNight && !s.isNight;
+    const enteringDay = !isNight && s.isNight && s.started && !s.tutorialMode;
+    if (s.isNight === isNight && s.dayNightRemainingSec === rounded) return;
+    set({
+      isNight,
+      dayNightRemainingSec: rounded,
+      ...(enteringNight
+        ? {
+            eventBannerText:
+              s.language === 'en'
+                ? '🌙 Night has fallen — Vision reduced & Monsters deal +25% DMG!'
+                : '🌙 Màn đêm buông xuống — Tầm nhìn bị thu hẹp & Quái vật mạnh hơn!',
+            eventBannerUntil: performance.now() + 5500,
+          }
+        : enteringDay
+        ? {
+            eventBannerText:
+              s.language === 'en'
+                ? '☀️ Dawn breaks — Full vision restored across the meadow!'
+                : '☀️ Bình minh ló rạng — Tầm nhìn toàn bản đồ đã được khôi phục!',
+            eventBannerUntil: performance.now() + 4500,
+          }
+        : {}),
+    });
+  },
+
+  buyTacticalItem: (kind) => {
+    const state = get();
+    const cost = kind === 'SMOKE_BOMB' ? SHOP_PRICES.SMOKE_BOMB : SHOP_PRICES.BEAR_TRAP;
+    if (state.player.embers < cost || state.player.tacticalItems.length >= 2) return false;
+    soundEngine.playPickup(false);
+    set((s) => ({
+      player: {
+        ...s.player,
+        embers: s.player.embers - cost,
+        tacticalItems: [...s.player.tacticalItems, kind],
+      },
+    }));
+    return true;
+  },
+
+  useNextTacticalItem: () => {
+    const state = get();
+    if (
+      !state.started ||
+      state.gameOver ||
+      state.isSpectating ||
+      state.pvpMatchEnded ||
+      state.playerState === 'DOWNED' ||
+      state.player.tacticalItems.length === 0
+    ) {
+      return false;
+    }
+
+    const [item, ...rest] = state.player.tacticalItems;
+    set((s) => ({
+      player: { ...s.player, tacticalItems: rest },
+    }));
+
+    const p = gameRefs.playerPosition;
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+
+    if (item === 'SMOKE_BOMB') {
+      soundEngine.playDodge();
+      const cloud = state.spawnSmokeCloud({
+        x: Number(p.x.toFixed(2)),
+        z: Number(p.z.toFixed(2)),
+        radius: 3.2,
+        durationMs: 5000,
+      });
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'USE_SMOKE_BOMB',
+          { id: cloud.id, x: cloud.x, z: cloud.z, radius: cloud.radius, durationMs: cloud.durationMs },
+          'OTHERS'
+        );
+      }
+      return true;
+    }
+
+    if (item === 'BEAR_TRAP') {
+      soundEngine.playObstacleImpact();
+      const tx = Number((p.x + Math.sin(gameRefs.playerYaw) * 1.1).toFixed(2));
+      const tz = Number((p.z + Math.cos(gameRefs.playerYaw) * 1.1).toFixed(2));
+      const inBush = Boolean(getBushIdAt(tx, tz, 0.25));
+      const trap = state.placeBearTrap({
+        ownerId: state.myPlayerId ?? 'LOCAL',
+        x: tx,
+        z: tz,
+        triggered: false,
+        triggeredAt: null,
+        inBush,
+      });
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'PLACE_BEAR_TRAP',
+          {
+            id: trap.id,
+            ownerId: trap.ownerId,
+            x: trap.x,
+            z: trap.z,
+            inBush: trap.inBush,
+          },
+          'OTHERS'
+        );
+      }
+      return true;
+    }
+
+    return false;
+  },
+
+  spawnSmokeCloud: (cloud) => {
+    const entry: SmokeCloudEntity = {
+      id: cloud.id ?? nextUid('smoke'),
+      x: cloud.x,
+      z: cloud.z,
+      radius: cloud.radius,
+      createdAt: cloud.createdAt ?? performance.now(),
+      durationMs: cloud.durationMs,
+    };
+    set((s) => {
+      if (s.smokeClouds.some((c) => c.id === entry.id)) return s;
+      const next = [...s.smokeClouds.slice(-8), entry];
+      gameRefs.activeSmokeClouds = next;
+      setActiveSmokeCloudsForStealth(next);
+      return { smokeClouds: next };
+    });
+    return entry;
+  },
+
+  placeBearTrap: (trap) => {
+    const entry: BearTrapEntity = {
+      id: trap.id ?? nextUid('trap'),
+      ownerId: trap.ownerId,
+      x: trap.x,
+      z: trap.z,
+      triggered: trap.triggered,
+      triggeredAt: trap.triggeredAt,
+      inBush: trap.inBush,
+      createdAt: trap.createdAt ?? performance.now(),
+    };
+    set((s) => {
+      if (s.bearTraps.some((t) => t.id === entry.id)) return s;
+      return { bearTraps: [...s.bearTraps.slice(-12), entry] };
+    });
+    return entry;
+  },
+
+  triggerBearTrap: (trapId, victimKind, victimId) => {
+    const state = get();
+    const trap = state.bearTraps.find((t) => t.id === trapId);
+    if (!trap || trap.triggered) return;
+    const now = performance.now();
+
+    soundEngine.playHit(true);
+    set((s) => ({
+      bearTraps: s.bearTraps.map((t) =>
+        t.id === trapId ? { ...t, triggered: true, triggeredAt: now } : t
+      ),
+    }));
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+
+    if (victimKind === 'LOCAL') {
+      state.applyLocalRoot(2000);
+      state.damagePlayer(20, undefined, 'Bẫy Gấu');
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'TRIGGER_BEAR_TRAP',
+          { trapId, victimKind: 'REMOTE', victimId: state.myPlayerId ?? 'LOCAL' },
+          'OTHERS'
+        );
+      }
+    } else if (victimKind === 'ENEMY') {
+      state.applyEnemyRoot(victimId, 2000);
+      state.applyAuthoritativeEnemyDamage(victimId, 20, true, undefined, 0, trap.ownerId);
+      if (isMultiplayer) {
+        multiplayerClient.sendGameEvent(
+          'TRIGGER_BEAR_TRAP',
+          { trapId, victimKind: 'ENEMY', victimId },
+          'OTHERS'
+        );
+      }
+    } else if (victimKind === 'REMOTE') {
+      // Guest notification: update visual jaw snap & root on enemy if Host triggered
+      if (victimId === state.myPlayerId) {
+        state.applyLocalRoot(2000);
+        state.damagePlayer(20, undefined, 'Bẫy Gấu');
+      }
+    }
+  },
+
+  triggerExplosivePod: (podId) => {
+    const state = get();
+    const pod = state.explosivePods.find((p) => p.id === podId);
+    if (!pod || pod.exploded || pod.detonatingAt !== null) return;
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    if (isMultiplayer && !state.isHost) {
+      multiplayerClient.sendGameEvent('DETONATE_POD', { podId }, 'HOST');
+      return;
+    }
+
+    const detonatingAt = performance.now() + 150;
+    set((s) => ({
+      explosivePods: s.explosivePods.map((p) =>
+        p.id === podId ? { ...p, detonatingAt } : p
+      ),
+    }));
+  },
+
+  completePodExplosion: (podId) => {
+    const state = get();
+    const pod = state.explosivePods.find((p) => p.id === podId);
+    if (!pod || pod.exploded) return;
+
+    set((s) => ({
+      explosivePods: s.explosivePods.map((p) =>
+        p.id === podId ? { ...p, exploded: true, detonatingAt: null } : p
+      ),
+    }));
+
+    const vfx = {
+      kind: 'BLIGHT_EXPLOSION' as const,
+      position: [pod.x, 0.05, pod.z] as [number, number, number],
+      yaw: Math.random() * Math.PI * 2,
+      scale: 1.0,
+      durationMs: 700,
+    };
+    state.addMeshVfx(vfx);
+    soundEngine.playBossSlam();
+    triggerCameraShake(0.42, 280);
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    if (isMultiplayer && state.isHost) {
+      multiplayerClient.sendGameEvent('MESH_VFX', vfx, 'OTHERS');
+      multiplayerClient.sendGameEvent(
+        'DAMAGE_PLAYER_AOE',
+        { x: pod.x, z: pod.z, radius: 3.5, damage: 45, sourceLabel: 'Bình Blight Nổ' },
+        'OTHERS'
+      );
+    }
+
+    // 45 AoE damage + knockback to local player if within 3.5m
+    const lp = gameRefs.playerPosition;
+    if (Math.hypot(lp.x - pod.x, lp.z - pod.z) <= 3.5) {
+      state.damagePlayer(45, undefined, 'Bình Blight Nổ');
+    }
+
+    // 45 AoE damage + knockback to all mobs within 3.5m (Host/Solo authoritative)
+    if (!isMultiplayer || state.isHost) {
+      for (const enemy of state.enemies) {
+        if (enemy.state === 'DEAD') continue;
+        const ep = gameRefs.enemyPositions.get(enemy.id);
+        if (!ep) continue;
+        const dx = ep.x - pod.x;
+        const dz = ep.z - pod.z;
+        const d = Math.hypot(dx, dz);
+        if (d <= 3.5) {
+          const nx = d > 0.01 ? dx / d : 0;
+          const nz = d > 0.01 ? dz / d : 1;
+          state.applyAuthoritativeEnemyDamage(enemy.id, 45, true, [nx, nz], 9.5);
+        }
+      }
+
+      // Chain-reaction detonation on neighboring Explosive Pods within 4.2m!
+      for (const other of state.explosivePods) {
+        if (other.id === podId || other.exploded || other.detonatingAt !== null) continue;
+        if (Math.hypot(other.x - pod.x, other.z - pod.z) <= 4.2) {
+          state.triggerExplosivePod(other.id);
+        }
+      }
+    }
+  },
+
+  activateWindShrine: (shrineId) => {
+    const state = get();
+    const now = performance.now();
+    const shrine = state.windShrines.find((w) => w.id === shrineId);
+    if (!shrine || now < shrine.cooldownUntil) return;
+
+    const cooldownUntil = now + 25000;
+    set((s) => ({
+      windShrines: s.windShrines.map((w) =>
+        w.id === shrineId ? { ...w, cooldownUntil } : w
+      ),
+    }));
+
+    state.applyLocalWindBuff(6000);
+    soundEngine.playLevelUp();
+    const ring = {
+      position: [shrine.x, 0.2, shrine.z] as [number, number, number],
+      maxRadius: 3.4,
+      color: '#38bdf8',
+      durationMs: 520,
+    };
+    state.addRingVfx(ring);
+
+    if (state.mode === 'COOP' || state.mode === 'PVP') {
+      multiplayerClient.sendGameEvent('USE_WIND_SHRINE', { shrineId }, 'OTHERS');
+      multiplayerClient.sendGameEvent('RING_VFX', ring, 'OTHERS');
+    }
+  },
+
+  spawnAirdropChest: (x, z, idInput) => {
+    const entry: AirdropChestEntity = {
+      id: idInput ?? nextUid('airdrop'),
+      x: Number(x.toFixed(2)),
+      z: Number(z.toFixed(2)),
+      opened: false,
+      spawnedAt: performance.now(),
+    };
+    set((s) => {
+      if (s.airdropChests.some((a) => a.id === entry.id)) return s;
+      return { airdropChests: [...s.airdropChests, entry] };
+    });
+    soundEngine.playBossSlam();
+    get().showEventBanner('☄️ RƯƠNG THIÊN THẠCH VỪA RƠI! Xem ngôi sao trên Minimap!', 5500);
+    return entry;
+  },
+
+  openAirdropChest: (airdropId) => {
+    const state = get();
+    const chest = state.airdropChests.find((a) => a.id === airdropId);
+    if (!chest || chest.opened) return;
+
+    const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    if (isMultiplayer && !state.isHost) {
+      multiplayerClient.sendGameEvent('OPEN_AIRDROP', { airdropId }, 'HOST');
+      return;
+    }
+
+    const now = performance.now();
+    soundEngine.playVictory();
+    const origin: [number, number, number] = [chest.x, 0.9, chest.z];
+    const lootItems: DroppedItem[] = [
+      {
+        id: nextUid('airdrop-weapon'),
+        type: 'WEAPON',
+        weapon: rollAirdropWeaponDrop(),
+        spawnOrigin: origin,
+        position: [chest.x, 0, chest.z + 1.4],
+        createdAt: now,
+      },
+      {
+        id: nextUid('airdrop-potion'),
+        type: 'POTION',
+        amount: 2,
+        spawnOrigin: origin,
+        position: [chest.x - 1.35, 0, chest.z - 0.85],
+        createdAt: now,
+      },
+      {
+        id: nextUid('airdrop-ember'),
+        type: 'EMBER',
+        amount: 40,
+        spawnOrigin: origin,
+        position: [chest.x + 1.35, 0, chest.z - 0.85],
+        createdAt: now,
+      },
+    ];
+
+    set((s) => ({
+      airdropChests: s.airdropChests.map((a) =>
+        a.id === airdropId ? { ...a, opened: true } : a
+      ),
+      droppedItems: [...s.droppedItems, ...lootItems],
+      nearbyAirdropId: s.nearbyAirdropId === airdropId ? null : s.nearbyAirdropId,
+    }));
+
+    const ring = {
+      position: [chest.x, 0.22, chest.z] as [number, number, number],
+      maxRadius: 4.8,
+      color: '#c084fc',
+      durationMs: 700,
+    };
+    state.addRingVfx(ring);
+    if (isMultiplayer) {
+      multiplayerClient.sendGameEvent('LOOT_SPAWN', { items: lootItems }, 'OTHERS');
+      multiplayerClient.sendGameEvent('RING_VFX', ring, 'OTHERS');
+    }
+  },
+
+  selectPerk: (perkId) => {
+    const state = get();
+    if (!state.pendingPerkChoices.includes(perkId)) return;
+
+    const now = performance.now();
+    const p = gameRefs.playerPosition;
+    const def = PERK_CATALOG.find((item) => item.id === perkId);
+    const perkColor = def?.accentColor ?? '#facc15';
+    const perkName = PERK_TEXT_I18N[state.language][perkId]?.name ?? def?.name ?? 'PERK';
+
+    let nextMaxHp = state.player.maxHp;
+    let nextHp = state.player.currentHp;
+    let nextDef = state.player.defense;
+    let nextArrowRegenMs = state.arrowRegenDurationMs;
+
+    if (perkId === 'LIGHT_ARMOR') {
+      const bonusHp = Math.max(15, Math.round(state.player.maxHp * 0.15));
+      nextMaxHp += bonusHp;
+      nextHp = Math.min(nextMaxHp, nextHp + bonusHp);
+      nextDef += 3;
+    } else if (perkId === 'BOW_MASTER') {
+      nextArrowRegenMs = Math.round(4000 * 0.7); // -30% regen time
+    }
+
+    // Resume game IMMEDIATELY + unleash golden/accent enhancement VFX burst!
+    gameRefs.inPerkChoice = false;
+    soundEngine.playLevelUp();
+    triggerCameraShake(0.22, 180);
+
+    const upgradeVfx = {
+      kind: 'FORGE_UPGRADE' as const,
+      position: [p.x, 0.05, p.z] as [number, number, number],
+      yaw: gameRefs.playerYaw,
+      scale: 1.28,
+      durationMs: 1150,
+    };
+    state.addMeshVfx(upgradeVfx);
+    if (state.mode === 'COOP' || state.mode === 'PVP') {
+      multiplayerClient.sendGameEvent('MESH_VFX', upgradeVfx, 'OTHERS');
+    }
+
+    state.addRingVfx({
+      position: [p.x, 0.14, p.z],
+      maxRadius: 3.9,
+      color: perkColor,
+      durationMs: 620,
+    });
+    state.addRingVfx({
+      position: [p.x, 0.18, p.z],
+      maxRadius: 2.5,
+      color: '#fde047',
+      durationMs: 440,
+    });
+
+    state.addFloatingDamage({
+      text: `✦ ${perkName.toUpperCase()}!`,
+      position: [p.x, p.y + 2.3, p.z],
+      color: perkColor,
+      isLevelUp: true,
+    });
+
+    set((s) => ({
+      pendingPerkChoices: [],
+      perkFlashUntil: now + 560,
+      perkFlashColor: perkColor,
+      arrowRegenDurationMs: nextArrowRegenMs,
+      player: {
+        ...s.player,
+        maxHp: nextMaxHp,
+        currentHp: nextHp,
+        defense: nextDef,
+        perks: s.player.perks.includes(perkId) ? s.player.perks : [...s.player.perks, perkId],
+      },
+    }));
+    pushImmediatePlayerState(get());
+  },
+
+  applyLocalRoot: (durationMs) => {
+    const until = performance.now() + durationMs;
+    gameRefs.rootedUntil = Math.max(gameRefs.rootedUntil, until);
+    set({ rootedUntil: gameRefs.rootedUntil });
+    const p = gameRefs.playerPosition;
+    get().addFloatingDamage({
+      text: 'BỊ TRÓI CHÂN!',
+      position: [p.x, p.y + 1.9, p.z],
+      color: '#ef4444',
+    });
+  },
+
+  applyLocalWindBuff: (durationMs) => {
+    const until = performance.now() + durationMs;
+    gameRefs.windBuffUntil = Math.max(gameRefs.windBuffUntil, until);
+    set({ windBuffUntil: gameRefs.windBuffUntil });
+    const p = gameRefs.playerPosition;
+    get().addFloatingDamage({
+      text: '+35% TỐC CHẠY!',
+      position: [p.x, p.y + 1.9, p.z],
+      color: '#38bdf8',
+    });
+  },
+
+  applyLocalWindStep: (durationMs) => {
+    const until = performance.now() + durationMs;
+    gameRefs.windStepUntil = Math.max(gameRefs.windStepUntil, until);
+    set({ windStepUntil: gameRefs.windStepUntil });
+  },
+
+  applyLocalBurn: (durationMs) => {
+    const until = performance.now() + durationMs;
+    gameRefs.burnUntil = Math.max(gameRefs.burnUntil, until);
+    const p = gameRefs.playerPosition;
+    get().addFloatingDamage({
+      text: 'CHÁY!',
+      position: [p.x, p.y + 1.85, p.z],
+      color: '#f97316',
+    });
+  },
+
+  applyEnemyRoot: (enemyId, durationMs) => {
+    const until = performance.now() + durationMs;
+    const prev = gameRefs.enemyRootUntil.get(enemyId) ?? 0;
+    gameRefs.enemyRootUntil.set(enemyId, Math.max(prev, until));
+  },
+
+  applyEnemyBurn: (enemyId, durationMs, dps = 6) => {
+    const now = performance.now();
+    const state = get();
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && !state.isHost) {
+      multiplayerClient.sendGameEvent('WEAPON_ART_BURN', { targetKind: 'ENEMY', targetId: enemyId, durationMs, dps }, 'HOST');
+      return;
+    }
+    const prev = gameRefs.enemyBurn.get(enemyId);
+    gameRefs.enemyBurn.set(enemyId, {
+      until: Math.max(prev?.until ?? 0, now + durationMs),
+      lastTickAt: prev?.lastTickAt ?? now,
+      dps,
+    });
+  },
+
+  applyBossBurn: (durationMs, dps = 6, bossId = 'boss-1') => {
+    const now = performance.now();
+    const state = get();
+    if ((state.mode === 'COOP' || state.mode === 'PVP') && !state.isHost) {
+      multiplayerClient.sendGameEvent(
+        'WEAPON_ART_BURN',
+        { targetKind: 'BOSS', targetId: bossId, durationMs, dps },
+        'HOST'
+      );
+      return;
+    }
+    const prev = gameRefs.bossBurns.get(bossId);
+    gameRefs.bossBurns.set(bossId, {
+      until: Math.max(prev?.until ?? 0, now + durationMs),
+      lastTickAt: prev?.lastTickAt ?? now,
+      dps,
+    });
+    if (bossId === 'boss-1') {
+      gameRefs.bossBurn.until = Math.max(gameRefs.bossBurn.until, now + durationMs);
+      gameRefs.bossBurn.dps = dps;
+      if (gameRefs.bossBurn.lastTickAt === 0) gameRefs.bossBurn.lastTickAt = now;
+    }
+  },
+
+  bleedOutDownedPlayer: () => {
+    const state = get();
+    if (state.playerState !== 'DOWNED') return;
+    const now = performance.now();
+    gameRefs.downedUntil = 0;
+    gameRefs.matchDeaths += 1;
+    gameRefs.deathCause = gameRefs.lastDamageSource
+      ? `Mất máu (${gameRefs.lastDamageSource})`
+      : 'Mất máu khi gục ngã';
+    set((s) => ({
+      player: { ...s.player, currentHp: 0 },
+      playerState: 'DEAD',
+      downedUntil: null,
+      gameOver: true,
+      localInActiveBossFight: false,
+      coopRespawnAt: s.mode === 'COOP' ? now + 5000 : null,
+      localMatchStats: {
+        damageDealt: gameRefs.matchDamageDealt,
+        damageTaken: gameRefs.matchDamageTaken,
+        healingDone: gameRefs.matchHealingDone,
+        deaths: gameRefs.matchDeaths,
+        deathCause: gameRefs.deathCause,
+      },
+    }));
+    pushImmediatePlayerState(get());
+  },
+
+  reviveLocalPlayer: (reviverName) => {
+    const state = get();
+    if (state.playerState !== 'DOWNED' && !state.gameOver) return;
+    const now = performance.now();
+    const revivedHp = Math.max(10, Math.round(state.player.maxHp * 0.4));
+    const actualHeal = Math.max(0, revivedHp - state.player.currentHp);
+    gameRefs.matchHealingDone += actualHeal;
+    const protUntil = now + 2000;
+    gameRefs.downedUntil = 0;
+    gameRefs.spawnProtectionUntil = protUntil;
+    soundEngine.playLevelUp();
+
+    const p = gameRefs.playerPosition;
+    state.addFloatingDamage({
+      text: reviverName ? `${reviverName} ĐÃ CỨU BẠN!` : 'ĐÃ HỒI SINH!',
+      position: [p.x, p.y + 2.0, p.z],
+      color: '#4ade80',
+      isHeal: true,
+    });
+    const ring = {
+      position: [p.x, 0.16, p.z] as [number, number, number],
+      maxRadius: 3.0,
+      color: '#4ade80',
+      durationMs: 620,
+    };
+    state.addRingVfx(ring);
+    if (state.mode === 'COOP') {
+      multiplayerClient.sendGameEvent('RING_VFX', ring, 'OTHERS');
+    }
+
+    set((s) => ({
+      gameOver: false,
+      coopRespawnAt: null,
+      localInActiveBossFight: false,
+      downedUntil: null,
+      playerState: 'IDLE',
+      spawnProtectionUntil: protUntil,
+      player: {
+        ...s.player,
+        currentHp: revivedHp,
+      },
+      localMatchStats: {
+        ...s.localMatchStats,
+        healingDone: gameRefs.matchHealingDone,
+      },
+    }));
+    pushImmediatePlayerState(get());
+  },
+
+  completeReviveTeammate: (targetId) => {
+    const state = get();
+    soundEngine.playPotion();
+    multiplayerClient.sendGameEvent(
+      'COMPLETE_REVIVE',
+      { reviverName: state.playerName },
+      'PLAYER',
+      targetId
+    );
+    state.showEventBanner('💚 Bạn vừa cứu đồng đội thành công!', 2800);
+  },
+
+  cleanupVfx: (now) => {
+    const s = get();
+    const hasExpiredDamage = s.floatingDamages.some((d) => now - d.createdAt > 1100);
+    const hasExpiredSlash = s.slashEffects.some((d) => now - d.createdAt > 260);
+    const hasExpiredRing = s.ringEffects.some((d) => now - d.createdAt > d.durationMs);
+    const hasExpiredMesh = s.meshEffects.some((d) => now - d.createdAt > d.durationMs + 120);
+    const hasExpiredFeed = s.killFeed.some((k) => now - k.createdAt > 6500);
+    const hasExpiredBossMud = s.bossMudPuddles.some((m) => now - m.createdAt > m.durationMs + 450);
+    const hasExpiredSmoke = s.smokeClouds.some((c) => now - c.createdAt > c.durationMs + 350);
+    const hasExpiredTrap = s.bearTraps.some(
+      (t) => t.triggered && t.triggeredAt !== null && now - t.triggeredAt > 2800
+    );
+    if (
+      !hasExpiredDamage &&
+      !hasExpiredSlash &&
+      !hasExpiredRing &&
+      !hasExpiredMesh &&
+      !hasExpiredFeed &&
+      !hasExpiredBossMud &&
+      !hasExpiredSmoke &&
+      !hasExpiredTrap
+    ) {
+      return;
+    }
+
+    const nextSmoke = s.smokeClouds.filter((c) => now - c.createdAt <= c.durationMs + 350);
+    if (hasExpiredSmoke) {
+      gameRefs.activeSmokeClouds = nextSmoke;
+      setActiveSmokeCloudsForStealth(nextSmoke);
+    }
+
+    set((state) => {
+      const next: Partial<GameStoreState> = {};
+      if (hasExpiredDamage) {
+        next.floatingDamages = state.floatingDamages.filter((d) => now - d.createdAt <= 1100);
+      }
+      if (hasExpiredSlash) {
+        next.slashEffects = state.slashEffects.filter((d) => now - d.createdAt <= 260);
+      }
+      if (hasExpiredRing) {
+        next.ringEffects = state.ringEffects.filter((d) => now - d.createdAt <= d.durationMs);
+      }
+      if (hasExpiredMesh) {
+        next.meshEffects = state.meshEffects.filter((d) => now - d.createdAt <= d.durationMs + 120);
+      }
+      if (hasExpiredFeed) {
+        next.killFeed = state.killFeed.filter((k) => now - k.createdAt <= 6500);
+      }
+      if (hasExpiredBossMud) {
+        next.bossMudPuddles = state.bossMudPuddles.filter((m) => now - m.createdAt <= m.durationMs + 450);
+      }
+      if (hasExpiredSmoke) {
+        next.smokeClouds = nextSmoke;
+      }
+      if (hasExpiredTrap) {
+        next.bearTraps = state.bearTraps.filter(
+          (t) => !(t.triggered && t.triggeredAt !== null && now - t.triggeredAt > 2800)
+        );
+      }
+      return next;
+    });
+  },
+}));

@@ -1,0 +1,449 @@
+import { useEffect, useRef, useState } from 'react';
+import { useFrame } from '@react-three/fiber';
+import * as THREE from 'three';
+import {
+  createRng,
+  isInShrine,
+  isOnRoad,
+  PropPlacement,
+  SIGNPOST_POS,
+  START_CHEST_POS,
+  StealthBush,
+  WorldPropsData,
+} from '../data/worldLayout';
+import { MudPuddle } from '../types/game';
+import { gameRefs } from '../store/gameRefs';
+import { GraphicsQuality } from './graphicsQuality';
+
+/**
+ * Spatial Chunk Streaming (Lazy Map Loader)
+ * Divides large maps (72m - 120m+) into 24m x 24m spatial chunks.
+ * Only chunks within the player's active streaming radius mount GPU meshes,
+ * grass buffers, animations, and Rapier static colliders.
+ * Grass & wildflower geometry buffers for distant chunks are lazily computed
+ * only when the player first approaches them!
+ */
+export const MAP_CHUNK_SIZE = 24;
+
+export interface StreamRadiusConfig {
+  /** Chunks whose center is within this distance from focus load in */
+  loadRadius: number;
+  /** Hysteresis unload distance (> loadRadius) prevents border thrashing */
+  unloadRadius: number;
+  /** Entity 3D mesh visibility cutoff distance */
+  entityCullRadius: number;
+}
+
+export function getStreamConfig(
+  quality: GraphicsQuality,
+  isTouchDevice: boolean
+): StreamRadiusConfig {
+  if (quality === 'ECO') {
+    return {
+      loadRadius: isTouchDevice ? 36 : 38,
+      unloadRadius: isTouchDevice ? 44 : 46,
+      entityCullRadius: 34,
+    };
+  }
+  if (quality === 'BALANCED') {
+    return {
+      loadRadius: isTouchDevice ? 40 : 44,
+      unloadRadius: isTouchDevice ? 48 : 52,
+      entityCullRadius: 40,
+    };
+  }
+  // HIGH
+  return {
+    loadRadius: isTouchDevice ? 46 : 52,
+    unloadRadius: isTouchDevice ? 54 : 60,
+    entityCullRadius: 48,
+  };
+}
+
+export function getChunkCoords(x: number, z: number): [number, number] {
+  return [Math.floor(x / MAP_CHUNK_SIZE), Math.floor(z / MAP_CHUNK_SIZE)];
+}
+
+export function makeChunkKey(cx: number, cz: number): string {
+  return `${cx},${cz}`;
+}
+
+export function getChunkCenter(cx: number, cz: number): [number, number] {
+  return [(cx + 0.5) * MAP_CHUNK_SIZE, (cz + 0.5) * MAP_CHUNK_SIZE];
+}
+
+export interface WorldChunkData {
+  key: string;
+  cx: number;
+  cz: number;
+  centerX: number;
+  centerZ: number;
+  trees: PropPlacement[];
+  rocks: PropPlacement[];
+  fences: PropPlacement[];
+  lanterns: PropPlacement[];
+  shrinePillars: PropPlacement[];
+  bushes: StealthBush[];
+  mudPuddles: MudPuddle[];
+}
+
+export interface PartitionedWorldChunks {
+  chunkMap: Map<string, WorldChunkData>;
+  allChunks: WorldChunkData[];
+}
+
+export function partitionWorldIntoChunks(
+  halfSize: number,
+  worldProps: WorldPropsData,
+  bushes: StealthBush[],
+  mudPuddles: MudPuddle[]
+): PartitionedWorldChunks {
+  const chunkMap = new Map<string, WorldChunkData>();
+
+  const ensureChunk = (cx: number, cz: number): WorldChunkData => {
+    const key = makeChunkKey(cx, cz);
+    let existing = chunkMap.get(key);
+    if (!existing) {
+      const [centerX, centerZ] = getChunkCenter(cx, cz);
+      existing = {
+        key,
+        cx,
+        cz,
+        centerX,
+        centerZ,
+        trees: [],
+        rocks: [],
+        fences: [],
+        lanterns: [],
+        shrinePillars: [],
+        bushes: [],
+        mudPuddles: [],
+      };
+      chunkMap.set(key, existing);
+    }
+    return existing;
+  };
+
+  // Pre-register every chunk covering [-halfSize, +halfSize] so grass/flowers stream uniformly
+  const minC = Math.floor(-halfSize / MAP_CHUNK_SIZE);
+  const maxC = Math.floor((halfSize - 0.01) / MAP_CHUNK_SIZE);
+  for (let cx = minC; cx <= maxC; cx++) {
+    for (let cz = minC; cz <= maxC; cz++) {
+      ensureChunk(cx, cz);
+    }
+  }
+
+  for (const t of worldProps.trees) {
+    const [cx, cz] = getChunkCoords(t.position[0], t.position[2]);
+    ensureChunk(cx, cz).trees.push(t);
+  }
+  for (const r of worldProps.rocks) {
+    const [cx, cz] = getChunkCoords(r.position[0], r.position[2]);
+    ensureChunk(cx, cz).rocks.push(r);
+  }
+  for (const f of worldProps.fences) {
+    const [cx, cz] = getChunkCoords(f.position[0], f.position[2]);
+    ensureChunk(cx, cz).fences.push(f);
+  }
+  for (const l of worldProps.lanterns) {
+    const [cx, cz] = getChunkCoords(l.position[0], l.position[2]);
+    ensureChunk(cx, cz).lanterns.push(l);
+  }
+  for (const p of worldProps.shrinePillars) {
+    const [cx, cz] = getChunkCoords(p.position[0], p.position[2]);
+    ensureChunk(cx, cz).shrinePillars.push(p);
+  }
+  for (const b of bushes) {
+    const [cx, cz] = getChunkCoords(b.x, b.z);
+    ensureChunk(cx, cz).bushes.push(b);
+  }
+  for (const m of mudPuddles) {
+    const [cx, cz] = getChunkCoords(m.x, m.z);
+    ensureChunk(cx, cz).mudPuddles.push(m);
+  }
+
+  return {
+    chunkMap,
+    allChunks: Array.from(chunkMap.values()),
+  };
+}
+
+/**
+ * Returns the current world-space focus point (active player, spectated player, or tutorial focus).
+ * Zero allocations — reads mutable gameRefs directly.
+ */
+export function getStreamFocusXZ(): [number, number] {
+  if (gameRefs.tutorialCameraFocusPos) {
+    return [gameRefs.tutorialCameraFocusPos[0], gameRefs.tutorialCameraFocusPos[2]];
+  }
+  if (gameRefs.isSpectating && gameRefs.spectatingPlayerId) {
+    const target = gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId);
+    if (target && target.alive) {
+      return [target.currentPos.x, target.currentPos.z];
+    }
+  }
+  const p = gameRefs.playerVisualPosition;
+  return [p.x, p.z];
+}
+
+/** Fast zero-allocation distance check for streaming entities inside useFrame */
+export function isWithinStreamRadius(
+  x: number,
+  z: number,
+  radius: number
+): boolean {
+  const [fx, fz] = getStreamFocusXZ();
+  const dx = x - fx;
+  const dz = z - fz;
+  return dx * dx + dz * dz <= radius * radius;
+}
+
+/**
+ * Computes which spatial chunks should be mounted around the focus position
+ * with hysteresis (loadRadius vs unloadRadius) to prevent mount/unmount flicker.
+ */
+function computeActiveChunkKeySet(
+  allChunks: WorldChunkData[],
+  prevActive: Set<string>,
+  focusX: number,
+  focusZ: number,
+  loadRadius: number,
+  unloadRadius: number
+): string[] {
+  const loadSq = loadRadius * loadRadius;
+  const unloadSq = unloadRadius * unloadRadius;
+  const next: string[] = [];
+
+  for (let i = 0; i < allChunks.length; i++) {
+    const ch = allChunks[i];
+    const dx = ch.centerX - focusX;
+    const dz = ch.centerZ - focusZ;
+    const dSq = dx * dx + dz * dz;
+    const wasActive = prevActive.has(ch.key);
+    if (wasActive ? dSq <= unloadSq : dSq <= loadSq) {
+      next.push(ch.key);
+    }
+  }
+  next.sort();
+  return next;
+}
+
+/**
+ * Hook used by WorldEnvironment & InteractiveGrass.
+ * Runs a lightweight throttled check (~6Hz) in useFrame and ONLY updates React state
+ * when the player actually crosses into new chunks (typically once every 4-8 seconds).
+ */
+export function useStreamedChunkKeys(
+  allChunks: WorldChunkData[],
+  quality: GraphicsQuality,
+  isTouchDevice: boolean,
+  worldIdentityKey: string
+): string[] {
+  const cfg = getStreamConfig(quality, isTouchDevice);
+  const activeSetRef = useRef<Set<string>>(new Set());
+  const lastCheckAtRef = useRef(0);
+
+  const [activeKeys, setActiveKeys] = useState<string[]>(() => {
+    const [fx, fz] = getStreamFocusXZ();
+    const initial = computeActiveChunkKeySet(
+      allChunks,
+      new Set(),
+      fx,
+      fz,
+      cfg.loadRadius,
+      cfg.unloadRadius
+    );
+    activeSetRef.current = new Set(initial);
+    return initial;
+  });
+
+  // Immediately re-evaluate when a new map or quality preset loads
+  useEffect(() => {
+    const [fx, fz] = getStreamFocusXZ();
+    const fresh = computeActiveChunkKeySet(
+      allChunks,
+      new Set(),
+      fx,
+      fz,
+      cfg.loadRadius,
+      cfg.unloadRadius
+    );
+    activeSetRef.current = new Set(fresh);
+    setActiveKeys(fresh);
+  }, [allChunks, cfg.loadRadius, cfg.unloadRadius, worldIdentityKey]);
+
+  useFrame(() => {
+    const now = performance.now();
+    if (now - lastCheckAtRef.current < 160) return;
+    lastCheckAtRef.current = now;
+
+    const [fx, fz] = getStreamFocusXZ();
+    const prev = activeSetRef.current;
+    const next = computeActiveChunkKeySet(
+      allChunks,
+      prev,
+      fx,
+      fz,
+      cfg.loadRadius,
+      cfg.unloadRadius
+    );
+
+    if (next.length === prev.size) {
+      let same = true;
+      for (let i = 0; i < next.length; i++) {
+        if (!prev.has(next[i])) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+
+    activeSetRef.current = new Set(next);
+    setActiveKeys(next);
+  });
+
+  return activeKeys;
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Per-Chunk Grass Buffer Cache (generated ONLY when player visits chunk!)
+// ---------------------------------------------------------------------------
+export interface LazyGrassChunkBuffer {
+  key: string;
+  matrices: Float32Array;
+  count: number;
+  center: [number, number, number];
+  radius: number;
+}
+
+const grassCacheByWorld = new Map<string, Map<string, LazyGrassChunkBuffer>>();
+
+export function clearLazyGrassCacheExcept(activeWorldKey: string): void {
+  for (const key of grassCacheByWorld.keys()) {
+    if (key !== activeWorldKey) {
+      grassCacheByWorld.delete(key);
+    }
+  }
+}
+
+export function getOrBuildLazyGrassChunk(
+  worldKey: string,
+  seed: number,
+  halfSize: number,
+  cx: number,
+  cz: number,
+  densityScale: number
+): LazyGrassChunkBuffer {
+  let worldMap = grassCacheByWorld.get(worldKey);
+  if (!worldMap) {
+    clearLazyGrassCacheExcept(worldKey);
+    worldMap = new Map();
+    grassCacheByWorld.set(worldKey, worldMap);
+  }
+
+  const chunkKey = makeChunkKey(cx, cz);
+  const cached = worldMap.get(chunkKey);
+  if (cached) return cached;
+
+  // Deterministic per-chunk RNG seed so revisiting yields identical grass blades
+  const chunkSeed = ((seed ^ Math.imul(cx + 1024, 374761393) ^ Math.imul(cz + 1024, 668265263)) >>> 0) || 1;
+  const rng = createRng(chunkSeed);
+
+  // Target blades per 24x24m chunk (~460 at full density, scaled by Eco/Balanced/High)
+  const targetAttempts = Math.max(80, Math.round(460 * densityScale));
+  const minX = Math.max(-halfSize + 1.5, cx * MAP_CHUNK_SIZE);
+  const maxX = Math.min(halfSize - 1.5, (cx + 1) * MAP_CHUNK_SIZE);
+  const minZ = Math.max(-halfSize + 1.5, cz * MAP_CHUNK_SIZE);
+  const maxZ = Math.min(halfSize - 1.5, (cz + 1) * MAP_CHUNK_SIZE);
+
+  const rawMats: number[] = [];
+  if (maxX > minX && maxZ > minZ) {
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < targetAttempts; i++) {
+      const x = minX + rng() * (maxX - minX);
+      const z = minZ + rng() * (maxZ - minZ);
+
+      if (isOnRoad(x, z, 0.5)) continue;
+      if (isInShrine(x, z, 0.9)) continue;
+      if (Math.hypot(x, z - 28) < 6.8) continue;
+      if (Math.hypot(x - START_CHEST_POS[0], z - START_CHEST_POS[2]) < 1.9) continue;
+      if (Math.hypot(x - SIGNPOST_POS[0], z - SIGNPOST_POS[2]) < 1.5) continue;
+
+      const scale = 0.72 + rng() * 0.58;
+      dummy.position.set(x, 0, z);
+      dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+      dummy.scale.set(scale, scale * (0.85 + rng() * 0.35), scale);
+      dummy.updateMatrix();
+      for (let k = 0; k < 16; k++) {
+        rawMats.push(dummy.matrix.elements[k]);
+      }
+    }
+  }
+
+  const [centerX, centerZ] = getChunkCenter(cx, cz);
+  const built: LazyGrassChunkBuffer = {
+    key: chunkKey,
+    matrices: new Float32Array(rawMats),
+    count: rawMats.length / 16,
+    center: [centerX, 0.5, centerZ],
+    radius: MAP_CHUNK_SIZE * 0.78,
+  };
+  worldMap.set(chunkKey, built);
+  return built;
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Per-Chunk Wildflower Cache
+// ---------------------------------------------------------------------------
+export interface LazyFlowerItem {
+  x: number;
+  z: number;
+  colorIndex: number;
+  scale: number;
+}
+
+const flowerCacheByWorld = new Map<string, Map<string, LazyFlowerItem[]>>();
+
+export function getOrBuildLazyFlowerChunk(
+  worldKey: string,
+  seed: number,
+  halfSize: number,
+  cx: number,
+  cz: number
+): LazyFlowerItem[] {
+  let worldMap = flowerCacheByWorld.get(worldKey);
+  if (!worldMap) {
+    flowerCacheByWorld.clear();
+    worldMap = new Map();
+    flowerCacheByWorld.set(worldKey, worldMap);
+  }
+  const chunkKey = makeChunkKey(cx, cz);
+  const cached = worldMap.get(chunkKey);
+  if (cached) return cached;
+
+  const chunkSeed = ((seed ^ Math.imul(cx + 512, 1597334677) ^ Math.imul(cz + 512, 3812015801)) >>> 0) || 7;
+  const rng = createRng(chunkSeed);
+
+  const minX = Math.max(-halfSize + 2.5, cx * MAP_CHUNK_SIZE);
+  const maxX = Math.min(halfSize - 2.5, (cx + 1) * MAP_CHUNK_SIZE);
+  const minZ = Math.max(-halfSize + 2.5, cz * MAP_CHUNK_SIZE);
+  const maxZ = Math.min(halfSize - 2.5, (cz + 1) * MAP_CHUNK_SIZE);
+
+  const items: LazyFlowerItem[] = [];
+  if (maxX > minX && maxZ > minZ) {
+    for (let i = 0; i < 14; i++) {
+      const x = minX + rng() * (maxX - minX);
+      const z = minZ + rng() * (maxZ - minZ);
+      if (isOnRoad(x, z, 1.4) || isInShrine(x, z, 2.2)) continue;
+      items.push({
+        x,
+        z,
+        colorIndex: i % 4,
+        scale: 0.75 + rng() * 0.65,
+      });
+    }
+  }
+  worldMap.set(chunkKey, items);
+  return items;
+}

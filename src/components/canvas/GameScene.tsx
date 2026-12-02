@@ -1,0 +1,116 @@
+import { Suspense, useEffect } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Physics } from '@react-three/rapier';
+import { LightingAndSky } from './LightingAndSky';
+import { CameraRig } from './CameraRig';
+import { WorldEnvironment } from './WorldEnvironment';
+import { VfxLayer } from './VfxLayer';
+import { NetworkSync } from './NetworkSync';
+import { ToxicFogZone } from './ToxicFogZone';
+import { Player } from '../entities/Player';
+import { RemotePlayers } from '../entities/RemotePlayers';
+import { EnemyManager } from '../entities/Enemy';
+import { Boss } from '../entities/Boss';
+import { ProjectileManager } from '../entities/ProjectileManager';
+import { LootManager } from '../entities/LootManager';
+import { BossMudManager } from './BossMudManager';
+import { InteractiveWorldEntities } from './InteractiveWorldEntities';
+import { TutorialBeacon } from './TutorialBeacon';
+import { AimTelegraph } from './AimTelegraph';
+import { useGameStore } from '../../store/useGameStore';
+import { gameRefs } from '../../store/gameRefs';
+import { useMobileEnv } from '../../utils/mobile';
+import { getGraphicsConfig } from '../../utils/graphicsQuality';
+
+/**
+ * Thermal-friendly FPS governor for BALANCED (60 FPS cap on 120Hz ProMotion screens)
+ * and ECO (40 FPS cap). When targetFps === 0 (HIGH), Canvas runs standard frameloop="always".
+ */
+function FrameRateDriver({ targetFps }: { targetFps: number }) {
+  const invalidate = useThree((s) => s.invalidate);
+
+  // Count actual WebGL rendered frames for the live HUD FPS badge (zero React re-renders)
+  useFrame(() => {
+    gameRefs.renderedFrameCount += 1;
+  });
+
+  useEffect(() => {
+    if (targetFps <= 0) return;
+    let rafId = 0;
+    let lastRenderAt = 0;
+    // Slight cushion prevents 60Hz VSync displays from oscillating down to 30 FPS
+    const minIntervalMs = targetFps >= 60 ? 1000 / 63 : 1000 / (targetFps + 2);
+
+    const tick = (now: number) => {
+      if (!document.hidden && now - lastRenderAt >= minIntervalMs) {
+        lastRenderAt = now;
+        invalidate();
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    invalidate();
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [targetFps, invalidate]);
+
+  return null;
+}
+
+export function GameScene() {
+  const pvpMatchEnded = useGameStore((s) => s.pvpMatchEnded);
+  const mapGenerating = useGameStore((s) => s.mapGenerating);
+  const mode = useGameStore((s) => s.mode);
+  const pauseOpen = useGameStore((s) => s.pauseOpen);
+  const hasPendingPerks = useGameStore((s) => s.pendingPerkChoices.length > 0);
+  const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const { isTouchDevice, mustRotateToLandscape } = useMobileEnv();
+  const qualityConfig = getGraphicsConfig(graphicsQuality, isTouchDevice);
+
+  return (
+    <div className="w-full h-full">
+      <Canvas
+        shadows={qualityConfig.shadows}
+        dpr={qualityConfig.dpr}
+        frameloop={qualityConfig.targetFps > 0 ? 'demand' : 'always'}
+        gl={{
+          powerPreference: qualityConfig.powerPreference,
+          antialias: graphicsQuality !== 'ECO',
+        }}
+        camera={{ fov: 42, near: 0.5, far: 160, position: [14.5, 17.5, 43.5] }}
+      >
+        <FrameRateDriver targetFps={qualityConfig.targetFps} />
+        <LightingAndSky />
+        <CameraRig />
+        <NetworkSync />
+
+        <Suspense fallback={null}>
+          <Physics
+            gravity={[0, -20, 0]}
+            paused={
+              pvpMatchEnded ||
+              mapGenerating ||
+              mustRotateToLandscape ||
+              (mode === 'SOLO' && (pauseOpen || hasPendingPerks))
+            }
+          >
+            <WorldEnvironment />
+            <Player />
+          </Physics>
+
+          <RemotePlayers />
+          <EnemyManager />
+          <Boss />
+          <ProjectileManager />
+          <BossMudManager />
+          <InteractiveWorldEntities />
+          <LootManager />
+          <ToxicFogZone />
+          <VfxLayer />
+          <AimTelegraph />
+          <TutorialBeacon />
+        </Suspense>
+      </Canvas>
+    </div>
+  );
+}

@@ -1,0 +1,414 @@
+import * as THREE from 'three';
+import { EnemyEntity, EnemyState } from '../types/game';
+import {
+  ENEMY_TEMPLATES,
+  getPvpMobCapForElapsedSec,
+  START_CLEARING_SAFE_CENTER,
+  START_CLEARING_SAFE_RADIUS,
+} from '../data/enemies';
+import {
+  getActiveBossArenas,
+  getActiveWorldHalfSize,
+  isPointInSpecificBossArena,
+  SHRINE_CENTER,
+  SHRINE_WALL_RADIUS,
+} from '../data/worldLayout';
+import { gameRefs, getNearestLivingPlayer } from '../store/gameRefs';
+import { GameStoreState } from '../store/useGameStore';
+import { multiplayerClient } from '../net/multiplayerClient';
+
+export interface EnemyAiRuntime {
+  pos: THREE.Vector3;
+  vel: THREE.Vector2;
+  yaw: number;
+  aiState: EnemyState;
+  stateTimer: number;
+  patrolTarget: THREE.Vector3;
+  attackDir: THREE.Vector3;
+  attackHitDone: boolean;
+  movingSpeed: number;
+}
+
+export function getOrCreateEnemyRuntime(enemy: EnemyEntity): EnemyAiRuntime {
+  let rt = gameRefs.enemyAiRuntime.get(enemy.id);
+  if (!rt) {
+    rt = {
+      pos: new THREE.Vector3(...enemy.position),
+      vel: new THREE.Vector2(0, 0),
+      yaw: 0,
+      aiState: enemy.state,
+      stateTimer: 0,
+      patrolTarget: new THREE.Vector3(...enemy.spawnPos),
+      attackDir: new THREE.Vector3(0, 0, 1),
+      attackHitDone: false,
+      movingSpeed: 0,
+    };
+    gameRefs.enemyAiRuntime.set(enemy.id, rt);
+  }
+  gameRefs.enemyPositions.set(enemy.id, rt.pos);
+  return rt;
+}
+
+/**
+ * Authoritative Host AI step for a single enemy.
+ * Runs at 60-120 FPS inside SingleEnemy's useFrame when Host tab is active,
+ * AND seamlessly continues at 10Hz via NetworkSync's background interval when
+ * Host's browser tab is minimized/throttled so Guests are ALWAYS attacked reliably.
+ */
+export function stepHostEnemyAi(
+  enemy: EnemyEntity,
+  dt: number,
+  now: number,
+  t: number,
+  store: GameStoreState
+): EnemyAiRuntime {
+  const rt = getOrCreateEnemyRuntime(enemy);
+  const tpl = ENEMY_TEMPLATES[enemy.kind];
+  const pos = rt.pos;
+
+  if (enemy.state === 'DEAD') {
+    if (enemy.respawnAt && now >= enemy.respawnAt) {
+      if (store.mode === 'PVP') {
+        if (store.pvpMatchEnded) return rt;
+        const mobCap = getPvpMobCapForElapsedSec(
+          store.pvpFog.elapsedSec,
+          Math.max(1, store.roomPlayers.length)
+        );
+        const livingCount = store.enemies.reduce(
+          (acc, item) => acc + (item.state !== 'DEAD' ? 1 : 0),
+          0
+        );
+        const distFromFogCenter = Math.hypot(
+          enemy.spawnPos[0] - store.pvpFog.centerX,
+          enemy.spawnPos[2] - store.pvpFog.centerZ
+        );
+        if (livingCount >= mobCap || distFromFogCenter > Math.max(0, store.pvpFog.radius - 2)) {
+          return rt;
+        }
+        const nearest = getNearestLivingPlayer(
+          enemy.spawnPos[0],
+          enemy.spawnPos[2],
+          store.gameOver || store.isSpectating
+        );
+        if (nearest.dist > 14) {
+          rt.pos.set(...enemy.spawnPos);
+          rt.vel.set(0, 0);
+          rt.aiState = 'PATROL';
+          rt.stateTimer = 0;
+          store.respawnEnemy(enemy.id);
+        }
+      } else {
+        const nearest = getNearestLivingPlayer(enemy.spawnPos[0], enemy.spawnPos[2], store.gameOver);
+        if (nearest.dist > 16) {
+          rt.pos.set(...enemy.spawnPos);
+          rt.vel.set(0, 0);
+          rt.aiState = 'PATROL';
+          rt.stateTimer = 0;
+          store.respawnEnemy(enemy.id);
+        }
+      }
+    }
+    return rt;
+  }
+
+  // Dissolve mobs caught outside the shrinking Toxic Fog in PvP
+  if (store.mode === 'PVP') {
+    const fog = store.pvpFog;
+    const fogDist = Math.hypot(pos.x - fog.centerX, pos.z - fog.centerZ);
+    if (fog.radius <= 1.2 || fogDist > fog.radius + 4) {
+      store.killEnemyByFog(enemy.id);
+      return rt;
+    }
+  }
+
+  // Solar Whirlwind Burn DoT tick (6 HP/s for 3s)
+  const burn = gameRefs.enemyBurn.get(enemy.id);
+  if (burn) {
+    if (now >= burn.until) {
+      gameRefs.enemyBurn.delete(enemy.id);
+    } else if (now - burn.lastTickAt >= 1000) {
+      burn.lastTickAt = now;
+      store.applyAuthoritativeEnemyDamage(enemy.id, burn.dps, false);
+    }
+  }
+
+  // Bear Trap Root (2.0s immobilization)
+  const rootUntil = gameRefs.enemyRootUntil.get(enemy.id) ?? 0;
+  if (now < rootUntil) {
+    rt.vel.set(0, 0);
+    rt.movingSpeed = 0;
+    gameRefs.enemyPositions.set(enemy.id, pos);
+    gameRefs.enemyYaws.set(enemy.id, rt.yaw);
+    gameRefs.enemyStates.set(enemy.id, 'HURT');
+    return rt;
+  }
+
+  const anyBossActive = store.bosses.some((b) => b.active && !b.defeated);
+  const minionBoss = enemy.isMinion
+    ? store.bosses.find((b) => b.id === (enemy.arenaId ?? 'boss-1')) ?? store.bosses[0]
+    : undefined;
+  const minionArenaCenter = minionBoss?.arenaCenter ?? SHRINE_CENTER;
+
+  const nearest = getNearestLivingPlayer(
+    pos.x,
+    pos.z,
+    store.gameOver || store.isSpectating,
+    {
+      enforceArenaIsolation: enemy.isMinion ? true : anyBossActive,
+      observerInBossArena: Boolean(enemy.isMinion),
+      arenaCenter: enemy.isMinion ? minionArenaCenter : undefined,
+      respectBushStealth: true,
+    }
+  );
+  const hasVisibleTarget = nearest.playerId !== null;
+  const toPlayerX = nearest.x - pos.x;
+  const toPlayerZ = nearest.z - pos.z;
+  const distToPlayer = hasVisibleTarget ? Math.max(0.001, nearest.dist) : 999;
+  const dirToPlayerX = hasVisibleTarget ? toPlayerX / distToPlayer : 0;
+  const dirToPlayerZ = hasVisibleTarget ? toPlayerZ / distToPlayer : 1;
+
+  rt.stateTimer += dt;
+
+  let targetVx = 0;
+  let targetVz = 0;
+  let accelLambda = 11;
+
+  switch (rt.aiState) {
+    case 'PATROL': {
+      if (hasVisibleTarget && (distToPlayer < tpl.aggroRange || enemy.isMinion)) {
+        rt.aiState = 'CHASE';
+        rt.stateTimer = 0;
+        break;
+      }
+      const pdx = rt.patrolTarget.x - pos.x;
+      const pdz = rt.patrolTarget.z - pos.z;
+      const pDist = Math.hypot(pdx, pdz);
+      if (pDist < 0.6 || rt.stateTimer > 4.2) {
+        const angle = Math.random() * Math.PI * 2;
+        const r = 1.5 + Math.random() * 2.8;
+        rt.patrolTarget.set(
+          enemy.spawnPos[0] + Math.cos(angle) * r,
+          0,
+          enemy.spawnPos[2] + Math.sin(angle) * r
+        );
+        rt.stateTimer = 0;
+      } else {
+        const moveSpeed = tpl.speed * 0.45;
+        targetVx = (pdx / pDist) * moveSpeed;
+        targetVz = (pdz / pDist) * moveSpeed;
+        rt.yaw = Math.atan2(pdx, pdz);
+      }
+      break;
+    }
+
+    case 'CHASE': {
+      if (!hasVisibleTarget || (!enemy.isMinion && distToPlayer > tpl.aggroRange * 1.9)) {
+        rt.aiState = 'PATROL';
+        rt.stateTimer = 0;
+        break;
+      }
+      rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
+
+      if (enemy.kind === 'WISP') {
+        if (distToPlayer < 4.8) {
+          targetVx = -dirToPlayerX * tpl.speed * 0.85;
+          targetVz = -dirToPlayerZ * tpl.speed * 0.85;
+        } else if (distToPlayer > 8.6) {
+          targetVx = dirToPlayerX * tpl.speed;
+          targetVz = dirToPlayerZ * tpl.speed;
+        } else if (rt.stateTimer >= 0.45) {
+          rt.aiState = 'TELEGRAPH';
+          rt.stateTimer = 0;
+          rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
+        }
+      } else if (enemy.kind === 'WOLF') {
+        if (distToPlayer <= tpl.attackRange) {
+          rt.aiState = 'TELEGRAPH';
+          rt.stateTimer = 0;
+          rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
+          rt.attackHitDone = false;
+        } else {
+          const strafe = Math.sin(t * 2.4 + pos.x) * 0.28;
+          const mx = dirToPlayerX - dirToPlayerZ * strafe;
+          const mz = dirToPlayerZ + dirToPlayerX * strafe;
+          const mLen = Math.hypot(mx, mz) || 1;
+          targetVx = (mx / mLen) * tpl.speed;
+          targetVz = (mz / mLen) * tpl.speed;
+        }
+      } else {
+        if (distToPlayer <= tpl.attackRange) {
+          rt.aiState = 'TELEGRAPH';
+          rt.stateTimer = 0;
+          rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
+          rt.attackHitDone = false;
+        } else {
+          targetVx = dirToPlayerX * tpl.speed;
+          targetVz = dirToPlayerZ * tpl.speed;
+        }
+      }
+      break;
+    }
+
+    case 'TELEGRAPH': {
+      rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
+      rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
+
+      const telegraphDur = enemy.kind === 'SLIME' ? 0.45 : enemy.kind === 'WISP' ? 0.6 : 0.35;
+      if (rt.stateTimer >= telegraphDur) {
+        rt.aiState = 'ATTACK';
+        rt.stateTimer = 0;
+        rt.attackHitDone = false;
+
+        if (enemy.kind === 'WISP') {
+          const boltSpeed = 12.5;
+          const nightDmgMult = gameRefs.isNight ? 1.25 : 1.0;
+          const bolt = {
+            owner: 'ENEMY' as const,
+            kind: 'WISP_BOLT' as const,
+            position: [pos.x, 1.15, pos.z] as [number, number, number],
+            velocity: [rt.attackDir.x * boltSpeed, 0, rt.attackDir.z * boltSpeed] as [
+              number,
+              number,
+              number,
+            ],
+            damage: Math.round(enemy.attack * nightDmgMult),
+            radius: 0.45,
+            color: '#00d2d3',
+            maxLifeMs: 2200,
+          };
+          store.spawnProjectile(bolt);
+          if (store.mode === 'COOP' || store.mode === 'PVP') {
+            multiplayerClient.sendGameEvent('SPAWN_PROJECTILE', { projectile: bolt }, 'OTHERS');
+          }
+          rt.aiState = 'COOLDOWN';
+          rt.stateTimer = 0;
+        }
+      }
+      break;
+    }
+
+    case 'ATTACK': {
+      accelLambda = 24;
+      const isSlime = enemy.kind === 'SLIME';
+      const isWolf = enemy.kind === 'WOLF';
+      if (isSlime || isWolf) {
+        const lungeMult = isSlime ? 3.1 : 2.9;
+        const lungeSpeed = tpl.speed * lungeMult;
+        targetVx = rt.attackDir.x * lungeSpeed;
+        targetVz = rt.attackDir.z * lungeSpeed;
+
+        // Generous lunge hit check so dashing mobs reliably connect with both Host & Guests
+        const triggerDist = isSlime ? 1.85 : 2.05;
+        const aoeRadius = isSlime ? 2.2 : 2.45;
+        const attackDur = isSlime ? 0.28 : 0.32;
+
+        if (!rt.attackHitDone && distToPlayer < triggerDist) {
+          rt.attackHitDone = true;
+          const nightDmgMult = gameRefs.isNight ? 1.25 : 1.0;
+          const effectiveDamage = Math.round(enemy.attack * nightDmgMult);
+          const lp = gameRefs.playerPosition;
+          const arenaOk = enemy.isMinion
+            ? isPointInSpecificBossArena(lp.x, lp.z, minionArenaCenter)
+            : !anyBossActive ||
+              !store.bosses.some(
+                (b) => b.active && !b.defeated && isPointInSpecificBossArena(lp.x, lp.z, b.arenaCenter)
+              );
+          if (arenaOk && !store.isSpectating && Math.hypot(lp.x - pos.x, lp.z - pos.z) < triggerDist) {
+            store.damagePlayer(effectiveDamage, undefined, enemy.name);
+          }
+          if (store.mode === 'COOP' || store.mode === 'PVP') {
+            multiplayerClient.sendGameEvent(
+              'DAMAGE_PLAYER_AOE',
+              {
+                x: pos.x,
+                z: pos.z,
+                radius: aoeRadius,
+                damage: effectiveDamage,
+                fromBossArena: Boolean(enemy.isMinion),
+                arenaId: enemy.isMinion ? enemy.arenaId ?? 'boss-1' : undefined,
+                sourceLabel: enemy.name,
+              },
+              'OTHERS'
+            );
+          }
+        }
+        if (rt.stateTimer >= attackDur) {
+          rt.aiState = 'COOLDOWN';
+          rt.stateTimer = 0;
+        }
+      }
+      break;
+    }
+
+    case 'COOLDOWN': {
+      const cd = enemy.kind === 'WISP' ? 1.35 : enemy.kind === 'WOLF' ? 0.9 : 1.05;
+      if (rt.stateTimer >= cd) {
+        rt.aiState = 'CHASE';
+        rt.stateTimer = 0;
+      }
+      break;
+    }
+
+    default:
+      rt.aiState = 'PATROL';
+  }
+
+  // Smooth damped velocity
+  rt.vel.x = THREE.MathUtils.damp(rt.vel.x, targetVx, accelLambda, dt);
+  rt.vel.y = THREE.MathUtils.damp(rt.vel.y, targetVz, accelLambda, dt);
+  pos.x += rt.vel.x * dt;
+  pos.z += rt.vel.y * dt;
+  rt.movingSpeed = Math.hypot(rt.vel.x, rt.vel.y);
+
+  // Knockback impulse
+  const kb = gameRefs.enemyKnockbacks.get(enemy.id);
+  if (kb && kb.lengthSq() > 0.01) {
+    pos.x += kb.x * dt;
+    pos.z += kb.z * dt;
+    kb.x = THREE.MathUtils.damp(kb.x, 0, 10, dt);
+    kb.z = THREE.MathUtils.damp(kb.z, 0, 10, dt);
+  }
+
+  // Arena & dynamic world bounds
+  const halfSize = getActiveWorldHalfSize();
+  pos.x = THREE.MathUtils.clamp(pos.x, -halfSize + 2.5, halfSize - 2.5);
+  pos.z = THREE.MathUtils.clamp(pos.z, -halfSize + 2.5, halfSize - 2.5);
+  if (!enemy.isMinion) {
+    // Keep Start Clearing sanctuary circle safe in Solo & Co-op without cutting off SW/SE forest flanks!
+    if (store.mode !== 'PVP') {
+      const scx = pos.x - START_CLEARING_SAFE_CENTER[0];
+      const scz = pos.z - START_CLEARING_SAFE_CENTER[1];
+      const scDist = Math.hypot(scx, scz);
+      const minStartR = START_CLEARING_SAFE_RADIUS - 0.8;
+      if (scDist < minStartR && scDist > 0.01) {
+        pos.x = START_CLEARING_SAFE_CENTER[0] + (scx / scDist) * minStartR;
+        pos.z = START_CLEARING_SAFE_CENTER[1] + (scz / scDist) * minStartR;
+      }
+    }
+    const minOutR = SHRINE_WALL_RADIUS + 1.4;
+    const arenas = getActiveBossArenas();
+    for (let i = 0; i < arenas.length; i++) {
+      const ac = arenas[i].center;
+      const sdx = pos.x - ac[0];
+      const sdz = pos.z - ac[1];
+      const sDist = Math.hypot(sdx, sdz);
+      if (sDist < minOutR && sDist > 0.01) {
+        pos.x = ac[0] + (sdx / sDist) * minOutR;
+        pos.z = ac[1] + (sdz / sDist) * minOutR;
+      }
+    }
+  } else {
+    const sdx = pos.x - minionArenaCenter[0];
+    const sdz = pos.z - minionArenaCenter[1];
+    const sDist = Math.hypot(sdx, sdz);
+    const maxInR = SHRINE_WALL_RADIUS - 1.3;
+    if (sDist > maxInR && sDist > 0.01) {
+      pos.x = minionArenaCenter[0] + (sdx / sDist) * maxInR;
+      pos.z = minionArenaCenter[1] + (sdz / sDist) * maxInR;
+    }
+  }
+
+  gameRefs.enemyYaws.set(enemy.id, rt.yaw);
+  gameRefs.enemyStates.set(enemy.id, rt.aiState);
+  return rt;
+}

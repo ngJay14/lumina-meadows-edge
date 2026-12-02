@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: lumina-meadows-edge
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: PGSSL
+        value: "true"
+      - key: PGPOOL_MAX
+        value: "10"
+      - key: MAX_ROOMS
+        value: "300"
+      - key: DATABASE_URL
+        sync: false

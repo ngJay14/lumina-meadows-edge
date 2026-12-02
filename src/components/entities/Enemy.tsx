@@ -1,0 +1,528 @@
+import { memo, useEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { Html, useGLTF } from '@react-three/drei';
+import * as THREE from 'three';
+import { EnemyEntity, EnemyKind, EnemyState } from '../../types/game';
+import { ENEMY_TEMPLATES } from '../../data/enemies';
+import { useGameStore } from '../../store/useGameStore';
+import { gameRefs } from '../../store/gameRefs';
+import { canObserverSeeTarget } from '../../data/worldLayout';
+import { AnimStateName, CrossfadeAnimator, slerpYaw } from '../../utils/animationMixer';
+import { getOrCreateEnemyRuntime, stepHostEnemyAi } from '../../utils/enemyAi';
+import { detectTouchDevice } from '../../utils/mobile';
+import { getStreamConfig, isWithinStreamRadius } from '../../utils/mapStreamer';
+
+const IS_MOBILE_TOUCH = detectTouchDevice();
+const ENEMY_SHADOW_CULL_DIST_SQ = 22 * 22;
+
+// Module-level pre-allocated colors & shared contact-shadow geometries (zero per-frame/per-mob allocations)
+const COLOR_WHITE = new THREE.Color('#ffffff');
+const COLOR_BLACK = new THREE.Color('#000000');
+const COLOR_TELEGRAPH_RED = new THREE.Color('#ff3b30');
+const COLOR_NIGHT_SLIME = new THREE.Color('#9333ea');
+const COLOR_NIGHT_MOB = new THREE.Color('#dc2626');
+const SHARED_SLIME_SHADOW_GEO = new THREE.CircleGeometry(0.56, 12);
+const SHARED_WOLF_SHADOW_GEO = new THREE.CircleGeometry(0.72, 12);
+
+const ENEMY_GLB_PATHS: Record<EnemyKind, string> = {
+  SLIME: '/models/enemy_slime.glb',
+  WISP: '/models/enemy_wisp.glb',
+  WOLF: '/models/enemy_wolf.glb',
+};
+
+const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity }) {
+  const { scene } = useGLTF(ENEMY_GLB_PATHS[enemy.kind]);
+
+  const groupRef = useRef<THREE.Group>(null);
+  const bodyRef = useRef<THREE.Group>(null);
+  const hpBarWrapRef = useRef<HTMLDivElement>(null);
+  const animatorRef = useRef<CrossfadeAnimator | null>(null);
+  const lastHpBarVisibleRef = useRef<boolean | null>(null);
+  const lastCastShadowRef = useRef<boolean>(true);
+  const enemyRef = useRef(enemy);
+  enemyRef.current = enemy;
+
+  const guestPosRef = useRef(new THREE.Vector3(...enemy.position));
+  const yawRef = useRef(0);
+  const aiStateRef = useRef<EnemyState>(enemy.state);
+  const wolfPhaseRef = useRef(0);
+  const prevStateRef = useRef<EnemyState>(enemy.state);
+
+  const tpl = ENEMY_TEMPLATES[enemy.kind];
+  const resetCounter = useGameStore((s) => s.resetCounter);
+  const isNight = useGameStore((s) => s.isNight);
+
+  const {
+    clonedScene,
+    shadowMeshes,
+    flashMats,
+    coreMats,
+    wispRocksObj,
+    wolfRig,
+    ownedMats,
+  } = useMemo(() => {
+    const clone = scene.clone(true);
+    const allMats: THREE.Material[] = [];
+    const bodyFlash: THREE.MeshStandardMaterial[] = [];
+    const cores: THREE.MeshStandardMaterial[] = [];
+    const castMeshes: THREE.Mesh[] = [];
+
+    clone.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        mesh.castShadow = true;
+        mesh.receiveShadow = false;
+        castMeshes.push(mesh);
+
+        const cloneOne = (m: THREE.Material) => {
+          const copy = m.clone();
+          allMats.push(copy);
+          if (copy instanceof THREE.MeshStandardMaterial) {
+            copy.flatShading = true;
+            const n = copy.name;
+            if (n.includes('Wisp_Core')) {
+              cores.push(copy);
+            } else if (!n.includes('Eye')) {
+              bodyFlash.push(copy);
+            }
+            copy.needsUpdate = true;
+          }
+          return copy;
+        };
+
+        mesh.material = Array.isArray(mesh.material)
+          ? mesh.material.map(cloneOne)
+          : cloneOne(mesh.material);
+      }
+    });
+
+    const rocks = clone.getObjectByName('Wisp_Rocks') ?? null;
+
+    const wBody = clone.getObjectByName('Wolf_Body') ?? null;
+    const wHead = clone.getObjectByName('Wolf_Head') ?? null;
+    const wTail = clone.getObjectByName('Wolf_Tail') ?? null;
+    const wLegFL = clone.getObjectByName('Wolf_Leg_FL') ?? null;
+    const wLegFR = clone.getObjectByName('Wolf_Leg_FR') ?? null;
+    const wLegBL = clone.getObjectByName('Wolf_Leg_BL') ?? null;
+    const wLegBR = clone.getObjectByName('Wolf_Leg_BR') ?? null;
+
+    return {
+      clonedScene: clone,
+      shadowMeshes: castMeshes,
+      flashMats: bodyFlash,
+      coreMats: cores,
+      wispRocksObj: rocks,
+      wolfRig:
+        wBody || wLegFL
+          ? {
+              body: wBody,
+              bodyBaseY: wBody ? wBody.position.y : 0.56,
+              head: wHead,
+              tail: wTail,
+              legFL: wLegFL,
+              legFR: wLegFR,
+              legBL: wLegBL,
+              legBR: wLegBR,
+            }
+          : null,
+      ownedMats: allMats,
+    };
+  }, [scene]);
+
+  useEffect(() => {
+    return () => {
+      for (const m of ownedMats) m.dispose();
+    };
+  }, [ownedMats]);
+
+  // Setup THREE.AnimationMixer with 0.15s crossfade transitions (Slime & Wisp)
+  useEffect(() => {
+    const root = groupRef.current;
+    if (!root) return;
+    const anim = new CrossfadeAnimator(root, 'EnemyBodyAnim', enemy.kind);
+    animatorRef.current = anim;
+    return () => {
+      anim.dispose(root);
+      animatorRef.current = null;
+    };
+  }, [enemy.kind, enemy.state === 'DEAD']);
+
+  useEffect(() => {
+    const store = useGameStore.getState();
+    const isGuestNow = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
+    if (isGuestNow) {
+      guestPosRef.current.set(...enemy.position);
+      gameRefs.enemyPositions.set(enemy.id, guestPosRef.current);
+    } else {
+      getOrCreateEnemyRuntime(enemy);
+    }
+    return () => {
+      gameRefs.enemyPositions.delete(enemy.id);
+      gameRefs.enemyKnockbacks.delete(enemy.id);
+      gameRefs.enemyAiRuntime.delete(enemy.id);
+    };
+  }, [enemy.id]);
+
+  // Only snap back to spawn on Host respawn (DEAD -> PATROL), NEVER on Guest snapshots!
+  useEffect(() => {
+    const store = useGameStore.getState();
+    const isGuestNow = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
+    const justRespawned = prevStateRef.current === 'DEAD' && enemy.state === 'PATROL';
+    prevStateRef.current = enemy.state;
+
+    if (!isGuestNow && justRespawned) {
+      const rt = getOrCreateEnemyRuntime(enemy);
+      rt.pos.set(...enemy.spawnPos);
+      rt.vel.set(0, 0);
+      rt.aiState = 'PATROL';
+      rt.stateTimer = 0;
+    }
+  }, [enemy.id, enemy.state]);
+
+  useEffect(() => {
+    const store = useGameStore.getState();
+    const isGuestNow = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
+    if (isGuestNow) {
+      guestPosRef.current.set(...enemy.position);
+      gameRefs.enemyPositions.set(enemy.id, guestPosRef.current);
+    } else {
+      const rt = getOrCreateEnemyRuntime(enemy);
+      rt.pos.set(...enemy.position);
+      rt.vel.set(0, 0);
+      rt.aiState = enemy.state;
+      rt.stateTimer = 0;
+    }
+  }, [resetCounter]);
+
+  useFrame((state, rawDelta) => {
+    const store = useGameStore.getState();
+    if (store.pvpMatchEnded) {
+      if (hpBarWrapRef.current) hpBarWrapRef.current.style.display = 'none';
+      return;
+    }
+
+    const now = performance.now();
+    const isGuest = (store.mode === 'COOP' || store.mode === 'PVP') && !store.isHost;
+    const dt = Math.min(rawDelta, 0.1);
+    const t = state.clock.elapsedTime;
+
+    if (!isGuest) {
+      gameRefs.lastHostAiFrameAt = now;
+    }
+
+    if (enemy.state === 'DEAD') {
+      if (!isGuest && store.started) {
+        stepHostEnemyAi(enemy, dt, now, t, store);
+      }
+      return;
+    }
+
+    if (!store.started || (store.mode === 'SOLO' && store.gameOver)) return;
+    if (
+      store.mode === 'SOLO' &&
+      (store.inventoryOpen || store.pauseOpen || store.pendingPerkChoices.length > 0)
+    ) {
+      return;
+    }
+    if (now < gameRefs.hitStopUntil) return;
+
+    let pos: THREE.Vector3;
+    let movingSpeed = 0;
+
+    if (isGuest) {
+      pos = guestPosRef.current;
+      if (gameRefs.enemyPositions.get(enemy.id) !== pos) {
+        gameRefs.enemyPositions.set(enemy.id, pos);
+      }
+      const net = gameRefs.enemyNetTargets.get(enemy.id);
+      if (net) {
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        pos.x = THREE.MathUtils.damp(pos.x, net.pos.x, 14, dt);
+        pos.y = THREE.MathUtils.damp(pos.y, net.pos.y, 14, dt);
+        pos.z = THREE.MathUtils.damp(pos.z, net.pos.z, 14, dt);
+        yawRef.current = net.yaw;
+        aiStateRef.current = net.state;
+        movingSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
+      }
+    } else {
+      const rt = stepHostEnemyAi(enemy, dt, now, t, store);
+      pos = rt.pos;
+      yawRef.current = rt.yaw;
+      aiStateRef.current = rt.aiState;
+      movingSpeed = rt.movingSpeed;
+    }
+
+    // Bush Stealth Visibility (tracks spectated player when in Spectator Mode)
+    const specTarget =
+      gameRefs.isSpectating && gameRefs.spectatingPlayerId
+        ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)
+        : undefined;
+    const obs = specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
+    const cullR = getStreamConfig(store.graphicsQuality, IS_MOBILE_TOUCH).entityCullRadius;
+    const inStreamRange = isWithinStreamRadius(pos.x, pos.z, cullR);
+    const isVisibleToLocal = inStreamRange && canObserverSeeTarget(obs.x, obs.z, pos.x, pos.z);
+
+    if (groupRef.current) {
+      groupRef.current.visible = isVisibleToLocal;
+      if (isVisibleToLocal) {
+        groupRef.current.position.set(pos.x, 0, pos.z);
+        slerpYaw(groupRef.current.quaternion, yawRef.current, 12, dt);
+        // Dynamically cull shadow-map casting beyond 22m to slash shadow-pass draw calls in big fights
+        const dxObs = pos.x - obs.x;
+        const dzObs = pos.z - obs.z;
+        const shouldCast = dxObs * dxObs + dzObs * dzObs <= ENEMY_SHADOW_CULL_DIST_SQ;
+        if (shouldCast !== lastCastShadowRef.current) {
+          lastCastShadowRef.current = shouldCast;
+          for (let i = 0; i < shadowMeshes.length; i++) {
+            shadowMeshes[i].castShadow = shouldCast;
+          }
+        }
+      }
+    }
+    if (hpBarWrapRef.current && lastHpBarVisibleRef.current !== isVisibleToLocal) {
+      lastHpBarVisibleRef.current = isVisibleToLocal;
+      hpBarWrapRef.current.style.display = isVisibleToLocal ? 'flex' : 'none';
+    }
+    if (!inStreamRange) return;
+
+    const isTelegraphing = aiStateRef.current === 'TELEGRAPH';
+    const isAttacking = aiStateRef.current === 'ATTACK';
+    const isHurt = now < enemy.hurtFlashUntil;
+
+    // Articulated Procedural Quadruped Joint Animation for Blight Wolf
+    if (enemy.kind === 'WOLF' && wolfRig) {
+      const speedRatio = Math.min(1.6, movingSpeed / Math.max(0.1, tpl.speed));
+      if (isTelegraphing) {
+        if (wolfRig.body) {
+          wolfRig.body.position.y = THREE.MathUtils.damp(wolfRig.body.position.y, wolfRig.bodyBaseY - 0.12, 14, dt);
+          wolfRig.body.rotation.x = THREE.MathUtils.damp(wolfRig.body.rotation.x, -0.24, 14, dt);
+        }
+        if (wolfRig.head) {
+          wolfRig.head.rotation.x = THREE.MathUtils.damp(wolfRig.head.rotation.x, 0.28, 16, dt);
+          wolfRig.head.rotation.y = THREE.MathUtils.damp(wolfRig.head.rotation.y, 0, 12, dt);
+        }
+        if (wolfRig.tail) {
+          wolfRig.tail.rotation.x = THREE.MathUtils.damp(wolfRig.tail.rotation.x, 0.35, 14, dt);
+          wolfRig.tail.rotation.y = THREE.MathUtils.damp(wolfRig.tail.rotation.y, 0, 14, dt);
+        }
+        if (wolfRig.legFL) wolfRig.legFL.rotation.x = THREE.MathUtils.damp(wolfRig.legFL.rotation.x, -0.45, 16, dt);
+        if (wolfRig.legFR) wolfRig.legFR.rotation.x = THREE.MathUtils.damp(wolfRig.legFR.rotation.x, -0.45, 16, dt);
+        if (wolfRig.legBL) wolfRig.legBL.rotation.x = THREE.MathUtils.damp(wolfRig.legBL.rotation.x, 0.55, 16, dt);
+        if (wolfRig.legBR) wolfRig.legBR.rotation.x = THREE.MathUtils.damp(wolfRig.legBR.rotation.x, 0.55, 16, dt);
+      } else if (isAttacking) {
+        if (wolfRig.body) {
+          wolfRig.body.position.y = THREE.MathUtils.damp(wolfRig.body.position.y, wolfRig.bodyBaseY + 0.16, 22, dt);
+          wolfRig.body.rotation.x = THREE.MathUtils.damp(wolfRig.body.rotation.x, 0.28, 22, dt);
+        }
+        if (wolfRig.head) {
+          wolfRig.head.rotation.x = THREE.MathUtils.damp(wolfRig.head.rotation.x, -0.22, 22, dt);
+          wolfRig.head.rotation.y = THREE.MathUtils.damp(wolfRig.head.rotation.y, 0, 16, dt);
+        }
+        if (wolfRig.tail) {
+          wolfRig.tail.rotation.x = THREE.MathUtils.damp(wolfRig.tail.rotation.x, -0.3, 18, dt);
+        }
+        if (wolfRig.legFL) wolfRig.legFL.rotation.x = THREE.MathUtils.damp(wolfRig.legFL.rotation.x, -1.05, 24, dt);
+        if (wolfRig.legFR) wolfRig.legFR.rotation.x = THREE.MathUtils.damp(wolfRig.legFR.rotation.x, -0.95, 24, dt);
+        if (wolfRig.legBL) wolfRig.legBL.rotation.x = THREE.MathUtils.damp(wolfRig.legBL.rotation.x, 0.92, 24, dt);
+        if (wolfRig.legBR) wolfRig.legBR.rotation.x = THREE.MathUtils.damp(wolfRig.legBR.rotation.x, 0.85, 24, dt);
+      } else if (movingSpeed > 0.3) {
+        wolfPhaseRef.current += dt * (9.5 + speedRatio * 5.5);
+        const ph = wolfPhaseRef.current;
+        const amp = 0.48 + Math.min(0.42, speedRatio * 0.35);
+        const frontA = Math.sin(ph) * amp;
+        const frontB = Math.sin(ph + 0.65) * amp;
+        const backA = Math.sin(ph + Math.PI) * amp;
+        const backB = Math.sin(ph + Math.PI + 0.65) * amp;
+
+        if (wolfRig.legFL) wolfRig.legFL.rotation.x = THREE.MathUtils.damp(wolfRig.legFL.rotation.x, frontA, 18, dt);
+        if (wolfRig.legFR) wolfRig.legFR.rotation.x = THREE.MathUtils.damp(wolfRig.legFR.rotation.x, frontB, 18, dt);
+        if (wolfRig.legBL) wolfRig.legBL.rotation.x = THREE.MathUtils.damp(wolfRig.legBL.rotation.x, backB, 18, dt);
+        if (wolfRig.legBR) wolfRig.legBR.rotation.x = THREE.MathUtils.damp(wolfRig.legBR.rotation.x, backA, 18, dt);
+
+        if (wolfRig.body) {
+          wolfRig.body.position.y = THREE.MathUtils.damp(
+            wolfRig.body.position.y,
+            wolfRig.bodyBaseY + Math.abs(Math.sin(ph)) * 0.08 * speedRatio,
+            16,
+            dt
+          );
+          wolfRig.body.rotation.x = THREE.MathUtils.damp(
+            wolfRig.body.rotation.x,
+            Math.cos(ph) * 0.14 * speedRatio,
+            16,
+            dt
+          );
+        }
+        if (wolfRig.head) {
+          wolfRig.head.rotation.x = THREE.MathUtils.damp(
+            wolfRig.head.rotation.x,
+            -Math.cos(ph) * 0.1 * speedRatio,
+            14,
+            dt
+          );
+          wolfRig.head.rotation.y = THREE.MathUtils.damp(wolfRig.head.rotation.y, 0, 12, dt);
+        }
+        if (wolfRig.tail) {
+          wolfRig.tail.rotation.y = THREE.MathUtils.damp(wolfRig.tail.rotation.y, Math.sin(ph) * 0.25, 14, dt);
+          wolfRig.tail.rotation.x = THREE.MathUtils.damp(wolfRig.tail.rotation.x, -0.15, 12, dt);
+        }
+      } else {
+        if (wolfRig.body) {
+          wolfRig.body.position.y = THREE.MathUtils.damp(
+            wolfRig.body.position.y,
+            wolfRig.bodyBaseY + Math.sin(t * 2.8) * 0.025,
+            10,
+            dt
+          );
+          wolfRig.body.rotation.x = THREE.MathUtils.damp(wolfRig.body.rotation.x, 0, 10, dt);
+        }
+        if (wolfRig.head) {
+          wolfRig.head.rotation.x = THREE.MathUtils.damp(wolfRig.head.rotation.x, Math.sin(t * 1.9) * 0.04, 10, dt);
+          wolfRig.head.rotation.y = THREE.MathUtils.damp(wolfRig.head.rotation.y, Math.sin(t * 1.1 + pos.x) * 0.18, 8, dt);
+        }
+        if (wolfRig.tail) {
+          wolfRig.tail.rotation.y = THREE.MathUtils.damp(wolfRig.tail.rotation.y, Math.sin(t * 3.6) * 0.22, 10, dt);
+          wolfRig.tail.rotation.x = THREE.MathUtils.damp(wolfRig.tail.rotation.x, 0, 10, dt);
+        }
+        if (wolfRig.legFL) wolfRig.legFL.rotation.x = THREE.MathUtils.damp(wolfRig.legFL.rotation.x, 0, 12, dt);
+        if (wolfRig.legFR) wolfRig.legFR.rotation.x = THREE.MathUtils.damp(wolfRig.legFR.rotation.x, 0, 12, dt);
+        if (wolfRig.legBL) wolfRig.legBL.rotation.x = THREE.MathUtils.damp(wolfRig.legBL.rotation.x, 0, 12, dt);
+        if (wolfRig.legBR) wolfRig.legBR.rotation.x = THREE.MathUtils.damp(wolfRig.legBR.rotation.x, 0, 12, dt);
+      }
+    } else {
+      const animState: AnimStateName =
+        isTelegraphing || isAttacking ? 'ATTACK' : movingSpeed > 0.35 ? 'RUN' : 'IDLE';
+      animatorRef.current?.transitionTo(animState, 0.15);
+      animatorRef.current?.update(dt);
+    }
+
+    // Spin orbiting Wisp_Rocks smoothly
+    if (enemy.kind === 'WISP' && wispRocksObj) {
+      wispRocksObj.rotation.y += dt * (isTelegraphing ? 6.5 : 1.55);
+    }
+
+    const nightColor = enemyRef.current.kind === 'SLIME' ? COLOR_NIGHT_SLIME : COLOR_NIGHT_MOB;
+    for (let i = 0; i < flashMats.length; i++) {
+      const mat = flashMats[i];
+      if (isHurt) {
+        mat.emissive.copy(COLOR_WHITE);
+        mat.emissiveIntensity = 1.05;
+      } else if (isTelegraphing) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.035);
+        mat.emissive.copy(COLOR_TELEGRAPH_RED);
+        mat.emissiveIntensity = 0.5 + pulse * 0.85;
+      } else if (gameRefs.nightFactor > 0.15) {
+        // Subtle red/purple sinister night-empowered aura on mobs (+25% damage at night!)
+        mat.emissive.copy(nightColor);
+        mat.emissiveIntensity = 0.36 * gameRefs.nightFactor;
+      } else if (mat.emissiveIntensity !== 0) {
+        mat.emissive.copy(COLOR_BLACK);
+        mat.emissiveIntensity = 0;
+      }
+    }
+
+    if (enemy.kind === 'WISP') {
+      for (let i = 0; i < coreMats.length; i++) {
+        const cm = coreMats[i];
+        cm.emissiveIntensity = THREE.MathUtils.damp(
+          cm.emissiveIntensity,
+          isTelegraphing ? 5.0 : 2.2,
+          10,
+          dt
+        );
+      }
+    }
+  });
+
+  if (enemy.state === 'DEAD') return null;
+
+  const hpPct = Math.max(0, Math.min(100, (enemy.hp / enemy.maxHp) * 100));
+
+  return (
+    <group ref={groupRef} position={enemy.position}>
+      <mesh
+        position={[0, 0.04, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        geometry={enemy.kind === 'WOLF' ? SHARED_WOLF_SHADOW_GEO : SHARED_SLIME_SHADOW_GEO}
+      >
+        <meshBasicMaterial color="#182613" transparent opacity={0.38} />
+      </mesh>
+
+      <group ref={bodyRef} name="EnemyBodyAnim">
+        <primitive object={clonedScene} />
+      </group>
+
+      {enemy.hp < enemy.maxHp && (
+        <Html
+          position={[0, enemy.kind === 'WISP' ? (IS_MOBILE_TOUCH ? 1.95 : 2.15) : (IS_MOBILE_TOUCH ? 1.38 : 1.55), 0]}
+          center
+          zIndexRange={[10, 0]}
+          style={{ pointerEvents: 'none' }}
+        >
+          <div
+            ref={hpBarWrapRef}
+            className={`flex flex-col items-center ${IS_MOBILE_TOUCH ? 'w-11 gap-0' : 'w-20 gap-0.5'}`}
+          >
+            <div
+              className={`font-semibold text-stone-100 whitespace-nowrap leading-none flex items-center gap-0.5 ${
+                IS_MOBILE_TOUCH ? 'text-[7px] mb-0.5' : 'text-[9px]'
+              }`}
+              style={{ textShadow: '0 1px 2px rgba(0,0,0,0.95)' }}
+            >
+              <span className="font-mono font-extrabold text-amber-300">
+                Lv.{enemy.level ?? 1}
+              </span>
+              <span>{enemy.name}</span>
+              {isNight && (
+                <span className="text-rose-400 font-extrabold" title="Ban Đêm: +25% Sát thương">
+                  ☾
+                </span>
+              )}
+            </div>
+            <div
+              className={`w-full rounded-full bg-stone-950/85 border border-stone-700/80 overflow-hidden ${
+                IS_MOBILE_TOUCH ? 'h-1' : 'h-1.5'
+              }`}
+            >
+              <div
+                className="h-full bg-gradient-to-r from-red-600 to-rose-400 transition-all duration-100"
+                style={{ width: `${hpPct}%` }}
+              />
+            </div>
+            <div
+              className={`font-mono font-bold text-rose-200 leading-none ${
+                IS_MOBILE_TOUCH ? 'text-[6px] mt-0.5' : 'text-[8px]'
+              }`}
+              style={{ textShadow: '0 1px 2px rgba(0,0,0,0.95)' }}
+            >
+              {Math.max(0, Math.ceil(enemy.hp))}/{enemy.maxHp}
+            </div>
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}, (prev, next) =>
+  prev.enemy.id === next.enemy.id &&
+  prev.enemy.hp === next.enemy.hp &&
+  prev.enemy.maxHp === next.enemy.maxHp &&
+  prev.enemy.state === next.enemy.state &&
+  prev.enemy.level === next.enemy.level &&
+  prev.enemy.hurtFlashUntil === next.enemy.hurtFlashUntil
+);
+
+export function EnemyManager() {
+  const enemies = useGameStore((s) => s.enemies);
+  return (
+    <group>
+      {enemies.map((enemy) => (
+        <SingleEnemy key={enemy.id} enemy={enemy} />
+      ))}
+    </group>
+  );
+}
+
+useGLTF.preload(ENEMY_GLB_PATHS.SLIME);
+useGLTF.preload(ENEMY_GLB_PATHS.WISP);
+useGLTF.preload(ENEMY_GLB_PATHS.WOLF);

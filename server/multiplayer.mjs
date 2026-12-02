@@ -1,0 +1,1454 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { WebSocketServer, WebSocket } from 'ws';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  closeDatabase,
+  getDbStatus,
+  getLeaderboard,
+  getPlayerProfile,
+  getRecentMatches,
+  getUserBySessionToken,
+  initDatabase,
+  loginUser,
+  logoutSession,
+  queueChatLog,
+  recordCompletedMatch,
+  registerUser,
+  sanitizeProfileId,
+  upsertPlayerProfile,
+} from './db.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DIST_DIR = path.resolve(__dirname, '..', 'dist');
+
+const PORT = Number(process.env.PORT || process.env.WS_PORT || 3001);
+export const MAX_PLAYERS_PER_ROOM = 5;
+const MAX_ACTIVE_ROOMS = Number(process.env.MAX_ROOMS || 300);
+const MAX_PUBLIC_ROOMS_LISTED = 60;
+
+// Backpressure thresholds: skip droppable high-frequency frames on congested sockets
+// so one slow player never stalls an entire room or other parallel rooms.
+const DROPPABLE_MAX_BUFFERED_BYTES = 128 * 1024;
+const RELIABLE_MAX_BUFFERED_BYTES = 512 * 1024;
+const ZOMBIE_BUFFERED_BYTES = 1024 * 1024;
+const HEARTBEAT_INTERVAL_MS = 25000;
+const STALE_ROOM_IDLE_MS = 30 * 60 * 1000;
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.glb': 'model/gltf-binary',
+  '.wasm': 'application/wasm',
+  '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+};
+
+function generateRoomCode(existingRooms) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    }
+    if (!existingRooms.has(code)) return code;
+  }
+  return `LM${Date.now().toString(36).slice(-4).toUpperCase()}`;
+}
+
+function randomMapSeed(previousSeed = 0) {
+  let next = Math.floor(100000 + Math.random() * 899999);
+  if (next === previousSeed) next = ((next + 7919) % 899999) + 100000;
+  return next;
+}
+
+function getWorldHalfSizeForPlayers(playerCount) {
+  const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
+  return 48 + (clamped - 1) * 8;
+}
+
+const DIFFICULTY_PRESETS = {
+  EASY: {
+    preset: 'EASY',
+    enemyHpMult: 0.75,
+    enemyAtkMult: 0.75,
+    bossHpMult: 0.8,
+    bossAtkMult: 0.8,
+    bossSpeedMult: 0.9,
+    rewardMult: 0.85,
+  },
+  NORMAL: {
+    preset: 'NORMAL',
+    enemyHpMult: 1.0,
+    enemyAtkMult: 1.0,
+    bossHpMult: 1.0,
+    bossAtkMult: 1.0,
+    bossSpeedMult: 1.0,
+    rewardMult: 1.0,
+  },
+  HARD: {
+    preset: 'HARD',
+    enemyHpMult: 1.35,
+    enemyAtkMult: 1.3,
+    bossHpMult: 1.5,
+    bossAtkMult: 1.35,
+    bossSpeedMult: 1.15,
+    rewardMult: 1.3,
+  },
+  NIGHTMARE: {
+    preset: 'NIGHTMARE',
+    enemyHpMult: 1.8,
+    enemyAtkMult: 1.65,
+    bossHpMult: 2.2,
+    bossAtkMult: 1.7,
+    bossSpeedMult: 1.25,
+    rewardMult: 1.75,
+  },
+};
+
+function clampMult(v, fallback = 1.0) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.max(0.5, Math.min(3.0, n)) * 100) / 100;
+}
+
+function sanitizeDifficultyConfig(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DIFFICULTY_PRESETS.NORMAL };
+  }
+  const preset = raw.preset;
+  if (preset && preset !== 'CUSTOM' && DIFFICULTY_PRESETS[preset]) {
+    return { ...DIFFICULTY_PRESETS[preset] };
+  }
+  const enemyHpMult = clampMult(raw.enemyHpMult, 1.0);
+  const enemyAtkMult = clampMult(raw.enemyAtkMult, 1.0);
+  const bossHpMult = clampMult(raw.bossHpMult, 1.0);
+  const bossAtkMult = clampMult(raw.bossAtkMult, 1.0);
+  const bossSpeedMult = clampMult(raw.bossSpeedMult, 1.0);
+  const avg =
+    enemyHpMult * 0.2 +
+    enemyAtkMult * 0.2 +
+    bossHpMult * 0.25 +
+    bossAtkMult * 0.2 +
+    bossSpeedMult * 0.15;
+  const rewardMult =
+    typeof raw.rewardMult === 'number' && Number.isFinite(raw.rewardMult)
+      ? clampMult(raw.rewardMult, 1.0)
+      : Math.round(Math.max(0.7, Math.min(2.5, avg)) * 100) / 100;
+  return {
+    preset: 'CUSTOM',
+    enemyHpMult,
+    enemyAtkMult,
+    bossHpMult,
+    bossAtkMult,
+    bossSpeedMult,
+    rewardMult,
+  };
+}
+
+function getBossArenaCentersForPlayers(playerCount, halfSize) {
+  const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
+  const arenaCount = clamped >= 5 ? 3 : clamped >= 3 ? 2 : 1;
+  const maxEdge = Math.max(20, halfSize - 16.5);
+  if (arenaCount === 1) {
+    const northZ = -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.6)));
+    return [[0, Number(northZ.toFixed(1))]];
+  }
+  if (arenaCount === 2) {
+    const cx = Math.min(maxEdge - 2, Math.max(21, Math.round(halfSize * 0.44)));
+    const cz = -Math.min(maxEdge - 1, Math.max(22, Math.round(halfSize * 0.46)));
+    return [
+      [-cx, cz],
+      [cx, cz],
+    ];
+  }
+  const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
+  const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
+  const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
+  return [
+    [0, northZ],
+    [-sideX, southZ],
+    [sideX, southZ],
+  ];
+}
+
+function generateFarPvpSpawns(playerIds, halfSize) {
+  const count = playerIds.length;
+  const baseAngle = Math.random() * Math.PI * 2;
+  const spawns = {};
+  const placed = [];
+  const minR = halfSize * 0.56;
+  const maxR = halfSize * 0.86;
+  const limit = halfSize - 7.5;
+  const bossCenters = getBossArenaCentersForPlayers(count, halfSize);
+
+  const minPairDist =
+    count <= 2
+      ? Math.max(58, Math.round(halfSize * 1.15))
+      : count === 3
+      ? Math.max(54, Math.round(halfSize * 0.92))
+      : count === 4
+      ? Math.max(50, Math.round(halfSize * 0.78))
+      : Math.max(48, Math.round(halfSize * 0.68));
+
+  const isClearOfBosses = (x, z, margin = 20.5) =>
+    !bossCenters.some(([bx, bz]) => Math.hypot(x - bx, z - bz) < margin);
+
+  const minDistToPlaced = (x, z) => {
+    if (placed.length === 0) return Infinity;
+    let best = Infinity;
+    for (let j = 0; j < placed.length; j++) {
+      const d = Math.hypot(x - placed[j][0], z - placed[j][1]);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  for (let i = 0; i < count; i++) {
+    let chosen = null;
+
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const jitter = (Math.random() - 0.5) * (attempt < 16 ? 0.28 : 0.72);
+      const angle = baseAngle + (i / Math.max(1, count)) * Math.PI * 2 + jitter;
+      const radius = minR + Math.random() * (maxR - minR);
+      const x = Number(Math.max(-limit, Math.min(limit, Math.cos(angle) * radius)).toFixed(2));
+      const z = Number(Math.max(-limit, Math.min(limit, Math.sin(angle) * radius)).toFixed(2));
+      if (!isClearOfBosses(x, z, 20.5)) continue;
+      if (minDistToPlaced(x, z) < minPairDist) continue;
+      chosen = [x, z];
+      break;
+    }
+
+    if (!chosen) {
+      let bestScore = -1;
+      let bestPoint = [
+        Number((-limit + Math.random() * limit * 2).toFixed(2)),
+        Number((-limit + Math.random() * limit * 2).toFixed(2)),
+      ];
+      for (let attempt = 0; attempt < 140; attempt++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = halfSize * 0.42 + Math.random() * (halfSize * 0.45);
+        const x = Number(Math.max(-limit, Math.min(limit, Math.cos(angle) * radius)).toFixed(2));
+        const z = Number(Math.max(-limit, Math.min(limit, Math.sin(angle) * radius)).toFixed(2));
+        if (!isClearOfBosses(x, z, 19.5)) continue;
+        const dPeer = minDistToPlaced(x, z);
+        if (dPeer > bestScore) {
+          bestScore = dPeer;
+          bestPoint = [x, z];
+        }
+      }
+      chosen = bestPoint;
+    }
+
+    placed.push(chosen);
+    spawns[playerIds[i]] = [chosen[0], 0.9, chosen[1]];
+  }
+  return spawns;
+}
+
+function readJsonBody(req, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendHttpJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  });
+  res.end(body);
+}
+
+function extractBearerToken(req) {
+  const h = req.headers.authorization || '';
+  if (typeof h === 'string' && h.startsWith('Bearer ')) {
+    return h.slice(7).trim();
+  }
+  return null;
+}
+
+function tryServeStaticDist(req, res, pathname) {
+  if (!fs.existsSync(DIST_DIR)) return false;
+  let relPath = pathname === '/' ? '/index.html' : pathname;
+  try {
+    relPath = decodeURIComponent(relPath);
+  } catch {
+    return false;
+  }
+  const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
+  let filePath = path.join(DIST_DIR, safePath);
+  if (!filePath.startsWith(DIST_DIR)) return false;
+
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    // SPA fallback to index.html for non-asset routes
+    if (!path.extname(safePath)) {
+      filePath = path.join(DIST_DIR, 'index.html');
+    } else {
+      return false;
+    }
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  const cacheControl =
+    ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable';
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Cache-Control': cacheControl,
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  fs.createReadStream(filePath).pipe(res);
+  return true;
+}
+
+/**
+ * Lightweight per-client token-bucket check to protect the shared event loop
+ * when dozens/hundreds of rooms are running in parallel.
+ */
+function allowRate(bucket, key, limit, windowMs, now) {
+  let state = bucket[key];
+  if (!state || now - state.start >= windowMs) {
+    bucket[key] = { start: now, count: 1 };
+    return true;
+  }
+  if (state.count >= limit) return false;
+  state.count += 1;
+  return true;
+}
+
+export function startMultiplayerServer(port = PORT) {
+  const startedAt = Date.now();
+  const rooms = new Map();
+  let playerSeq = 1;
+  let onlineConnections = 0;
+
+  // Cached public room list — rebuilt ONLY when rooms change (O(1) under high lobby load)
+  let publicRoomListDirty = true;
+  let cachedPublicRoomList = [];
+
+  function markRoomListDirty() {
+    publicRoomListDirty = true;
+  }
+
+  function getPublicRoomList() {
+    if (!publicRoomListDirty) return cachedPublicRoomList;
+    const list = [];
+    for (const room of rooms.values()) {
+      const host = room.players.get(room.hostId);
+      list.push({
+        code: room.code,
+        hostName: host ? host.name : 'Warden',
+        roomMode: room.roomMode,
+        playerCount: room.players.size,
+        maxPlayers: MAX_PLAYERS_PER_ROOM,
+        started: room.started,
+        difficultyPreset: room.difficultyConfig?.preset ?? 'NORMAL',
+      });
+    }
+    // Prioritize open waiting rooms first so players easily find joinable lobbies
+    list.sort((a, b) => {
+      const aJoinable = (!a.started || a.roomMode === 'COOP') && a.playerCount < a.maxPlayers ? 0 : 1;
+      const bJoinable = (!b.started || b.roomMode === 'COOP') && b.playerCount < b.maxPlayers ? 0 : 1;
+      if (aJoinable !== bJoinable) return aJoinable - bJoinable;
+      return b.playerCount - a.playerCount;
+    });
+    cachedPublicRoomList = list.slice(0, MAX_PUBLIC_ROOMS_LISTED);
+    publicRoomListDirty = false;
+    return cachedPublicRoomList;
+  }
+
+  function sendJson(ws, payload, { droppable = false } = {}) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const limit = droppable ? DROPPABLE_MAX_BUFFERED_BYTES : RELIABLE_MAX_BUFFERED_BYTES;
+    if (ws.bufferedAmount > limit) {
+      if (ws.bufferedAmount > ZOMBIE_BUFFERED_BYTES) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    ws.send(JSON.stringify(payload));
+  }
+
+  function broadcastRaw(room, rawString, excludeId = null, { droppable = false } = {}) {
+    const limit = droppable ? DROPPABLE_MAX_BUFFERED_BYTES : RELIABLE_MAX_BUFFERED_BYTES;
+    for (const p of room.players.values()) {
+      if (excludeId && p.id === excludeId) continue;
+      const sock = p.ws;
+      if (!sock || sock.readyState !== WebSocket.OPEN) continue;
+      if (sock.bufferedAmount > limit) {
+        if (sock.bufferedAmount > ZOMBIE_BUFFERED_BYTES) {
+          try {
+            sock.terminate();
+          } catch {
+            // ignore
+          }
+        }
+        continue;
+      }
+      sock.send(rawString);
+    }
+  }
+
+  function broadcastRoom(room, payload, excludeId = null, opts = {}) {
+    const raw = JSON.stringify(payload);
+    broadcastRaw(room, raw, excludeId, opts);
+  }
+
+  function buildLeaderboard(room) {
+    return Array.from(room.players.values())
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        cloakColor: p.cloakColor,
+        level: p.level,
+        kills: p.kills,
+        deaths: p.deaths,
+        assists: p.assists,
+        mobKills: p.mobKills ?? 0,
+        alive: p.alive,
+        placement: p.placement,
+        damageDealt: p.damageDealt ?? 0,
+        damageTaken: p.damageTaken ?? 0,
+        healingDone: p.healingDone ?? 0,
+        deathCause: p.deathCause ?? null,
+      }))
+      .sort((a, b) => {
+        const pa = a.placement ?? (a.alive ? 0 : 99);
+        const pb = b.placement ?? (b.alive ? 0 : 99);
+        if (pa !== pb) return pa - pb;
+        if (b.kills !== a.kills) return b.kills - a.kills;
+        if (b.assists !== a.assists) return b.assists - a.assists;
+        return b.mobKills - a.mobKills;
+      });
+  }
+
+  function serializeRoom(room) {
+    return {
+      code: room.code,
+      hostId: room.hostId,
+      roomMode: room.roomMode,
+      mapSeed: room.mapSeed,
+      worldHalfSize: room.worldHalfSize ?? getWorldHalfSizeForPlayers(room.players.size),
+      started: room.started,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      difficultyConfig: room.difficultyConfig,
+      spawns: room.spawns,
+      fogCenter: room.fogCenter,
+      players: Array.from(room.players.values()).map((p) => ({
+        id: p.id,
+        name: p.name,
+        cloakColor: p.cloakColor,
+        level: p.level,
+        hp: p.hp,
+        maxHp: p.maxHp,
+        isHost: p.id === room.hostId,
+        alive: p.alive,
+        kills: p.kills,
+        deaths: p.deaths,
+        assists: p.assists,
+        mobKills: p.mobKills ?? 0,
+        placement: p.placement,
+        damageDealt: p.damageDealt ?? 0,
+        damageTaken: p.damageTaken ?? 0,
+        healingDone: p.healingDone ?? 0,
+        deathCause: p.deathCause ?? null,
+      })),
+    };
+  }
+
+  function persistRoomMatchAsync(room, { winnerId = null, winnerName = null, victory = false }) {
+    if (room.matchRecorded) return;
+    room.matchRecorded = true;
+    const durationSec = room.matchStartedAt
+      ? Math.max(1, Math.round((Date.now() - room.matchStartedAt) / 1000))
+      : 0;
+    const participants = Array.from(room.players.values()).map((p) => ({
+      profileId: p.profileId || null,
+      name: p.name,
+      cloakColor: p.cloakColor,
+      level: p.level,
+      kills: p.kills,
+      deaths: p.deaths,
+      assists: p.assists,
+      mobKills: p.mobKills ?? 0,
+      damageDealt: p.damageDealt ?? 0,
+      damageTaken: p.damageTaken ?? 0,
+      healingDone: p.healingDone ?? 0,
+      placement: p.placement,
+      deathCause: p.deathCause ?? null,
+      won: room.roomMode === 'PVP' ? Boolean(winnerId && p.id === winnerId) : Boolean(victory),
+    }));
+
+    // Fire-and-forget async transaction — NEVER blocks WebSocket room ticks!
+    void recordCompletedMatch({
+      roomCode: room.code,
+      mode: room.roomMode,
+      difficultyPreset: room.difficultyConfig?.preset ?? 'NORMAL',
+      winnerName,
+      victory,
+      durationSec,
+      participants,
+    });
+  }
+
+  function checkPvpWinner(room) {
+    if (room.roomMode !== 'PVP' || !room.started || room.matchEnded) return;
+    if ((room.initialPlayerCount ?? room.players.size) < 2) return;
+
+    const all = Array.from(room.players.values());
+    const living = all.filter((p) => p.alive);
+    if (living.length <= 1) {
+      room.matchEnded = true;
+      if (living.length === 1) {
+        living[0].placement = 1;
+      }
+      const winnerId = living[0]?.id ?? null;
+      const winnerName = living[0]?.name ?? 'Không có';
+      const leaderboard = buildLeaderboard(room);
+      broadcastRoom(room, {
+        type: 'PVP_MATCH_ENDED',
+        winnerId,
+        winnerName,
+        leaderboard,
+        room: serializeRoom(room),
+      });
+      persistRoomMatchAsync(room, { winnerId, winnerName, victory: true });
+    }
+  }
+
+  function removePlayerFromRoom(client) {
+    if (!client.roomCode) return;
+    const room = rooms.get(client.roomCode);
+    client.roomCode = null;
+    if (!room) return;
+
+    const leaving = room.players.get(client.id);
+    if (room.roomMode === 'PVP' && room.started && leaving && leaving.alive) {
+      const aliveCount = Array.from(room.players.values()).filter((p) => p.alive).length;
+      leaving.alive = false;
+      leaving.deaths += 1;
+      leaving.placement = aliveCount;
+    }
+
+    room.players.delete(client.id);
+    room.lastActivityAt = Date.now();
+    markRoomListDirty();
+
+    if (room.players.size === 0) {
+      rooms.delete(room.code);
+      return;
+    }
+
+    let hostChanged = false;
+    if (room.hostId === client.id) {
+      const nextHost = room.players.values().next().value;
+      room.hostId = nextHost.id;
+      hostChanged = true;
+    }
+
+    broadcastRoom(room, {
+      type: 'PLAYER_LEFT',
+      playerId: client.id,
+      playerName: leaving?.name ?? 'Warden',
+      room: serializeRoom(room),
+      hostChanged,
+      newHostId: room.hostId,
+    });
+
+    checkPvpWinner(room);
+  }
+
+  // Native HTTP Server: serves REST APIs (/api/*), static production dist/, and WS upgrades (/ws)
+  const server = http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname;
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      });
+      res.end();
+      return;
+    }
+
+    // 0. User Authentication (Register / Login / Session / Logout)
+    if (pathname === '/api/auth/register' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const result = await registerUser({
+          username: body.username,
+          password: body.password,
+          displayName: body.displayName,
+          cloakColor: body.cloakColor,
+          language: body.language,
+          guestProfileId: body.guestProfileId,
+        });
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/auth/login' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const result = await loginUser({
+          username: body.username,
+          password: body.password,
+        });
+        sendHttpJson(res, result.ok ? 200 : 401, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/auth/me' && req.method === 'GET') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      sendHttpJson(res, 200, {
+        ok: true,
+        dbConnected: getDbStatus().connected,
+        authenticated: Boolean(user),
+        user,
+      });
+      return;
+    }
+
+    if (pathname === '/api/auth/logout' && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      if (token) await logoutSession(token);
+      sendHttpJson(res, 200, { ok: true });
+      return;
+    }
+
+    // 1. Live Server & DB Health Telemetry
+    if (pathname === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const mem = process.memoryUsage();
+      sendHttpJson(res, 200, {
+        ok: true,
+        activeRooms: rooms.size,
+        maxRooms: MAX_ACTIVE_ROOMS,
+        onlinePlayers: onlineConnections,
+        uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+        memoryMb: Math.round(mem.rss / (1024 * 1024)),
+        db: getDbStatus(),
+      });
+      return;
+    }
+
+    // 2. Global Leaderboard (PostgreSQL + 5s TTL cache)
+    if (pathname === '/api/leaderboard' && req.method === 'GET') {
+      const mode = urlObj.searchParams.get('mode') || 'ALL';
+      const limit = Number(urlObj.searchParams.get('limit') || 20);
+      const entries = await getLeaderboard(mode, limit);
+      sendHttpJson(res, 200, {
+        dbConnected: getDbStatus().connected,
+        mode: mode.toUpperCase(),
+        entries,
+      });
+      return;
+    }
+
+    // 3. Recent Match History (All or by profileId)
+    if (pathname === '/api/matches' && req.method === 'GET') {
+      const profileId = urlObj.searchParams.get('profileId');
+      const limit = Number(urlObj.searchParams.get('limit') || 15);
+      const matches = await getRecentMatches({ profileId, limit });
+      sendHttpJson(res, 200, {
+        dbConnected: getDbStatus().connected,
+        matches,
+      });
+      return;
+    }
+
+    // 4. Record completed Solo match (prefers verified Bearer session profile if signed in)
+    if (pathname === '/api/matches/solo' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const effectiveProfileId = authUser ? authUser.profileId : body.profileId;
+        const matchId = await recordCompletedMatch({
+          roomCode: null,
+          mode: 'SOLO',
+          difficultyPreset: body.difficultyPreset || 'NORMAL',
+          winnerName: body.victory ? body.playerName || authUser?.displayName || 'Warden' : null,
+          victory: Boolean(body.victory),
+          durationSec: Number(body.durationSec || 0),
+          participants: [
+            {
+              profileId: effectiveProfileId,
+              name: body.playerName || authUser?.displayName || 'Warden',
+              cloakColor: body.cloakColor || authUser?.cloakColor || '#b83227',
+              level: Number(body.level || 1),
+              kills: 0,
+              deaths: Number(body.deaths || (body.victory ? 0 : 1)),
+              assists: 0,
+              mobKills: Number(body.mobKills || 0),
+              damageDealt: Number(body.damageDealt || 0),
+              damageTaken: Number(body.damageTaken || 0),
+              healingDone: Number(body.healingDone || 0),
+              placement: body.victory ? 1 : null,
+              deathCause: body.deathCause || null,
+              won: Boolean(body.victory),
+            },
+          ],
+        });
+        sendHttpJson(res, 200, { ok: true, matchId });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    // 5. Player Profile GET & POST upsert (prefers verified Bearer session profile if signed in)
+    if (pathname.startsWith('/api/profile/') && req.method === 'GET') {
+      const pid = pathname.slice('/api/profile/'.length);
+      const profile = await getPlayerProfile(pid);
+      sendHttpJson(res, 200, {
+        dbConnected: getDbStatus().connected,
+        profile,
+      });
+      return;
+    }
+
+    if (pathname === '/api/profile' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const effectiveProfileId = authUser ? authUser.profileId : body.profileId;
+        const profile = await upsertPlayerProfile({
+          profileId: effectiveProfileId,
+          displayName: body.displayName,
+          cloakColor: body.cloakColor,
+          language: body.language,
+        });
+        sendHttpJson(res, 200, { ok: true, profile });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    // 6. Production static SPA serving (dist/)
+    if (tryServeStaticDist(req, res, pathname)) {
+      return;
+    }
+
+    // Default lightweight response for dev ping / root
+    if (req.method === 'HEAD') {
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+    sendHttpJson(res, 200, {
+      service: 'Lumina: Meadow Edge Multiplayer & DB Server',
+      wsPath: '/ws',
+      activeRooms: rooms.size,
+      onlinePlayers: onlineConnections,
+      dbConnected: getDbStatus().connected,
+    });
+  });
+
+  // High-concurrency WebSocketServer: noServer + perMessageDeflate disabled + payload cap
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: 256 * 1024,
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    if (urlObj.pathname !== '/ws' && urlObj.pathname !== '/') {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  // Server-side heartbeat & stale room garbage collector (prevents zombie sockets / leaks)
+  const maintenanceTimer = setInterval(() => {
+    const now = Date.now();
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }
+    for (const [code, room] of rooms.entries()) {
+      if (
+        room.players.size === 0 ||
+        (room.lastActivityAt && now - room.lastActivityAt > STALE_ROOM_IDLE_MS)
+      ) {
+        rooms.delete(code);
+        markRoomListDirty();
+      }
+    }
+  }, HEARTBEAT_INTERVAL_MS);
+  maintenanceTimer.unref?.();
+
+  wss.on('connection', (ws) => {
+    ws.isAlive = true;
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+
+    onlineConnections += 1;
+    const client = {
+      id: `p-${Date.now().toString(36)}-${playerSeq++}`,
+      profileId: null,
+      ws,
+      roomCode: null,
+      rate: {},
+    };
+
+    sendJson(ws, {
+      type: 'WELCOME',
+      playerId: client.id,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      rooms: getPublicRoomList(),
+      serverStats: {
+        activeRooms: rooms.size,
+        onlinePlayers: onlineConnections,
+        dbConnected: getDbStatus().connected,
+      },
+    });
+
+    ws.on('message', (data) => {
+      ws.isAlive = true;
+      const now = Date.now();
+      const rawStr = typeof data === 'string' ? data : data.toString('utf8');
+
+      // Ultra-fast zero-copy hot-path for WORLD_SNAPSHOT: avoid re-serializing multi-KB JSON!
+      if (rawStr.startsWith('{"type":"WORLD_SNAPSHOT"')) {
+        if (!client.roomCode) return;
+        if (!allowRate(client.rate, 'wsnap', 18, 1000, now)) return;
+        const room = rooms.get(client.roomCode);
+        if (!room || room.hostId !== client.id) return;
+        room.lastActivityAt = now;
+        broadcastRaw(room, rawStr, client.id, { droppable: true });
+        return;
+      }
+
+      let msg;
+      try {
+        msg = JSON.parse(rawStr);
+      } catch {
+        return;
+      }
+
+      switch (msg.type) {
+        case 'PING': {
+          sendJson(ws, { type: 'PONG', clientTime: msg.clientTime });
+          break;
+        }
+
+        case 'CHAT_MESSAGE': {
+          if (!client.roomCode) break;
+          if (!allowRate(client.rate, 'chat', 6, 4000, now)) break;
+          const room = rooms.get(client.roomCode);
+          if (!room) break;
+          const member = room.players.get(client.id);
+          if (!member) break;
+          const text = String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+          if (!text) break;
+          room.lastActivityAt = now;
+          const payload = {
+            type: 'CHAT_MESSAGE',
+            id: `chat-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            senderId: client.id,
+            senderName: member.name,
+            cloakColor: member.cloakColor,
+            text,
+            createdAt: now,
+          };
+          broadcastRoom(room, payload);
+          // Async batched PostgreSQL chat log (zero latency on broadcast)
+          queueChatLog({
+            roomCode: room.code,
+            profileId: member.profileId,
+            senderName: member.name,
+            cloakColor: member.cloakColor,
+            message: text,
+          });
+          break;
+        }
+
+        case 'LIST_ROOMS': {
+          if (!allowRate(client.rate, 'list', 10, 4000, now)) break;
+          sendJson(ws, {
+            type: 'ROOM_LIST',
+            rooms: getPublicRoomList(),
+            serverStats: {
+              activeRooms: rooms.size,
+              onlinePlayers: onlineConnections,
+              dbConnected: getDbStatus().connected,
+            },
+          });
+          break;
+        }
+
+        case 'CREATE_ROOM': {
+          if (!allowRate(client.rate, 'room', 8, 5000, now)) break;
+          if (rooms.size >= MAX_ACTIVE_ROOMS) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'SERVER_FULL',
+              message: 'Server đang đạt giới hạn phòng tối đa, vui lòng thử lại sau ít giây!',
+            });
+            break;
+          }
+          removePlayerFromRoom(client);
+          const code = generateRoomCode(rooms);
+          const name = String(msg.name || 'Warden').trim().slice(0, 18) || 'Warden';
+          const cloakColor = String(msg.cloakColor || '#b83227');
+          const roomMode = msg.roomMode === 'PVP' ? 'PVP' : 'COOP';
+          const difficultyConfig = sanitizeDifficultyConfig(msg.difficultyConfig);
+          const profileId = sanitizeProfileId(msg.profileId);
+          client.profileId = profileId;
+
+          const room = {
+            code,
+            hostId: client.id,
+            roomMode,
+            difficultyConfig,
+            mapSeed: randomMapSeed(),
+            started: false,
+            matchEnded: false,
+            matchRecorded: false,
+            matchStartedAt: null,
+            spawns: {},
+            fogCenter: [0, 0],
+            createdAt: now,
+            lastActivityAt: now,
+            players: new Map(),
+          };
+          room.players.set(client.id, {
+            id: client.id,
+            profileId,
+            name,
+            cloakColor,
+            level: 1,
+            hp: 100,
+            maxHp: 100,
+            alive: true,
+            kills: 0,
+            deaths: 0,
+            assists: 0,
+            mobKills: 0,
+            placement: null,
+            damageDealt: 0,
+            damageTaken: 0,
+            healingDone: 0,
+            deathCause: null,
+            recentDamagers: new Map(),
+            ws,
+          });
+          rooms.set(code, room);
+          client.roomCode = code;
+          markRoomListDirty();
+
+          if (msg.authToken && typeof msg.authToken === 'string') {
+            void getUserBySessionToken(msg.authToken).then((authUser) => {
+              if (!authUser) return;
+              client.profileId = authUser.profileId;
+              const m = room.players.get(client.id);
+              if (m) m.profileId = authUser.profileId;
+            });
+          } else if (profileId) {
+            void upsertPlayerProfile({ profileId, displayName: name, cloakColor });
+          }
+
+          sendJson(ws, {
+            type: 'ROOM_JOINED',
+            playerId: client.id,
+            room: serializeRoom(room),
+          });
+          break;
+        }
+
+        case 'JOIN_ROOM': {
+          if (!allowRate(client.rate, 'room', 10, 5000, now)) break;
+          const code = String(msg.roomCode || '').trim().toUpperCase();
+          const room = rooms.get(code);
+          if (!room) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'ROOM_NOT_FOUND',
+              message: `Không tìm thấy phòng "${code}". Kiểm tra lại mã phòng!`,
+            });
+            break;
+          }
+          if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'ROOM_FULL',
+              message: `Phòng ${code} đã đầy (tối đa ${MAX_PLAYERS_PER_ROOM} người chơi)!`,
+            });
+            break;
+          }
+          if (room.roomMode === 'PVP' && room.started) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'MATCH_IN_PROGRESS',
+              message: `Trận Đối kháng tại phòng ${code} đang diễn ra, không thể vào giữa trận!`,
+            });
+            break;
+          }
+
+          removePlayerFromRoom(client);
+          const name = String(msg.name || 'Warden').trim().slice(0, 18) || 'Warden';
+          const cloakColor = String(msg.cloakColor || '#2563eb');
+          const profileId = sanitizeProfileId(msg.profileId);
+          client.profileId = profileId;
+
+          room.players.set(client.id, {
+            id: client.id,
+            profileId,
+            name,
+            cloakColor,
+            level: 1,
+            hp: 100,
+            maxHp: 100,
+            alive: true,
+            kills: 0,
+            deaths: 0,
+            assists: 0,
+            mobKills: 0,
+            placement: null,
+            damageDealt: 0,
+            damageTaken: 0,
+            healingDone: 0,
+            deathCause: null,
+            recentDamagers: new Map(),
+            ws,
+          });
+          room.lastActivityAt = now;
+          client.roomCode = code;
+          markRoomListDirty();
+
+          if (msg.authToken && typeof msg.authToken === 'string') {
+            void getUserBySessionToken(msg.authToken).then((authUser) => {
+              if (!authUser) return;
+              client.profileId = authUser.profileId;
+              const m = room.players.get(client.id);
+              if (m) m.profileId = authUser.profileId;
+            });
+          } else if (profileId) {
+            void upsertPlayerProfile({ profileId, displayName: name, cloakColor });
+          }
+
+          const serialized = serializeRoom(room);
+          sendJson(ws, {
+            type: 'ROOM_JOINED',
+            playerId: client.id,
+            room: serialized,
+          });
+
+          broadcastRoom(
+            room,
+            {
+              type: 'PLAYER_JOINED',
+              playerId: client.id,
+              playerName: name,
+              room: serialized,
+            },
+            client.id
+          );
+          break;
+        }
+
+        case 'LEAVE_ROOM': {
+          removePlayerFromRoom(client);
+          sendJson(ws, { type: 'LEFT_ROOM', rooms: getPublicRoomList() });
+          break;
+        }
+
+        case 'SET_DIFFICULTY': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.hostId !== client.id || room.started) break;
+          room.difficultyConfig = sanitizeDifficultyConfig(msg.difficultyConfig);
+          room.lastActivityAt = now;
+          markRoomListDirty();
+          broadcastRoom(room, {
+            type: 'ROOM_UPDATED',
+            room: serializeRoom(room),
+          });
+          break;
+        }
+
+        case 'START_GAME': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.hostId !== client.id) break;
+
+          if (room.roomMode === 'PVP' && room.players.size < 2) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'MIN_PLAYERS_REQUIRED',
+              message: 'Chế độ Đối kháng (PvP) yêu cầu ít nhất 2 người chơi để bắt đầu!',
+            });
+            break;
+          }
+
+          room.started = true;
+          room.matchEnded = false;
+          room.matchRecorded = false;
+          room.matchStartedAt = now;
+          room.lastActivityAt = now;
+          room.initialPlayerCount = room.players.size;
+          room.worldHalfSize = getWorldHalfSizeForPlayers(room.players.size);
+          room.mapSeed = randomMapSeed(room.mapSeed);
+          markRoomListDirty();
+
+          for (const p of room.players.values()) {
+            p.alive = true;
+            p.hp = 100;
+            p.maxHp = 100;
+            p.level = 1;
+            p.kills = 0;
+            p.deaths = 0;
+            p.assists = 0;
+            p.mobKills = 0;
+            p.placement = null;
+            p.damageDealt = 0;
+            p.damageTaken = 0;
+            p.healingDone = 0;
+            p.deathCause = null;
+            p.recentDamagers.clear();
+          }
+
+          if (room.roomMode === 'PVP') {
+            room.spawns = generateFarPvpSpawns(
+              Array.from(room.players.keys()),
+              room.worldHalfSize
+            );
+            room.fogCenter = [
+              Number(((Math.random() - 0.5) * 14).toFixed(2)),
+              Number(((Math.random() - 0.5) * 14).toFixed(2)),
+            ];
+          } else {
+            room.spawns = {};
+            room.fogCenter = [0, 0];
+          }
+
+          broadcastRoom(room, {
+            type: 'GAME_STARTED',
+            room: serializeRoom(room),
+            leaderboard: buildLeaderboard(room),
+          });
+          break;
+        }
+
+        case 'COOP_VICTORY': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.roomMode !== 'COOP' || !room.started || room.hostId !== client.id) {
+            break;
+          }
+          room.lastActivityAt = now;
+          persistRoomMatchAsync(room, {
+            winnerName: 'Đội Co-op',
+            victory: true,
+          });
+          break;
+        }
+
+        case 'PVP_MOB_KILL': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || !room.started) break;
+          const killerId = msg.killerId ? String(msg.killerId) : client.id;
+          const member = room.players.get(killerId);
+          if (!member) break;
+          member.mobKills = (member.mobKills ?? 0) + 1;
+          room.lastActivityAt = now;
+          broadcastRoom(room, {
+            type: 'PVP_STATS_UPDATE',
+            room: serializeRoom(room),
+            leaderboard: buildLeaderboard(room),
+          });
+          break;
+        }
+
+        case 'PVP_ELIMINATED': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.roomMode !== 'PVP' || !room.started) break;
+
+          const victim = room.players.get(client.id);
+          if (!victim || !victim.alive) break;
+
+          const aliveBefore = Array.from(room.players.values()).filter((p) => p.alive).length;
+          victim.alive = false;
+          victim.hp = 0;
+          victim.deaths += 1;
+          victim.placement = aliveBefore;
+          room.lastActivityAt = now;
+
+          const killerId = msg.killerId ? String(msg.killerId) : null;
+          const cause = String(msg.cause || 'COMBAT');
+          const clientDeathCause =
+            typeof msg.deathCause === 'string' && msg.deathCause.trim()
+              ? msg.deathCause.trim().slice(0, 64)
+              : null;
+          const killer = killerId ? room.players.get(killerId) : null;
+          if (killer && killer.id !== victim.id) {
+            killer.kills += 1;
+          }
+          victim.deathCause =
+            clientDeathCause ??
+            (killer
+              ? `Bị ${killer.name} hạ gục`
+              : cause === 'FOG'
+              ? 'Sương Mù Độc'
+              : 'Quái vật');
+
+          const assistNames = [];
+          for (const [attackerId, ts] of victim.recentDamagers.entries()) {
+            if (attackerId !== killerId && attackerId !== victim.id && now - ts <= 12000) {
+              const assister = room.players.get(attackerId);
+              if (assister) {
+                assister.assists += 1;
+                assistNames.push(assister.name);
+              }
+            }
+          }
+
+          const killText = killer
+            ? `${killer.name} đã hạ gục ${victim.name}${assistNames.length ? ` (+${assistNames.join(', ')})` : ''}`
+            : cause === 'FOG'
+            ? `${victim.name} đã gục ngã trong Sương Mù Độc`
+            : `${victim.name} đã bị quái vật hạ gục`;
+
+          const leaderboard = buildLeaderboard(room);
+          broadcastRoom(room, {
+            type: 'PVP_KILL_EVENT',
+            victimId: victim.id,
+            killerId: killer?.id ?? null,
+            victimLevel: victim.level,
+            killText,
+            leaderboard,
+            room: serializeRoom(room),
+          });
+
+          checkPvpWinner(room);
+          break;
+        }
+
+        case 'PLAYER_STATE': {
+          if (!client.roomCode) break;
+          if (!allowRate(client.rate, 'pstate', 25, 1000, now)) break;
+          const room = rooms.get(client.roomCode);
+          if (!room) break;
+          const member = room.players.get(client.id);
+          if (!member) break;
+          room.lastActivityAt = now;
+
+          if (typeof msg.hp === 'number') member.hp = msg.hp;
+          if (typeof msg.maxHp === 'number') member.maxHp = msg.maxHp;
+          if (typeof msg.level === 'number') member.level = msg.level;
+          if (typeof msg.damageDealt === 'number' && Number.isFinite(msg.damageDealt)) {
+            member.damageDealt = Math.max(member.damageDealt ?? 0, Math.round(msg.damageDealt));
+          }
+          if (typeof msg.damageTaken === 'number' && Number.isFinite(msg.damageTaken)) {
+            member.damageTaken = Math.max(member.damageTaken ?? 0, Math.round(msg.damageTaken));
+          }
+          if (typeof msg.healingDone === 'number' && Number.isFinite(msg.healingDone)) {
+            member.healingDone = Math.max(member.healingDone ?? 0, Math.round(msg.healingDone));
+          }
+          if (
+            room.roomMode === 'COOP' &&
+            typeof msg.deaths === 'number' &&
+            Number.isFinite(msg.deaths)
+          ) {
+            member.deaths = Math.max(member.deaths ?? 0, Math.round(msg.deaths));
+          }
+          if (typeof msg.deathCause === 'string' && msg.deathCause.trim()) {
+            member.deathCause = msg.deathCause.trim().slice(0, 64);
+          }
+
+          broadcastRoom(
+            room,
+            {
+              type: 'PLAYER_STATE',
+              playerId: client.id,
+              name: member.name,
+              cloakColor: member.cloakColor,
+              position: msg.position,
+              yaw: msg.yaw,
+              playerState: msg.playerState,
+              hp: member.hp,
+              maxHp: member.maxHp,
+              level: member.level,
+              meleeColor: msg.meleeColor,
+              meleeType: msg.meleeType,
+              meleeRarity: msg.meleeRarity,
+              bowColor: msg.bowColor,
+              isAttacking: msg.isAttacking,
+              usingBow: msg.usingBow,
+              isDodging: msg.isDodging,
+              comboStep: msg.comboStep,
+              hurtFlash: msg.hurtFlash,
+              stealthBroken: msg.stealthBroken,
+              isSpawnProtected: Boolean(msg.isSpawnProtected),
+              isDowned: Boolean(msg.isDowned),
+              downedRemainingSec: Number(msg.downedRemainingSec ?? 0),
+              isRooted: Boolean(msg.isRooted),
+              hasWindBuff: Boolean(msg.hasWindBuff),
+              torchActive: Boolean(msg.torchActive),
+              inForge: Boolean(msg.inForge),
+              damageDealt: member.damageDealt ?? 0,
+              damageTaken: member.damageTaken ?? 0,
+              healingDone: member.healingDone ?? 0,
+              deaths: member.deaths ?? 0,
+              deathCause: member.deathCause ?? null,
+              alive: member.alive,
+            },
+            client.id,
+            { droppable: true }
+          );
+          break;
+        }
+
+        case 'WORLD_SNAPSHOT': {
+          // Fallback path if JSON key order wasn't {"type":"WORLD_SNAPSHOT"...}
+          if (!client.roomCode) break;
+          if (!allowRate(client.rate, 'wsnap', 18, 1000, now)) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.hostId !== client.id) break;
+          room.lastActivityAt = now;
+          broadcastRaw(room, rawStr, client.id, { droppable: true });
+          break;
+        }
+
+        case 'GAME_EVENT': {
+          if (!client.roomCode) break;
+          if (!allowRate(client.rate, 'gevt', 60, 1000, now)) break;
+          const room = rooms.get(client.roomCode);
+          if (!room) break;
+          room.lastActivityAt = now;
+
+          if (msg.event === 'PVP_HIT_PLAYER' && msg.targetId) {
+            const targetMember = room.players.get(String(msg.targetId));
+            if (targetMember && targetMember.id !== client.id) {
+              targetMember.recentDamagers.set(client.id, now);
+            }
+          }
+
+          const envelope = {
+            type: 'GAME_EVENT',
+            senderId: client.id,
+            event: msg.event,
+            payload: msg.payload,
+          };
+
+          if (msg.target === 'PLAYER' && msg.targetId) {
+            const targetPlayer = room.players.get(String(msg.targetId));
+            if (targetPlayer) sendJson(targetPlayer.ws, envelope);
+          } else if (msg.target === 'HOST') {
+            const host = room.players.get(room.hostId);
+            if (host) sendJson(host.ws, envelope);
+          } else if (msg.target === 'ALL') {
+            broadcastRoom(room, envelope);
+          } else {
+            broadcastRoom(room, envelope, client.id);
+          }
+          break;
+        }
+
+        default:
+          break;
+      }
+    });
+
+    ws.on('close', () => {
+      onlineConnections = Math.max(0, onlineConnections - 1);
+      removePlayerFromRoom(client);
+    });
+  });
+
+  server.listen(port, '0.0.0.0');
+
+  const cleanup = async () => {
+    clearInterval(maintenanceTimer);
+    await closeDatabase();
+  };
+
+  return { server, wss, cleanup };
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectRun) {
+  await initDatabase();
+  const { server, cleanup } = startMultiplayerServer(PORT);
+  console.log(
+    `[Lumina Server] HTTP + WS listening on http://0.0.0.0:${PORT} (ws path: /ws, max ${MAX_ACTIVE_ROOMS} parallel rooms × ${MAX_PLAYERS_PER_ROOM} players)`
+  );
+
+  const shutdown = async () => {
+    server.close();
+    await cleanup();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+}

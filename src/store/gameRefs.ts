@@ -1,0 +1,274 @@
+import * as THREE from 'three';
+import {
+  EnemyState,
+  PlayerState,
+  Rarity,
+  SmokeCloudEntity,
+  SpectatorCameraMode,
+  WeaponArtKind,
+  WeaponType,
+} from '../types/game';
+import {
+  canObserverSeeTarget,
+  isPointInBossArena,
+  PLAYER_SPAWN,
+  SHRINE_CENTER,
+} from '../data/worldLayout';
+import type { EnemyAiRuntime } from '../utils/enemyAi';
+
+export interface RemotePlayerRuntime {
+  id: string;
+  name: string;
+  cloakColor: string;
+  targetPos: THREE.Vector3;
+  currentPos: THREE.Vector3;
+  targetYaw: number;
+  currentYaw: number;
+  playerState: PlayerState;
+  hp: number;
+  maxHp: number;
+  level: number;
+  alive: boolean;
+  meleeColor: string;
+  meleeType: WeaponType;
+  meleeRarity: Rarity;
+  bowColor: string;
+  isAttacking: boolean;
+  usingBow: boolean;
+  isDodging: boolean;
+  comboStep: number;
+  hurtFlash: boolean;
+  stealthBroken: boolean;
+  isSpawnProtected: boolean;
+  isDowned: boolean;
+  downedRemainingSec: number;
+  isRooted: boolean;
+  hasWindBuff: boolean;
+  torchActive: boolean;
+  inForge: boolean;
+  damageDealt: number;
+  damageTaken: number;
+  healingDone: number;
+  deaths: number;
+  deathCause: string | null;
+  lastUpdated: number;
+}
+
+export interface EnemyNetTarget {
+  pos: THREE.Vector3;
+  yaw: number;
+  state: EnemyState;
+}
+
+/**
+ * High-frequency mutable runtime references updated inside useFrame
+ * to avoid React re-renders and GC allocations at 60-120 FPS.
+ */
+export const gameRefs = {
+  playerPosition: new THREE.Vector3(...PLAYER_SPAWN),
+  /** Smoothed visual position decoupled from Rapier fixed-step physics */
+  playerVisualPosition: new THREE.Vector3(...PLAYER_SPAWN),
+  localSpawnPosition: [...PLAYER_SPAWN] as [number, number, number],
+  playerVelocity: new THREE.Vector3(),
+  playerYaw: Math.PI,
+  mouseWorldPos: new THREE.Vector3(0, 0, 24),
+  isInvincible: false,
+  isAttackingLocal: false,
+  usingBowLocal: false,
+  isLockedInBossArena: false,
+  lockedBossArenaId: null as string | null,
+  localBushId: null as string | null,
+  stealthBrokenUntil: 0,
+  hitStopUntil: 0,
+  cameraShakeIntensity: 0,
+  cameraShakeUntil: 0,
+  playerHurtFlashUntil: 0,
+  spawnProtectionUntil: 0,
+  mudSpeedMult: 1,
+  inMudSlow: false,
+  inBossMud: false,
+  lastBossMudDotAt: 0,
+  rootedUntil: 0,
+  windBuffUntil: 0,
+  windStepUntil: 0,
+  burnUntil: 0,
+  lastBurnTickAt: 0,
+  downedUntil: 0,
+  holdingInteractKey: false,
+  revivingTargetId: null as string | null,
+  reviveProgress: 0,
+  airdropHoldId: null as string | null,
+  airdropProgress: 0,
+  activeSmokeClouds: [] as SmokeCloudEntity[],
+
+  // Day/Night cycle & Torch runtime refs (read directly in useFrame, zero allocations!)
+  isNight: false,
+  nightFactor: 0, // 0 = Day, 1 = Night (smoothly damped in LightingAndSky)
+  dayNightRemainingSec: 180,
+  torchUntil: 0,
+  pvpInitialPlayerCount: 2,
+  inForgeShop: false,
+  inPerkChoice: false,
+
+  // Hold-to-Aim Range & Direction Telegraph (PC mouse/key hold & Mobile drag-aim; zero React setState!)
+  aimPreview: {
+    active: false,
+    kind: 'MELEE' as 'MELEE' | 'BOW' | 'ART',
+    yaw: Math.PI,
+    range: 2.5,
+    arcRad: Math.PI * 0.65,
+    artKind: null as WeaponArtKind | null,
+    colorHex: '#facc15',
+    hasManualDir: false,
+  },
+
+  // Tutorial simulation runtime refs (zero React re-renders in useFrame!)
+  tutorialForceNight: false,
+  tutorialCameraFocusPos: null as [number, number, number] | null,
+  tutorialWorldTargetPos: null as [number, number, number] | null,
+  tutorialScreenTarget: {
+    visible: false,
+    x: 0,
+    y: 0,
+    clamped: false,
+  },
+
+  // Status effects on mobs & Boss (Host-authoritative, zero React re-renders!)
+  enemyRootUntil: new Map<string, number>(),
+  enemyBurn: new Map<string, { until: number; lastTickAt: number; dps: number }>(),
+  bossBurn: { until: 0, lastTickAt: 0, dps: 6 },
+
+  // PvP combat, Match Stats & Spectator runtime refs
+  lastAttackerId: null as string | null,
+  lastAttackedAt: 0,
+  matchDamageDealt: 0,
+  matchDamageTaken: 0,
+  matchHealingDone: 0,
+  matchDeaths: 0,
+  lastDamageSource: null as string | null,
+  deathCause: null as string | null,
+  fogExposureSec: 0,
+  isSpectating: false,
+  spectatingPlayerId: null as string | null,
+  spectatorCameraMode: 'ISOMETRIC' as SpectatorCameraMode,
+
+  // Primary boss refs (kept mirrored to boss-1 for backwards compatibility) + multi-boss runtime maps
+  bossPosition: new THREE.Vector3(SHRINE_CENTER[0], 0, SHRINE_CENTER[1] - 2.5),
+  bossYaw: 0,
+  bossTargetPos: new THREE.Vector3(SHRINE_CENTER[0], 0, SHRINE_CENTER[1] - 2.5),
+  bossTargetYaw: 0,
+  bossKnockback: new THREE.Vector3(),
+  bossPositions: new Map<string, THREE.Vector3>(),
+  bossYaws: new Map<string, number>(),
+  bossTargetPositions: new Map<string, THREE.Vector3>(),
+  bossTargetYaws: new Map<string, number>(),
+  bossKnockbacks: new Map<string, THREE.Vector3>(),
+  bossBurns: new Map<string, { until: number; lastTickAt: number; dps: number }>(),
+
+  enemyPositions: new Map<string, THREE.Vector3>(),
+  enemyYaws: new Map<string, number>(),
+  enemyStates: new Map<string, EnemyState>(),
+  enemyNetTargets: new Map<string, EnemyNetTarget>(),
+  enemyKnockbacks: new Map<string, THREE.Vector3>(),
+  enemyAiRuntime: new Map<string, EnemyAiRuntime>(),
+  lastHostAiFrameAt: 0,
+
+  // Live telemetry for HUD FPS & Network Ping badge (zero React re-renders per frame!)
+  renderedFrameCount: 0,
+  networkPingMs: null as number | null,
+  lastPongAt: 0,
+
+  remotePlayers: new Map<string, RemotePlayerRuntime>(),
+};
+
+export function triggerHitStop(durationMs = 45): void {
+  const now = performance.now();
+  gameRefs.hitStopUntil = Math.max(gameRefs.hitStopUntil, now + durationMs);
+}
+
+export function triggerCameraShake(intensity: number, durationMs: number): void {
+  const now = performance.now();
+  gameRefs.cameraShakeIntensity = Math.max(gameRefs.cameraShakeIntensity, intensity);
+  gameRefs.cameraShakeUntil = Math.max(gameRefs.cameraShakeUntil, now + durationMs);
+}
+
+export interface TargetQueryOptions {
+  enforceArenaIsolation?: boolean;
+  observerInBossArena?: boolean;
+  /** Optional specific Boss Arena center (when checking isolation for one of multiple Boss Arenas) */
+  arenaCenter?: [number, number];
+  arenaWallRadius?: number;
+  respectBushStealth?: boolean;
+  ignoreShoppingPlayers?: boolean;
+}
+
+export function getNearestLivingPlayer(
+  originX: number,
+  originZ: number,
+  localDead: boolean,
+  options: TargetQueryOptions = {}
+): { x: number; z: number; dist: number; playerId: string | null } {
+  const {
+    enforceArenaIsolation = false,
+    observerInBossArena = false,
+    arenaCenter,
+    arenaWallRadius = 14.8,
+    respectBushStealth = false,
+    ignoreShoppingPlayers = true,
+  } = options;
+
+  let bestX = originX;
+  let bestZ = originZ;
+  let bestDist = Infinity;
+  let bestId: string | null = null;
+
+  const consider = (px: number, pz: number, id: string, stealthBroken: boolean) => {
+    if (enforceArenaIsolation) {
+      if (arenaCenter) {
+        const dxA = px - arenaCenter[0];
+        const dzA = pz - arenaCenter[1];
+        const inSpecificArena = dxA * dxA + dzA * dzA <= arenaWallRadius * arenaWallRadius;
+        if (inSpecificArena !== observerInBossArena) return;
+      } else {
+        const playerInArena = isPointInBossArena(px, pz);
+        if (playerInArena !== observerInBossArena) return;
+      }
+    }
+    if (respectBushStealth && !canObserverSeeTarget(originX, originZ, px, pz, stealthBroken)) {
+      return;
+    }
+    const d = Math.hypot(px - originX, pz - originZ);
+    if (d < bestDist) {
+      bestDist = d;
+      bestX = px;
+      bestZ = pz;
+      bestId = id;
+    }
+  };
+
+  if (
+    !localDead &&
+    gameRefs.downedUntil <= 0 &&
+    !(ignoreShoppingPlayers && (gameRefs.inForgeShop || gameRefs.inPerkChoice))
+  ) {
+    const localBroken = performance.now() < gameRefs.stealthBrokenUntil;
+    consider(gameRefs.playerPosition.x, gameRefs.playerPosition.z, 'LOCAL', localBroken);
+  }
+
+  for (const rp of gameRefs.remotePlayers.values()) {
+    if (
+      !rp.alive ||
+      rp.hp <= 0 ||
+      rp.playerState === 'DEAD' ||
+      rp.isDowned ||
+      rp.playerState === 'DOWNED' ||
+      (ignoreShoppingPlayers && rp.inForge)
+    ) {
+      continue;
+    }
+    // Always use latest live network position (targetPos) so Host AI never uses stale/throttled visual currentPos!
+    consider(rp.targetPos.x, rp.targetPos.z, rp.id, rp.stealthBroken);
+  }
+
+  return { x: bestX, z: bestZ, dist: bestDist, playerId: bestId };
+}

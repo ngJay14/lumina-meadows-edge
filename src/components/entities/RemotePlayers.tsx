@@ -1,0 +1,299 @@
+import { memo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
+import * as THREE from 'three';
+import { RoomPlayerMeta } from '../../types/game';
+import { useGameStore } from '../../store/useGameStore';
+import { gameRefs } from '../../store/gameRefs';
+import { canObserverSeeTarget } from '../../data/worldLayout';
+import { slerpYaw } from '../../utils/animationMixer';
+import { detectTouchDevice } from '../../utils/mobile';
+import { WardenAnimInput, WardenModel } from './WardenModel';
+
+const PVP_VISION_RANGE_DAY = 26;
+const PVP_VISION_RANGE_NIGHT_DARK = 12;
+const PVP_VISION_RANGE_NIGHT_TORCH = 24;
+const IS_MOBILE_TOUCH = detectTouchDevice();
+
+function shortestAngleDelta(from: number, to: number): number {
+  let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+const RemoteWarden = memo(function RemoteWarden({
+  meta,
+  isPvp,
+}: {
+  meta: RoomPlayerMeta;
+  isPvp: boolean;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const torchLightRef = useRef<THREE.PointLight>(null);
+  const nameplateRef = useRef<HTMLDivElement>(null);
+  const hpBarRef = useRef<HTMLDivElement>(null);
+  const hpTextRef = useRef<HTMLSpanElement>(null);
+  const lvSpanRef = useRef<HTMLSpanElement>(null);
+  const downedBadgeRef = useRef<HTMLDivElement>(null);
+  const attackCycleRef = useRef(0);
+  const dodgeCycleRef = useRef(0);
+
+  // Cached DOM state refs to avoid 60Hz unnecessary style/text DOM mutations per player
+  const lastCanSeeRef = useRef<boolean | null>(null);
+  const lastHpPctRef = useRef(-1);
+  const lastHpTextRef = useRef('');
+  const lastLvRef = useRef(-1);
+  const lastDownedTextRef = useRef<string | null>(null);
+
+  const animInputRef = useRef<WardenAnimInput>({
+    state: 'IDLE',
+    speedRatio: 0,
+    attackProgress: 0,
+    comboStep: 1,
+    usingBow: false,
+    dodgeProgress: 0,
+    hurtFlash: false,
+    isStealthed: false,
+    isDowned: false,
+  });
+
+  const rpInitial = gameRefs.remotePlayers.get(meta.id);
+  const meleeColor = rpInitial?.meleeColor ?? '#bdc3c7';
+  const meleeType = rpInitial?.meleeType ?? 'SWORD';
+  const meleeRarity = rpInitial?.meleeRarity ?? 'COMMON';
+  const bowColor = rpInitial?.bowColor ?? '#a0522d';
+
+  useFrame((_, rawDelta) => {
+    const store = useGameStore.getState();
+    if (store.pvpMatchEnded) {
+      if (nameplateRef.current && lastCanSeeRef.current !== false) {
+        lastCanSeeRef.current = false;
+        nameplateRef.current.style.display = 'none';
+      }
+      return;
+    }
+    const rp = gameRefs.remotePlayers.get(meta.id);
+    if (!rp || !groupRef.current) return;
+
+    const dt = Math.min(rawDelta, 0.1);
+
+    const prevX = rp.currentPos.x;
+    const prevZ = rp.currentPos.z;
+    rp.currentPos.x = THREE.MathUtils.damp(rp.currentPos.x, rp.targetPos.x, 16, dt);
+    rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, rp.targetPos.y, 16, dt);
+    rp.currentPos.z = THREE.MathUtils.damp(rp.currentPos.z, rp.targetPos.z, 16, dt);
+
+    // Smoothly track currentYaw so Spectator POV camera glides smoothly behind the player
+    const yawDiff = shortestAngleDelta(rp.currentYaw, rp.targetYaw);
+    rp.currentYaw += yawDiff * (1 - Math.exp(-14 * dt));
+
+    const isDowned = Boolean(rp.isDowned || rp.playerState === 'DOWNED');
+    const isDead = !isDowned && (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD');
+    const isSpectatedSelf =
+      gameRefs.isSpectating && gameRefs.spectatingPlayerId === meta.id;
+    const specTarget =
+      gameRefs.isSpectating && gameRefs.spectatingPlayerId
+        ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)
+        : undefined;
+    const obs =
+      specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
+
+    const distToObs = Math.hypot(rp.currentPos.x - obs.x, rp.currentPos.z - obs.z);
+    // PvP Night Vision: 26m during Day; at Night 12m if dark, 24m if opponent carries a lit Torch!
+    const pvpMaxVision = gameRefs.isNight
+      ? rp.torchActive
+        ? PVP_VISION_RANGE_NIGHT_TORCH
+        : PVP_VISION_RANGE_NIGHT_DARK
+      : PVP_VISION_RANGE_DAY;
+    const inVisionRange = !isPvp || isSpectatedSelf || distToObs <= pvpMaxVision;
+    const canSeeBush =
+      isSpectatedSelf ||
+      canObserverSeeTarget(obs.x, obs.z, rp.currentPos.x, rp.currentPos.z, rp.stealthBroken);
+    const canSee = (!isPvp || !isDead) && inVisionRange && canSeeBush;
+
+    groupRef.current.visible = canSee;
+    groupRef.current.position.set(
+      rp.currentPos.x,
+      rp.currentPos.y - (isDowned ? 1.18 : 0.86),
+      rp.currentPos.z
+    );
+    slerpYaw(groupRef.current.quaternion, rp.targetYaw, 16, dt);
+
+    if (nameplateRef.current && lastCanSeeRef.current !== canSee) {
+      lastCanSeeRef.current = canSee;
+      nameplateRef.current.style.display = canSee ? 'flex' : 'none';
+    }
+
+    const moved =
+      Math.hypot(rp.currentPos.x - prevX, rp.currentPos.z - prevZ) / Math.max(0.001, dt);
+
+    if (rp.isAttacking) {
+      attackCycleRef.current = (attackCycleRef.current + dt / 0.3) % 1;
+    } else {
+      attackCycleRef.current = 0;
+    }
+
+    if (rp.isDodging) {
+      dodgeCycleRef.current = Math.min(1, dodgeCycleRef.current + dt / 0.25);
+    } else {
+      dodgeCycleRef.current = 0;
+    }
+
+    const animIn = animInputRef.current;
+    animIn.state = isDead
+      ? 'DEAD'
+      : rp.isDodging
+      ? 'DODGE'
+      : rp.isAttacking || rp.usingBow
+      ? 'ATTACK'
+      : moved > 0.45
+      ? 'RUN'
+      : 'IDLE';
+    animIn.speedRatio = moved / 6.0;
+    animIn.attackProgress = attackCycleRef.current;
+    animIn.comboStep = rp.comboStep;
+    animIn.usingBow = rp.usingBow;
+    animIn.dodgeProgress = dodgeCycleRef.current;
+    animIn.hurtFlash = rp.hurtFlash;
+    animIn.isStealthed = false;
+    animIn.isSpawnProtected = rp.isSpawnProtected;
+    animIn.isDowned = isDowned;
+    animIn.torchActive = rp.torchActive && !isDead;
+    animIn.torchStrength = rp.torchActive ? 1 : 0;
+
+    if (torchLightRef.current) {
+      const showTorchLight = canSee && rp.torchActive && !isDead && distToObs <= 34;
+      const nextIntensity = THREE.MathUtils.damp(
+        torchLightRef.current.intensity,
+        showTorchLight ? 54 : 0,
+        10,
+        dt
+      );
+      torchLightRef.current.intensity = nextIntensity;
+      // Disable pointLight when off so Three.js excludes it from every fragment shader loop!
+      torchLightRef.current.visible = nextIntensity > 0.15;
+    }
+
+    if (hpBarRef.current) {
+      const pct = Math.round(Math.max(0, Math.min(100, (rp.hp / Math.max(1, rp.maxHp)) * 100)));
+      if (pct !== lastHpPctRef.current) {
+        lastHpPctRef.current = pct;
+        hpBarRef.current.style.width = `${pct}%`;
+      }
+    }
+    if (hpTextRef.current) {
+      const nextTxt = `${Math.max(0, Math.ceil(rp.hp))}/${rp.maxHp}`;
+      if (nextTxt !== lastHpTextRef.current) {
+        lastHpTextRef.current = nextTxt;
+        hpTextRef.current.textContent = nextTxt;
+      }
+    }
+    if (lvSpanRef.current && rp.level !== lastLvRef.current) {
+      lastLvRef.current = rp.level;
+      lvSpanRef.current.textContent = `LV.${rp.level}`;
+    }
+    if (downedBadgeRef.current) {
+      const nextDowned = isDowned
+        ? `🆘 CHỜ CỨU ${rp.downedRemainingSec.toFixed(0)}s • Giữ F`
+        : '';
+      if (nextDowned !== lastDownedTextRef.current) {
+        lastDownedTextRef.current = nextDowned;
+        if (nextDowned) {
+          downedBadgeRef.current.style.display = 'flex';
+          downedBadgeRef.current.textContent = nextDowned;
+        } else {
+          downedBadgeRef.current.style.display = 'none';
+        }
+      }
+    }
+  });
+
+  return (
+    <group ref={groupRef}>
+      <pointLight
+        ref={torchLightRef}
+        visible={false}
+        position={[0, 2.7, 0]}
+        color="#ff9b3d"
+        intensity={0}
+        distance={22}
+        decay={1.28}
+      />
+      <WardenModel
+        cloakColor={meta.cloakColor}
+        meleeColor={meleeColor}
+        meleeType={meleeType}
+        meleeRarity={meleeRarity}
+        bowColor={bowColor}
+        animInputRef={animInputRef}
+      />
+
+      <Html position={[0, IS_MOBILE_TOUCH ? 2.15 : 2.35, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
+        <div
+          ref={nameplateRef}
+          className={`flex flex-col items-center gap-0.5 select-none ${
+            IS_MOBILE_TOUCH ? 'scale-75 origin-bottom' : ''
+          }`}
+        >
+          <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-950/85 border border-stone-700/80 text-[10px] font-semibold text-stone-100 whitespace-nowrap shadow">
+            <span
+              className="w-2 h-2 rounded-full inline-block"
+              style={{ backgroundColor: meta.cloakColor }}
+            />
+            <span ref={lvSpanRef} className="text-amber-300 font-bold">
+              LV.{meta.level}
+            </span>
+            <span>{meta.name}</span>
+            {meta.isHost && <span className="text-amber-400">★</span>}
+          </div>
+          <div className="w-20 h-2 rounded-full bg-stone-950/90 border border-stone-700 overflow-hidden relative">
+            <div
+              ref={hpBarRef}
+              className={`h-full transition-all duration-100 ${
+                isPvp
+                  ? 'bg-gradient-to-r from-red-600 to-rose-400'
+                  : 'bg-gradient-to-r from-emerald-500 to-lime-400'
+              }`}
+              style={{
+                width: `${Math.max(0, Math.min(100, (meta.hp / Math.max(1, meta.maxHp)) * 100))}%`,
+              }}
+            />
+          </div>
+          {isPvp && (
+            <span
+              ref={hpTextRef}
+              className="text-[9px] font-bold text-rose-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] leading-none"
+            >
+              {meta.hp}/{meta.maxHp}
+            </span>
+          )}
+          <div
+            ref={downedBadgeRef}
+            style={{ display: 'none' }}
+            className="mt-0.5 px-2.5 py-0.5 rounded-full bg-rose-600/95 border-2 border-amber-300 text-[10px] font-extrabold text-amber-50 whitespace-nowrap animate-pulse shadow-[0_0_12px_rgba(244,63,94,0.85)]"
+          >
+            🆘 CHỜ CỨU • Giữ F
+          </div>
+        </div>
+      </Html>
+    </group>
+  );
+});
+
+export function RemotePlayers() {
+  const mode = useGameStore((s) => s.mode);
+  const roomPlayers = useGameStore((s) => s.roomPlayers);
+  const myPlayerId = useGameStore((s) => s.myPlayerId);
+
+  if (mode !== 'COOP' && mode !== 'PVP') return null;
+
+  const isPvp = mode === 'PVP';
+  const remotes = roomPlayers.filter((p) => p.id !== myPlayerId);
+  return (
+    <group>
+      {remotes.map((meta) => (
+        <RemoteWarden key={meta.id} meta={meta} isPvp={isPvp} />
+      ))}
+    </group>
+  );
+}
