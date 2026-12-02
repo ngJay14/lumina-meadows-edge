@@ -1008,7 +1008,7 @@ export function Overlays() {
                   </div>
                   <div>
                     <span className="font-bold text-amber-300">Space</span> —{' '}
-                    {tr(language, 'Lộn né (bất tử)', 'Dodge roll (i-frames)')}
+                    {tr(language, 'Lộn né (lướt nhanh)', 'Dodge roll (dash)')}
                   </div>
                   <div>
                     <span className="font-bold text-amber-300">R / G / T</span> —{' '}

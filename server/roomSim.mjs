@@ -529,11 +529,23 @@ export class RoomSimulation {
     }
   }
 
-  findNearestLivingPlayer(originX, originZ, { enforceArenaIsolation = false, observerInBossArena = false, arenaCenter = null } = {}) {
+  findNearestLivingPlayer(
+    originX,
+    originZ,
+    { enforceArenaIsolation = false, observerInBossArena = false, arenaCenter = null, respectBushStealth = false } = {}
+  ) {
     let best = null;
     let bestDist = Infinity;
     for (const p of this.room.players.values()) {
-      if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD' || p.isDowned || p.playerState === 'DOWNED' || p.inForge) {
+      if (
+        !p.alive ||
+        p.hp <= 0 ||
+        p.playerState === 'DEAD' ||
+        p.isDowned ||
+        p.playerState === 'DOWNED' ||
+        p.inForge ||
+        (respectBushStealth && p.inStealth)
+      ) {
         continue;
       }
       const px = typeof p.x === 'number' ? p.x : 0;
@@ -707,6 +719,7 @@ export class RoomSimulation {
       enforceArenaIsolation: e.isMinion ? true : anyBossActive,
       observerInBossArena: Boolean(e.isMinion),
       arenaCenter: minionArenaCenter,
+      respectBushStealth: true,
     });
 
     const hasTarget = Boolean(nearest);
@@ -795,11 +808,15 @@ export class RoomSimulation {
       }
 
       case 'TELEGRAPH': {
-        if (hasTarget) {
-          e.yaw = Math.atan2(dirX, dirZ);
-          e.attackDirX = dirX;
-          e.attackDirZ = dirZ;
+        // Cancel wind-up immediately if player entered a stealth bush or smoke cloud!
+        if (!hasTarget) {
+          e.state = 'PATROL';
+          e.stateTimer = 0;
+          break;
         }
+        e.yaw = Math.atan2(dirX, dirZ);
+        e.attackDirX = dirX;
+        e.attackDirZ = dirZ;
         const dur = e.kind === 'SLIME' ? 0.45 : e.kind === 'WISP' ? 0.6 : 0.35;
         if (e.stateTimer >= dur) {
           e.state = 'ATTACK';
@@ -833,6 +850,13 @@ export class RoomSimulation {
       }
 
       case 'ATTACK': {
+        // Abort lunge immediately if target vanished into stealth bush or smoke cloud!
+        if (!hasTarget) {
+          e.attackHitDone = true;
+          e.state = 'PATROL';
+          e.stateTimer = 0;
+          break;
+        }
         accelLambda = 24;
         const isSlime = e.kind === 'SLIME';
         const isWolf = e.kind === 'WOLF';
@@ -970,6 +994,7 @@ export class RoomSimulation {
       enforceArenaIsolation: true,
       observerInBossArena: true,
       arenaCenter: b.arenaCenter,
+      respectBushStealth: true,
     });
 
     if (!nearest) {

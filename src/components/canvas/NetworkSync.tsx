@@ -29,10 +29,11 @@ function buildLocalPlayerPacket(now: number) {
     bowColor: store.player.equippedBow.colorHex,
     isAttacking: gameRefs.isAttackingLocal,
     usingBow: gameRefs.usingBowLocal,
-    isDodging: gameRefs.isInvincible,
+    isDodging: gameRefs.isDodgingLocal,
     comboStep: store.comboStep,
     hurtFlash: now < gameRefs.playerHurtFlashUntil,
     stealthBroken: now < gameRefs.stealthBrokenUntil,
+    inStealth: Boolean(gameRefs.localBushId) && now >= gameRefs.stealthBrokenUntil,
     isSpawnProtected: now < gameRefs.spawnProtectionUntil,
     isDowned: store.playerState === 'DOWNED',
     downedRemainingSec:
@@ -226,7 +227,7 @@ export function NetworkSync() {
     const elapsedPlayer = now - lastPlayerSyncRef.current;
     if (elapsedPlayer >= 66) {
       const pkt = buildLocalPlayerPacket(now);
-      const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0},${pkt.damageDealt},${pkt.damageTaken}`;
+      const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0},${pkt.damageDealt},${pkt.damageTaken}`;
       if (sig !== lastPlayerSigRef.current || elapsedPlayer >= 250) {
         lastPlayerSigRef.current = sig;
         lastPlayerSyncRef.current = now;

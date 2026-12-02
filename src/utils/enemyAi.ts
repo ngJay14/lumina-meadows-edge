@@ -250,6 +250,12 @@ export function stepHostEnemyAi(
     }
 
     case 'TELEGRAPH': {
+      // Cancel wind-up immediately if player stepped into a stealth bush or smoke cloud!
+      if (!hasVisibleTarget) {
+        rt.aiState = 'PATROL';
+        rt.stateTimer = 0;
+        break;
+      }
       rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
       rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
 
@@ -288,6 +294,13 @@ export function stepHostEnemyAi(
     }
 
     case 'ATTACK': {
+      // Abort lunge cleanly if target vanished into a stealth bush or smoke cloud!
+      if (!hasVisibleTarget) {
+        rt.attackHitDone = true;
+        rt.aiState = 'PATROL';
+        rt.stateTimer = 0;
+        break;
+      }
       accelLambda = 24;
       const isSlime = enemy.kind === 'SLIME';
       const isWolf = enemy.kind === 'WOLF';
@@ -307,13 +320,19 @@ export function stepHostEnemyAi(
           const nightDmgMult = gameRefs.isNight ? 1.25 : 1.0;
           const effectiveDamage = Math.round(enemy.attack * nightDmgMult);
           const lp = gameRefs.playerPosition;
+          const localStealthed = Boolean(gameRefs.localBushId) && now >= gameRefs.stealthBrokenUntil;
           const arenaOk = enemy.isMinion
             ? isPointInSpecificBossArena(lp.x, lp.z, minionArenaCenter)
             : !anyBossActive ||
               !store.bosses.some(
                 (b) => b.active && !b.defeated && isPointInSpecificBossArena(lp.x, lp.z, b.arenaCenter)
               );
-          if (arenaOk && !store.isSpectating && Math.hypot(lp.x - pos.x, lp.z - pos.z) < triggerDist) {
+          if (
+            arenaOk &&
+            !localStealthed &&
+            !store.isSpectating &&
+            Math.hypot(lp.x - pos.x, lp.z - pos.z) < triggerDist
+          ) {
             store.damagePlayer(effectiveDamage, undefined, enemy.name);
           }
           if (store.mode === 'COOP' || store.mode === 'PVP') {

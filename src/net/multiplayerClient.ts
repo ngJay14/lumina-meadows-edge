@@ -43,6 +43,7 @@ export interface PlayerStatePacket {
   comboStep: number;
   hurtFlash: boolean;
   stealthBroken: boolean;
+  inStealth?: boolean;
   isSpawnProtected?: boolean;
   isDowned?: boolean;
   downedRemainingSec?: number;
@@ -356,6 +357,7 @@ class MultiplayerClient {
           comboStep: 1,
           hurtFlash: false,
           stealthBroken: false,
+          inStealth: false,
           isSpawnProtected: false,
           isDowned: false,
           downedRemainingSec: 0,
@@ -665,6 +667,7 @@ class MultiplayerClient {
             comboStep: Number(msg.comboStep ?? 1),
             hurtFlash: Boolean(msg.hurtFlash),
             stealthBroken: Boolean(msg.stealthBroken),
+            inStealth: Boolean(msg.inStealth),
             isSpawnProtected: Boolean(msg.isSpawnProtected),
             isDowned: Boolean(msg.isDowned),
             downedRemainingSec: Number(msg.downedRemainingSec ?? 0),
@@ -720,6 +723,7 @@ class MultiplayerClient {
           rp.comboStep = Number(msg.comboStep ?? 1);
           rp.hurtFlash = Boolean(msg.hurtFlash);
           rp.stealthBroken = Boolean(msg.stealthBroken);
+          rp.inStealth = Boolean(msg.inStealth);
           rp.isSpawnProtected = Boolean(msg.isSpawnProtected);
           rp.isDowned = Boolean(msg.isDowned);
           rp.downedRemainingSec = Number(msg.downedRemainingSec ?? 0);
@@ -1040,7 +1044,13 @@ class MultiplayerClient {
             : payload.fromBossArena
             ? 'Boss (Ancient Forest Guardian)'
             : 'Quái vật';
-        // Latency compensation: if Host's mob explicitly locked onto us, add +1.0m tolerance for Internet RTT
+        // If local player is already hidden in a stealth bush/smoke cloud, ignore late in-flight regular monster melee hits!
+        const localHiddenInStealth =
+          Boolean(gameRefs.localBushId) && performance.now() >= gameRefs.stealthBrokenUntil;
+        if (!payload.fromBossArena && localHiddenInStealth) {
+          break;
+        }
+        // Latency compensation: if Server/Host mob explicitly locked onto us, add +1.0m tolerance for Internet RTT
         const effectiveRadius =
           targetPlayerId && targetPlayerId === store.myPlayerId ? radius + 1.0 : radius;
         if (Math.hypot(p.x - cx, p.z - cz) <= effectiveRadius) {

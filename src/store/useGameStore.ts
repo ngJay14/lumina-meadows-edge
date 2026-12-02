@@ -111,12 +111,14 @@ function pushImmediatePlayerState(state: GameStoreState): void {
   if ((state.mode !== 'COOP' && state.mode !== 'PVP') || !state.roomCode) return;
   const now = performance.now();
   const p = gameRefs.playerPosition;
+  const v = gameRefs.playerVelocity;
   multiplayerClient.sendPlayerState({
     position: [
       Number(p.x.toFixed(2)),
       Number(p.y.toFixed(2)),
       Number(p.z.toFixed(2)),
     ],
+    velocity: [Number(v.x.toFixed(2)), Number(v.z.toFixed(2))],
     yaw: Number(gameRefs.playerYaw.toFixed(3)),
     playerState: state.playerState,
     hp: state.player.currentHp,
@@ -128,10 +130,11 @@ function pushImmediatePlayerState(state: GameStoreState): void {
     bowColor: state.player.equippedBow.colorHex,
     isAttacking: gameRefs.isAttackingLocal,
     usingBow: gameRefs.usingBowLocal,
-    isDodging: gameRefs.isInvincible,
+    isDodging: gameRefs.isDodgingLocal,
     comboStep: state.comboStep,
     hurtFlash: now < gameRefs.playerHurtFlashUntil,
     stealthBroken: now < gameRefs.stealthBrokenUntil,
+    inStealth: Boolean(gameRefs.localBushId) && now >= gameRefs.stealthBrokenUntil,
     isSpawnProtected: now < gameRefs.spawnProtectionUntil,
     isDowned: state.playerState === 'DOWNED',
     downedRemainingSec:
@@ -907,6 +910,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.playerVelocity.set(0, 0, 0);
     gameRefs.playerYaw = Math.atan2(-spawnPos[0], -spawnPos[2]);
     gameRefs.isInvincible = false;
+    gameRefs.isDodgingLocal = false;
     gameRefs.isAttackingLocal = false;
     gameRefs.usingBowLocal = false;
     gameRefs.isLockedInBossArena = false;
@@ -1140,6 +1144,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.playerVisualPosition.set(...PLAYER_SPAWN);
     gameRefs.playerVelocity.set(0, 0, 0);
     gameRefs.isInvincible = false;
+    gameRefs.isDodgingLocal = false;
     gameRefs.isAttackingLocal = false;
     gameRefs.usingBowLocal = false;
     gameRefs.isLockedInBossArena = false;
@@ -2273,7 +2278,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       state.mode !== 'PVP' ||
       state.gameOver ||
       state.isSpectating ||
-      gameRefs.isInvincible ||
       now < gameRefs.spawnProtectionUntil
     ) {
       return;
@@ -2503,6 +2507,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.playerVelocity.set(0, 0, 0);
     gameRefs.playerYaw = Math.PI;
     gameRefs.isInvincible = false;
+    gameRefs.isDodgingLocal = false;
     gameRefs.isAttackingLocal = false;
     gameRefs.usingBowLocal = false;
     gameRefs.isLockedInBossArena = false;
@@ -2935,6 +2940,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setInStealthBush: (inStealthBush) => {
     if (get().inStealthBush !== inStealthBush) {
       set({ inStealthBush });
+      // Immediately notify Server so 20Hz monster AI drops/regains aggro with 0ms delay!
+      pushImmediatePlayerState(get());
     }
   },
 
@@ -2980,7 +2987,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       state.pvpMatchEnded ||
       state.playerState === 'DEAD' ||
       (state.forgeOpen && (kind === 'BOSS_MUD' || state.mode !== 'PVP')) ||
-      gameRefs.isInvincible ||
       now < gameRefs.spawnProtectionUntil
     ) {
       return;
@@ -3065,6 +3071,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const until = performance.now() + STEALTH_BREAK_DURATION_MS;
     gameRefs.stealthBrokenUntil = until;
     set({ inStealthBush: false, stealthBrokenUntil: until });
+    pushImmediatePlayerState(get());
   },
 
   openStarterChest: () => {
@@ -3135,7 +3142,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       state.pendingPerkChoices.length > 0 ||
       state.playerState === 'DEAD' ||
       state.playerState === 'DOWNED' ||
-      gameRefs.isInvincible ||
       now < gameRefs.spawnProtectionUntil
     ) {
       return;

@@ -1277,7 +1277,8 @@ export function getBushIdAt(x: number, z: number, entityRadius = PLAYER_BODY_RAD
   const bushes = activeWorld.bushes;
   for (let i = 0; i < bushes.length; i++) {
     const b = bushes[i];
-    const effectiveR = Math.max(0.3, b.radius - entityRadius);
+    // Match visual canopy closely so stepping inside foliage triggers stealth immediately
+    const effectiveR = Math.max(0.45, b.radius - entityRadius * 0.45);
     const dx = x - b.x;
     const dz = z - b.z;
     if (dx * dx + dz * dz <= effectiveR * effectiveR) {

@@ -10,7 +10,9 @@ import {
 } from '../types/game';
 import {
   canObserverSeeTarget,
+  getStealthCoverIdAt,
   isPointInBossArena,
+  PLAYER_BODY_RADIUS,
   PLAYER_SPAWN,
   SHRINE_CENTER,
 } from '../data/worldLayout';
@@ -42,6 +44,7 @@ export interface RemotePlayerRuntime {
   comboStep: number;
   hurtFlash: boolean;
   stealthBroken: boolean;
+  inStealth?: boolean;
   isSpawnProtected: boolean;
   isDowned: boolean;
   downedRemainingSec: number;
@@ -88,6 +91,7 @@ export const gameRefs = {
   playerYaw: Math.PI,
   mouseWorldPos: new THREE.Vector3(0, 0, 24),
   isInvincible: false,
+  isDodgingLocal: false,
   isAttackingLocal: false,
   usingBowLocal: false,
   isLockedInBossArena: false,
@@ -242,7 +246,13 @@ export function getNearestLivingPlayer(
   let bestDist = Infinity;
   let bestId: string | null = null;
 
-  const consider = (px: number, pz: number, id: string, stealthBroken: boolean) => {
+  const consider = (
+    px: number,
+    pz: number,
+    id: string,
+    stealthBroken: boolean,
+    explicitStealth = false
+  ) => {
     if (enforceArenaIsolation) {
       if (arenaCenter) {
         const dxA = px - arenaCenter[0];
@@ -254,8 +264,15 @@ export function getNearestLivingPlayer(
         if (playerInArena !== observerInBossArena) return;
       }
     }
-    if (respectBushStealth && !canObserverSeeTarget(originX, originZ, px, pz, stealthBroken)) {
-      return;
+    if (respectBushStealth) {
+      // AI monsters & Bosses ALWAYS lose sight of any player hidden inside a bush or smoke cloud
+      // (unless stealth was explicitly broken by attacking), even if the mob drifted into the bush edge!
+      if (!stealthBroken && (explicitStealth || getStealthCoverIdAt(px, pz, PLAYER_BODY_RADIUS) !== null)) {
+        return;
+      }
+      if (!canObserverSeeTarget(originX, originZ, px, pz, stealthBroken)) {
+        return;
+      }
     }
     const d = Math.hypot(px - originX, pz - originZ);
     if (d < bestDist) {
@@ -272,7 +289,8 @@ export function getNearestLivingPlayer(
     !(ignoreShoppingPlayers && (gameRefs.inForgeShop || gameRefs.inPerkChoice))
   ) {
     const localBroken = performance.now() < gameRefs.stealthBrokenUntil;
-    consider(gameRefs.playerPosition.x, gameRefs.playerPosition.z, 'LOCAL', localBroken);
+    const localHidden = Boolean(gameRefs.localBushId) && !localBroken;
+    consider(gameRefs.playerPosition.x, gameRefs.playerPosition.z, 'LOCAL', localBroken, localHidden);
   }
 
   for (const rp of gameRefs.remotePlayers.values()) {
@@ -287,7 +305,7 @@ export function getNearestLivingPlayer(
       continue;
     }
     // Always use latest live network position (targetPos) so Host AI never uses stale/throttled visual currentPos!
-    consider(rp.targetPos.x, rp.targetPos.z, rp.id, rp.stealthBroken);
+    consider(rp.targetPos.x, rp.targetPos.z, rp.id, rp.stealthBroken, Boolean(rp.inStealth));
   }
 
   return { x: bestX, z: bestZ, dist: bestDist, playerId: bestId };

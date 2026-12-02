@@ -106,6 +106,7 @@ export function Player() {
     dodgeStartRef.current = 0;
     dodgeUntilRef.current = 0;
     gameRefs.isInvincible = false;
+    gameRefs.isDodgingLocal = false;
     gameRefs.isAttackingLocal = false;
     gameRefs.usingBowLocal = false;
     gameRefs.isLockedInBossArena = false;
@@ -640,7 +641,8 @@ export function Player() {
 
     dodgeStartRef.current = now;
     dodgeUntilRef.current = now + 250;
-    gameRefs.isInvincible = true;
+    gameRefs.isDodgingLocal = true;
+    gameRefs.isInvincible = false;
     attackActiveRef.current = false;
     store.setDodgeCooldown(now + 800, 800);
     store.setPlayerState('DODGE');
@@ -1109,8 +1111,8 @@ export function Player() {
       dt
     );
 
-    // Subtle toxic mire DoT (4 HP/s) if player lingers inside Boss mud puddle
-    if (!isDowned && inBossMud && !gameRefs.isInvincible && now - gameRefs.lastBossMudDotAt >= 1000) {
+    // Subtle toxic mire DoT (4 HP/s) if player lingers inside Boss mud puddle (still applies during dodge roll)
+    if (!isDowned && inBossMud && now - gameRefs.lastBossMudDotAt >= 1000) {
       gameRefs.lastBossMudDotAt = now;
       store.applyBossMudDotDamage(4, 'BOSS_MUD');
     }
@@ -1228,7 +1230,8 @@ export function Player() {
 
     const isRooted = now < gameRefs.rootedUntil;
     const isDodging = !isDowned && !isRooted && now < dodgeUntilRef.current;
-    gameRefs.isInvincible = isDodging;
+    gameRefs.isDodgingLocal = isDodging;
+    gameRefs.isInvincible = false;
 
     let targetVx = 0;
     let targetVz = 0;

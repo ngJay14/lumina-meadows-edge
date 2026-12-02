@@ -322,16 +322,16 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     uiTargetMobile: 'mobile-bow',
     shape: 'circle',
     title: {
-      vi: 'Bắn Cung tầm xa & Lộn Né (Bất tử)',
-      en: 'Bow Shot & Dodge Roll (Invulnerable)',
+      vi: 'Bắn Cung tầm xa & Lộn Né (Lướt nhanh)',
+      en: 'Bow Shot & Dodge Roll (Quick Dash)',
     },
     body: {
-      vi: 'Nhấn giữ Chuột Phải hoặc phím [E] để hiện đường đạn & tầm bắn cung, thả ra để bắn! Nhấn [Space] để Lộn Né — bạn được bất tử ngắn để né đòn Boss và đạn quái!',
-      en: 'Hold Right-click or [E] to preview arrow trajectory & range, then release to shoot! Press [Space] to Dodge Roll with brief invulnerability frames!',
+      vi: 'Nhấn giữ Chuột Phải hoặc phím [E] để hiện đường đạn & tầm bắn cung, thả ra để bắn! Nhấn [Space] để Lộn Né tăng tốc né khỏi vùng đánh (lưu ý: bạn vẫn nhận sát thương nếu trúng đòn khi đang lộn)!',
+      en: 'Hold Right-click or [E] to preview arrow trajectory & range, then release to shoot! Press [Space] to Dodge Roll out of danger (note: you can still take damage if hit mid-roll)!',
     },
     bodyMobile: {
-      vi: 'Nhấn giữ & kéo nút CUNG để hiện đường tên và ngắm hướng bắn, thả ra để bắn! Nhấn nút NÉ (xanh dương) để lộn né kèm bất tử ngắn.',
-      en: 'Hold & drag the BOW button to aim your trajectory line, then release to fire! Tap ROLL (blue) to dodge through attacks.',
+      vi: 'Nhấn giữ & kéo nút CUNG để hiện đường tên và ngắm hướng bắn, thả ra để bắn! Nhấn nút NÉ (xanh dương) để lộn né nhanh khỏi vùng đòn đánh.',
+      en: 'Hold & drag the BOW button to aim your trajectory line, then release to fire! Tap ROLL (blue) to dash quickly out of attacks.',
     },
     tip: {
       vi: 'Bắn cung rất hiệu quả để kích nổ Bình Blight từ xa an toàn.',

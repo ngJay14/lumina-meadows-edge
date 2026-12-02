@@ -1413,6 +1413,7 @@ export function startMultiplayerServer(port = PORT) {
           if (typeof msg.playerState === 'string') member.playerState = msg.playerState;
           member.isDowned = Boolean(msg.isDowned);
           member.inForge = Boolean(msg.inForge);
+          member.inStealth = Boolean(msg.inStealth);
 
           const prevLv = member.level;
           if (typeof msg.hp === 'number') member.hp = msg.hp;
@@ -1465,6 +1466,7 @@ export function startMultiplayerServer(port = PORT) {
               comboStep: msg.comboStep,
               hurtFlash: msg.hurtFlash,
               stealthBroken: msg.stealthBroken,
+              inStealth: member.inStealth,
               isSpawnProtected: Boolean(msg.isSpawnProtected),
               isDowned: Boolean(msg.isDowned),
               downedRemainingSec: Number(msg.downedRemainingSec ?? 0),
