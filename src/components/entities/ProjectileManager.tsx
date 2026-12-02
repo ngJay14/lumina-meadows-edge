@@ -311,16 +311,17 @@ const SingleProjectile = memo(function SingleProjectile({
         }
       }
 
-      // PvP: Check against living rival players
+      // PvP: Check against living rival players (latency-compensated against both currentPos & targetPos)
       if (store.mode === 'PVP' && !proj.cosmeticOnly) {
         for (const rp of gameRefs.remotePlayers.values()) {
-          if (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD') continue;
+          if (!rp.alive || rp.playerState === 'DEAD') continue;
           if (hitIdsRef.current.has(rp.id)) continue;
-          if (getLockedDomain(rp.currentPos.x, rp.currentPos.z) !== projDomain) {
+          if (getLockedDomain(rp.targetPos.x, rp.targetPos.z) !== projDomain) {
             continue;
           }
-          const d = Math.hypot(pos.x - rp.currentPos.x, pos.z - rp.currentPos.z);
-          if (d <= proj.radius + 0.62) {
+          const dCur = Math.hypot(pos.x - rp.currentPos.x, pos.z - rp.currentPos.z);
+          const dTgt = Math.hypot(pos.x - rp.targetPos.x, pos.z - rp.targetPos.z);
+          if (Math.min(dCur, dTgt) <= proj.radius + 0.78) {
             hitIdsRef.current.add(rp.id);
             const vLen = Math.hypot(proj.velocity[0], proj.velocity[2]) || 1;
             store.damageRemotePlayer(rp.id, dmgWeapon, dmgMult, [

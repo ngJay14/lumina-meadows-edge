@@ -51,6 +51,7 @@ export interface RemotePlayerRuntime {
   healingDone: number;
   deaths: number;
   deathCause: string | null;
+  optimisticHpUntil?: number;
   lastUpdated: number;
 }
 
@@ -83,6 +84,7 @@ export const gameRefs = {
   cameraShakeIntensity: 0,
   cameraShakeUntil: 0,
   playerHurtFlashUntil: 0,
+  pvpHurtCooldownUntil: 0,
   spawnProtectionUntil: 0,
   mudSpeedMult: 1,
   inMudSlow: false,
@@ -171,6 +173,7 @@ export const gameRefs = {
   enemyNetTargets: new Map<string, EnemyNetTarget>(),
   enemyKnockbacks: new Map<string, THREE.Vector3>(),
   enemyAiRuntime: new Map<string, EnemyAiRuntime>(),
+  optimisticEnemyHitAt: new Map<string, number>(),
   lastHostAiFrameAt: 0,
 
   // Live telemetry for HUD FPS & Network Ping badge (zero React re-renders per frame!)

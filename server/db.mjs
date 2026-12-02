@@ -220,6 +220,18 @@ CREATE TABLE IF NOT EXISTS room_chat_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS active_rooms (
+  room_code TEXT PRIMARY KEY,
+  host_name TEXT NOT NULL,
+  room_mode TEXT NOT NULL,
+  difficulty_preset TEXT NOT NULL DEFAULT 'NORMAL',
+  player_count INT NOT NULL DEFAULT 1,
+  started BOOLEAN NOT NULL DEFAULT FALSE,
+  match_ended BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_players_rank
   ON players (pvp_wins DESC, coop_wins DESC, total_kills DESC, total_damage_dealt DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_ended
@@ -267,6 +279,8 @@ export async function initDatabase() {
 
     await pool.query('SELECT 1');
     await pool.query(SCHEMA_SQL);
+    // Clear any stale active_rooms left over from a previous server crash/restart
+    await pool.query('DELETE FROM active_rooms').catch(() => {});
     dbReady = true;
     dbLastError = null;
 
@@ -922,6 +936,67 @@ export async function getPlayerProfile(profileId) {
   } catch (err) {
     console.warn('[Lumina DB] getPlayerProfile failed:', err.message);
     return null;
+  }
+}
+
+export async function upsertActiveRoom({
+  roomCode,
+  hostName,
+  roomMode,
+  difficultyPreset = 'NORMAL',
+  playerCount = 1,
+  started = false,
+  matchEnded = false,
+}) {
+  if (!dbReady || !pool || !roomCode) return;
+  try {
+    await pool.query(
+      `INSERT INTO active_rooms (
+         room_code, host_name, room_mode, difficulty_preset, player_count, started, match_ended, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (room_code) DO UPDATE SET
+         host_name = EXCLUDED.host_name,
+         room_mode = EXCLUDED.room_mode,
+         difficulty_preset = EXCLUDED.difficulty_preset,
+         player_count = EXCLUDED.player_count,
+         started = EXCLUDED.started,
+         match_ended = EXCLUDED.match_ended,
+         updated_at = NOW()`,
+      [
+        String(roomCode).slice(0, 12),
+        String(hostName || 'Warden').slice(0, 20),
+        String(roomMode || 'COOP').slice(0, 10),
+        String(difficultyPreset || 'NORMAL').slice(0, 16),
+        Math.max(0, Math.round(Number(playerCount || 0))),
+        Boolean(started),
+        Boolean(matchEnded),
+      ]
+    );
+  } catch (err) {
+    console.warn('[Lumina DB] upsertActiveRoom failed:', err.message);
+  }
+}
+
+/**
+ * Deletes an empty / finished room from PostgreSQL (active_rooms + transient room_chat_logs)
+ * while keeping permanent player career stats & match history intact.
+ */
+export async function deleteClosedRoomFromDb(roomCode) {
+  if (!roomCode) return;
+  const code = String(roomCode).slice(0, 12);
+  // Drop any queued chat logs for this closed room so they don't get flushed back into DB
+  for (let i = chatWriteQueue.length - 1; i >= 0; i--) {
+    if (chatWriteQueue[i].roomCode === code) {
+      chatWriteQueue.splice(i, 1);
+    }
+  }
+  if (!dbReady || !pool) return;
+  try {
+    await pool.query('DELETE FROM active_rooms WHERE room_code = $1', [code]);
+    await pool.query('DELETE FROM room_chat_logs WHERE room_code = $1', [code]);
+  } catch (err) {
+    console.warn('[Lumina DB] deleteClosedRoomFromDb failed:', err.message);
   }
 }
 

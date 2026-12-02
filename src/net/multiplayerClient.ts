@@ -75,11 +75,13 @@ class MultiplayerClient {
     this.stopPingLoop();
     const sendPing = () => {
       if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+        // Avoid queuing stale pings while browser tab is backgrounded/throttled
+        if (typeof document !== 'undefined' && document.hidden) return;
         ws.send(JSON.stringify({ type: 'PING', clientTime: performance.now() }));
       }
     };
     sendPing();
-    this.pingTimer = setInterval(sendPing, 2000);
+    this.pingTimer = setInterval(sendPing, 2500);
   }
 
   private getWsUrl(): string {
@@ -252,13 +254,17 @@ class MultiplayerClient {
     this.ws.send(JSON.stringify({ type: 'PVP_MOB_KILL', killerId }));
   }
 
-  public sendPlayerState(pkt: PlayerStatePacket): void {
+  public sendPlayerState(pkt: PlayerStatePacket, urgent = false): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Client-side backpressure guard: skip droppable state frame if TCP buffer is backed up (> 48KB)
+    // so PING & combat GAME_EVENT packets NEVER get trapped behind queued movement/world frames!
+    if (!urgent && this.ws.bufferedAmount > 48 * 1024) return;
     this.ws.send(JSON.stringify({ type: 'PLAYER_STATE', ...pkt }));
   }
 
   public sendWorldSnapshot(snapshot: WorldNetSnapshot): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.ws.bufferedAmount > 48 * 1024) return;
     this.ws.send(JSON.stringify({ type: 'WORLD_SNAPSHOT', snapshot }));
   }
 
@@ -372,9 +378,13 @@ class MultiplayerClient {
         const sent = Number(msg.clientTime ?? 0);
         if (sent > 0) {
           const rtt = Math.max(1, Math.round(performance.now() - sent));
-          const prev = gameRefs.networkPingMs;
-          gameRefs.networkPingMs = prev !== null ? Math.round(prev * 0.4 + rtt * 0.6) : rtt;
-          gameRefs.lastPongAt = performance.now();
+          // Discard anomalous RTT spikes caused by Chrome freezing background tabs
+          if (rtt <= 10000) {
+            const prev = gameRefs.networkPingMs;
+            gameRefs.networkPingMs =
+              prev !== null && prev <= 5000 ? Math.round(prev * 0.4 + rtt * 0.6) : rtt;
+            gameRefs.lastPongAt = performance.now();
+          }
         }
         break;
       }
@@ -481,17 +491,26 @@ class MultiplayerClient {
       case 'PLAYER_LEFT': {
         const room = msg.room as RoomSnapshot;
         const leftId = String(msg.playerId ?? '');
+        const leftName = String(msg.playerName ?? 'Warden');
+        const reason = String(msg.reason ?? 'LEAVE');
         gameRefs.remotePlayers.delete(leftId);
         this.syncRoomPlayers(room, store.myPlayerId);
         const nowHost = room.hostId === store.myPlayerId;
+        const actionLabel = reason === 'DISCONNECT' ? 'đã mất kết nối' : 'đã rời phòng';
         const notice = msg.hostChanged
-          ? `${String(msg.playerName ?? 'Warden')} đã rời phòng • ${nowHost ? 'Bạn trở thành Chủ phòng!' : 'Đã chuyển Chủ phòng'}`
-          : `${String(msg.playerName ?? 'Warden')} đã rời phòng (${room.players.length}/${room.maxPlayers})`;
+          ? `${leftName} ${actionLabel} • ${nowHost ? 'Bạn trở thành Chủ phòng!' : 'Đã chuyển Chủ phòng'}`
+          : `${leftName} ${actionLabel} (${room.players.length}/${room.maxPlayers})`;
         store.setMultiplayerPatch({
           roomPlayers: room.players,
           isHost: nowHost,
           roomNotice: notice,
         });
+        if (store.started) {
+          store.showEventBanner(
+            reason === 'DISCONNECT' ? `⚠️ ${notice}` : `🚪 ${notice}`,
+            4200
+          );
+        }
         if (nowHost && store.started) {
           useGameStore.getState().syncEnemiesToTotalPlayerLevel();
         }
@@ -635,7 +654,19 @@ class MultiplayerClient {
           rp.targetPos.set(pos[0], pos[1], pos[2]);
           rp.targetYaw = Number(msg.yaw ?? rp.targetYaw);
           rp.playerState = (msg.playerState as PlayerState) ?? rp.playerState;
-          rp.hp = Number(msg.hp ?? rp.hp);
+          const nowTs = performance.now();
+          const incomingHp = Number(msg.hp ?? rp.hp);
+          const incomingAlive = typeof msg.alive === 'boolean' ? msg.alive : rp.alive;
+          // Respect short 380ms optimistic PvP hit grace window so an in-flight older packet
+          // never reverts an opponent's HP bar back up right after we land a hit!
+          if (
+            !rp.optimisticHpUntil ||
+            nowTs >= rp.optimisticHpUntil ||
+            incomingHp <= rp.hp ||
+            !incomingAlive
+          ) {
+            rp.hp = incomingHp;
+          }
           rp.maxHp = Number(msg.maxHp ?? rp.maxHp);
           const prevLevel = rp.level;
           rp.level = Number(msg.level ?? rp.level);
@@ -730,25 +761,33 @@ class MultiplayerClient {
 
       case 'ENEMY_HP_SYNC': {
         if (store.isHost) break;
+        const localHurtUntil =
+          Boolean(payload.isHurt) || Number(payload.hurtFlashUntil ?? 0) > 0
+            ? performance.now() + 150
+            : 0;
         store.applyRemoteEnemySync(
           String(payload.enemyId ?? ''),
           Number(payload.hp ?? 0),
           Number(payload.maxHp ?? 50),
           String(payload.state ?? 'PATROL') as import('../types/game').EnemyState,
-          Number(payload.hurtFlashUntil ?? 0)
+          localHurtUntil
         );
         break;
       }
 
       case 'BOSS_HP_SYNC': {
         if (store.isHost) break;
+        const localBossHurtUntil =
+          Boolean(payload.isHurt) || Number(payload.hurtFlashUntil ?? 0) > 0
+            ? performance.now() + 150
+            : 0;
         store.applyRemoteBossSync(
           Number(payload.hp ?? 0),
           Number(payload.maxHp ?? 900),
           Boolean(payload.active),
           Boolean(payload.defeated),
           (Number(payload.phase ?? 1) === 2 ? 2 : 1) as 1 | 2,
-          Number(payload.hurtFlashUntil ?? 0),
+          localBossHurtUntil,
           Boolean(payload.shrineLit),
           payload.bossId ? String(payload.bossId) : 'boss-1'
         );
@@ -950,6 +989,7 @@ class MultiplayerClient {
         const cz = Number(payload.z ?? 0);
         const radius = Number(payload.radius ?? 3.5);
         const dmg = Number(payload.damage ?? 20);
+        const targetPlayerId = payload.targetPlayerId ? String(payload.targetPlayerId) : null;
         const p = gameRefs.playerPosition;
         const arenaId = payload.arenaId ? String(payload.arenaId) : null;
         if (arenaId) {
@@ -967,7 +1007,10 @@ class MultiplayerClient {
             : payload.fromBossArena
             ? 'Boss (Ancient Forest Guardian)'
             : 'Quái vật';
-        if (Math.hypot(p.x - cx, p.z - cz) <= radius) {
+        // Latency compensation: if Host's mob explicitly locked onto us, add +1.0m tolerance for Internet RTT
+        const effectiveRadius =
+          targetPlayerId && targetPlayerId === store.myPlayerId ? radius + 1.0 : radius;
+        if (Math.hypot(p.x - cx, p.z - cz) <= effectiveRadius) {
           store.damagePlayer(dmg, undefined, sourceLabel);
         }
         break;

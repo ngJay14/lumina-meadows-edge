@@ -410,15 +410,16 @@ export interface RoomSnapshot {
 export interface EnemyNetSnapshot {
   id: string;
   kind: EnemyKind;
-  name: string;
+  name?: string;
   level?: number;
-  spawnPos: [number, number, number];
+  spawnPos?: [number, number, number];
   position: [number, number, number];
   yaw: number;
   hp: number;
   maxHp: number;
   state: EnemyState;
-  hurtFlashUntil: number;
+  isHurt?: boolean;
+  hurtFlashUntil?: number;
   isMinion?: boolean;
   arenaId?: string;
 }
@@ -441,7 +442,8 @@ export interface BossNetSnapshot {
   telegraphPos: [number, number, number];
   telegraphTargets?: [number, number, number][];
   telegraphRadius: number;
-  hurtFlashUntil: number;
+  isHurt?: boolean;
+  hurtFlashUntil?: number;
 }
 
 export interface DayNightNetState {
@@ -453,13 +455,13 @@ export interface DayNightNetState {
 
 export interface WorldNetSnapshot {
   enemies: EnemyNetSnapshot[];
-  boss: BossNetSnapshot;
+  boss?: BossNetSnapshot;
   bosses?: BossNetSnapshot[];
   bossArenas?: BossArena[];
   difficultyConfig?: DifficultyConfig;
   shrineLit: boolean;
   chestOpened: boolean;
-  droppedItems: DroppedItem[];
+  droppedItems?: DroppedItem[];
   fog?: ToxicFogState;
   dayNight?: DayNightNetState;
   explosivePods?: ExplosivePodEntity[];

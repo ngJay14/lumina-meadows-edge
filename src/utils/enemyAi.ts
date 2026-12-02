@@ -322,8 +322,9 @@ export function stepHostEnemyAi(
               {
                 x: pos.x,
                 z: pos.z,
-                radius: aoeRadius,
+                radius: aoeRadius + 0.75,
                 damage: effectiveDamage,
+                targetPlayerId: nearest.playerId !== 'LOCAL' ? nearest.playerId : undefined,
                 fromBossArena: Boolean(enemy.isMinion),
                 arenaId: enemy.isMinion ? enemy.arenaId ?? 'boss-1' : undefined,
                 sourceLabel: enemy.name,

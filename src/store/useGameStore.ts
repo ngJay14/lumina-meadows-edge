@@ -146,7 +146,7 @@ function pushImmediatePlayerState(state: GameStoreState): void {
     healingDone: gameRefs.matchHealingDone,
     deaths: gameRefs.matchDeaths,
     deathCause: gameRefs.deathCause,
-  });
+  }, true);
 }
 
 function createInitialMatchStats(): PlayerMatchStats {
@@ -904,6 +904,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.stealthBrokenUntil = 0;
     gameRefs.hitStopUntil = 0;
     gameRefs.playerHurtFlashUntil = 0;
+    gameRefs.pvpHurtCooldownUntil = 0;
+    gameRefs.optimisticEnemyHitAt.clear();
     gameRefs.spawnProtectionUntil = spawnProtUntil;
     gameRefs.mudSpeedMult = 1;
     gameRefs.inMudSlow = false;
@@ -1131,6 +1133,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.stealthBrokenUntil = 0;
     gameRefs.hitStopUntil = 0;
     gameRefs.playerHurtFlashUntil = 0;
+    gameRefs.pvpHurtCooldownUntil = 0;
+    gameRefs.optimisticEnemyHitAt.clear();
     gameRefs.spawnProtectionUntil = spawnProtUntil;
     gameRefs.mudSpeedMult = 1;
     gameRefs.inMudSlow = false;
@@ -1187,7 +1191,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     // Sync multi-boss interpolation targets into mutable gameRefs (ZERO React re-render!)
-    const snapBosses = snapshot.bosses && snapshot.bosses.length > 0 ? snapshot.bosses : [snapshot.boss];
+    const snapBosses =
+      snapshot.bosses && snapshot.bosses.length > 0
+        ? snapshot.bosses
+        : snapshot.boss
+        ? [snapshot.boss]
+        : [];
     for (let i = 0; i < snapBosses.length; i++) {
       const nb = snapBosses[i];
       const bid = nb.id || `boss-${i + 1}`;
@@ -1205,20 +1214,29 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
     }
 
+    const now = performance.now();
+
     // 2. Diff-check Zustand state: ONLY call set() when HP/state/roster/boss/loot/fog actually changed!
-    // This eliminates 95% of React re-renders on Guest and prevents lag/jitter.
+    // Never compare raw cross-machine `hurtFlashUntil` timestamps (causes 100% false re-renders & stuck flashes!)
     let enemiesChanged = snapshot.enemies.length !== current.enemies.length;
     if (!enemiesChanged) {
       for (let i = 0; i < snapshot.enemies.length; i++) {
         const ne = snapshot.enemies[i];
         const ce = current.enemies[i];
+        const optHitAt = gameRefs.optimisticEnemyHitAt.get(ne.id);
+        const withinOptimisticGrace = optHitAt !== undefined && now - optHitAt < 450;
+        if (withinOptimisticGrace && ne.hp > ce.hp) {
+          continue;
+        }
+        const neHurt = Boolean(ne.isHurt);
+        const ceHurt = now < ce.hurtFlashUntil;
         if (
           ce.id !== ne.id ||
           ce.hp !== ne.hp ||
           ce.maxHp !== ne.maxHp ||
           (ce.level ?? 1) !== (ne.level ?? 1) ||
           (ce.state === 'DEAD') !== (ne.state === 'DEAD') ||
-          ce.hurtFlashUntil !== ne.hurtFlashUntil
+          (neHurt && !ceHurt)
         ) {
           enemiesChanged = true;
           break;
@@ -1226,11 +1244,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
     }
 
-    let bossesChanged = snapBosses.length !== current.bosses.length;
-    if (!bossesChanged) {
+    let bossesChanged = snapBosses.length > 0 && snapBosses.length !== current.bosses.length;
+    if (!bossesChanged && snapBosses.length > 0) {
       for (let i = 0; i < snapBosses.length; i++) {
         const nb = snapBosses[i];
         const cb = current.bosses[i];
+        const nbHurt = Boolean(nb.isHurt);
+        const cbHurt = cb ? now < cb.hurtFlashUntil : false;
         if (
           !cb ||
           cb.id !== (nb.id || `boss-${i + 1}`) ||
@@ -1241,7 +1261,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           cb.maxHp !== nb.maxHp ||
           cb.currentSkill !== nb.currentSkill ||
           cb.telegraphRadius !== nb.telegraphRadius ||
-          cb.hurtFlashUntil !== nb.hurtFlashUntil ||
+          (nbHurt && !cbHurt) ||
           cb.telegraphPos[0] !== nb.telegraphPos[0] ||
           cb.telegraphPos[2] !== nb.telegraphPos[2] ||
           (cb.telegraphTargets?.length ?? 0) !== (nb.telegraphTargets?.length ?? 0)
@@ -1260,10 +1280,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           snapshot.difficultyConfig.bossSpeedMult !== current.difficultyConfig.bossSpeedMult)
     );
 
-    let lootChanged = snapshot.droppedItems.length !== current.droppedItems.length;
-    if (!lootChanged) {
+    let lootChanged = Boolean(
+      snapshot.droppedItems && snapshot.droppedItems.length !== current.droppedItems.length
+    );
+    if (!lootChanged && snapshot.droppedItems) {
       for (let i = 0; i < snapshot.droppedItems.length; i++) {
-        if (snapshot.droppedItems[i].id !== current.droppedItems[i].id) {
+        if (snapshot.droppedItems[i].id !== current.droppedItems[i]?.id) {
           lootChanged = true;
           break;
         }
@@ -1359,6 +1381,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       patch.enemies = snapshot.enemies.map((ne) => {
         const prev = existingById.get(ne.id);
         const enemyLevel = ne.level ?? prev?.level ?? 1;
+        // Guard against stale in-flight Host snapshot resurrecting a mob that Guest just damaged/killed!
+        const optHitAt = gameRefs.optimisticEnemyHitAt.get(ne.id);
+        if (prev && optHitAt !== undefined && now - optHitAt < 450 && ne.hp > prev.hp) {
+          return prev;
+        }
+        const nextHurtUntil = ne.isHurt
+          ? Math.max(prev?.hurtFlashUntil ?? 0, now + 150)
+          : prev && now < prev.hurtFlashUntil
+          ? prev.hurtFlashUntil
+          : 0;
         // Preserve exact previous object reference when nothing render-relevant changed (enables React.memo!)
         if (
           prev &&
@@ -1367,7 +1399,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           prev.maxHp === ne.maxHp &&
           (prev.level ?? 1) === enemyLevel &&
           prev.state === ne.state &&
-          prev.hurtFlashUntil === ne.hurtFlashUntil
+          prev.hurtFlashUntil === nextHurtUntil
         ) {
           return prev;
         }
@@ -1376,9 +1408,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         return {
           id: ne.id,
           kind: ne.kind,
-          name: ne.name,
+          name: ne.name ?? prev?.name ?? tpl.name,
           level: enemyLevel,
-          spawnPos: prev ? prev.spawnPos : ne.spawnPos,
+          spawnPos: prev ? prev.spawnPos : ne.spawnPos ?? ne.position,
           position: ne.position,
           hp: ne.hp,
           maxHp: ne.maxHp,
@@ -1388,8 +1420,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           expReward: scaled.expReward,
           state: ne.state,
           respawnAt: null,
-          hurtFlashUntil: ne.hurtFlashUntil,
-          isMinion: ne.isMinion,
+          hurtFlashUntil: nextHurtUntil,
+          isMinion: ne.isMinion ?? prev?.isMinion,
           arenaId: ne.arenaId ?? prev?.arenaId,
         };
       });
@@ -1400,6 +1432,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses: BossEntity[] = snapBosses.map((nb, idx) => {
         const bid = nb.id || `boss-${idx + 1}`;
         const prev = existingBossById.get(bid) ?? current.bosses[idx] ?? current.boss;
+        const nextBossHurtUntil = nb.isHurt
+          ? Math.max(prev.hurtFlashUntil, now + 150)
+          : now < prev.hurtFlashUntil
+          ? prev.hurtFlashUntil
+          : 0;
         return {
           ...prev,
           id: bid,
@@ -1418,7 +1455,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           telegraphPos: nb.telegraphPos,
           telegraphTargets: nb.telegraphTargets ?? [],
           telegraphRadius: nb.telegraphRadius,
-          hurtFlashUntil: nb.hurtFlashUntil,
+          hurtFlashUntil: nextBossHurtUntil,
         };
       });
       patch.bosses = nextBosses;
@@ -1438,7 +1475,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       patch.chestOpened = snapshot.chestOpened;
     }
 
-    if (lootChanged) {
+    if (lootChanged && snapshot.droppedItems) {
       patch.droppedItems = snapshot.droppedItems;
     }
 
@@ -1484,6 +1521,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   applyRemoteEnemySync: (enemyId, hp, maxHp, enemyState, hurtFlashUntil) => {
     if (!enemyId) return;
+    gameRefs.optimisticEnemyHitAt.delete(enemyId);
     const net = gameRefs.enemyNetTargets.get(enemyId);
     if (net) {
       net.state = enemyState;
@@ -1610,7 +1648,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const state = get();
     if (state.mode !== 'PVP' || state.pvpMatchEnded) return;
     const rp = gameRefs.remotePlayers.get(targetId);
-    if (!rp || !rp.alive || rp.hp <= 0) return;
+    // Check ONLY authoritative `alive` & `playerState !== 'DEAD'` so optimistic HP=0 never locks out finishing blows!
+    if (!rp || !rp.alive || rp.playerState === 'DEAD') return;
 
     // 5-second Spawn Protection ("No-Touch"): target cannot take damage while blinking
     if (rp.isSpawnProtected) {
@@ -1662,8 +1701,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       isCrit,
     });
 
-    // Optimistically reflect hit immediately on target's HP bar while server/victim confirms
-    rp.hp = Math.max(0, rp.hp - Math.max(1, damage - 1));
+    // Optimistically reflect hit immediately on target's HP bar (clamp to >=1 so finishing hits always send until victim confirms DEAD!)
+    rp.hp = Math.max(1, rp.hp - Math.max(1, damage - 1));
+    rp.optimisticHpUntil = performance.now() + 380;
     rp.hurtFlash = true;
 
     multiplayerClient.sendGameEvent(
@@ -1687,7 +1727,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return;
     }
 
-    if (now < gameRefs.playerHurtFlashUntil + 180) return;
+    // Dedicated short 90ms PvP duplicate guard (independent from mob hurt flash so combos & kills ALWAYS register!)
+    if (now < gameRefs.pvpHurtCooldownUntil) return;
+    gameRefs.pvpHurtCooldownUntil = now + 90;
 
     const dmg = Math.max(1, Math.floor(rawDamage - state.player.defense * 0.5));
     const nextHp = Math.max(0, state.player.currentHp - dmg);
@@ -2871,15 +2913,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         color: isCrit ? '#facc15' : '#ffffff',
         isCrit,
       });
-      const optimisticHp = Math.max(0, target.hp - damage);
+      const optimisticHp = Math.max(1, target.hp - damage);
       const optimisticNow = performance.now();
+      gameRefs.optimisticEnemyHitAt.set(enemyId, optimisticNow);
       set((s) => ({
         enemies: s.enemies.map((e) =>
           e.id === enemyId
             ? {
                 ...e,
                 hp: optimisticHp,
-                state: optimisticHp <= 0 ? 'DEAD' : e.state,
                 hurtFlashUntil: optimisticNow + 150,
               }
             : e
@@ -2983,7 +3025,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             hp: 0,
             maxHp: target.maxHp,
             state: 'DEAD',
-            hurtFlashUntil: now + 180,
+            isHurt: true,
           },
           'OTHERS'
         );

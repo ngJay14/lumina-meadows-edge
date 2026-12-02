@@ -49,33 +49,43 @@ function buildLocalPlayerPacket(now: number) {
   };
 }
 
-function buildHostWorldSnapshot(): WorldNetSnapshot {
+function r1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function r2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function buildHostWorldSnapshot(includeStaticPayload: boolean): WorldNetSnapshot {
   const store = useGameStore.getState();
+  const now = performance.now();
+
+  // Compact enemy snapshot (~70% smaller JSON!): relative `isHurt` boolean avoids cross-machine performance.now() mismatch
   const enemies: EnemyNetSnapshot[] = store.enemies.map((e) => {
     const livePos = gameRefs.enemyPositions.get(e.id);
     const liveYaw = gameRefs.enemyYaws.get(e.id) ?? 0;
     const liveState = e.state === 'DEAD' ? 'DEAD' : gameRefs.enemyStates.get(e.id) ?? e.state;
-    return {
+    const item: EnemyNetSnapshot = {
       id: e.id,
       kind: e.kind,
-      name: e.name,
       level: e.level ?? 1,
-      spawnPos: e.spawnPos,
       position: livePos
-        ? [
-            Number(livePos.x.toFixed(2)),
-            Number(livePos.y.toFixed(2)),
-            Number(livePos.z.toFixed(2)),
-          ]
-        : e.position,
-      yaw: Number(liveYaw.toFixed(3)),
+        ? [r1(livePos.x), r1(livePos.y), r1(livePos.z)]
+        : [r1(e.position[0]), r1(e.position[1]), r1(e.position[2])],
+      yaw: r2(liveYaw),
       hp: e.hp,
       maxHp: e.maxHp,
       state: liveState,
-      hurtFlashUntil: e.hurtFlashUntil,
-      isMinion: e.isMinion,
-      arenaId: e.arenaId,
+      isHurt: now < e.hurtFlashUntil,
     };
+    if (includeStaticPayload) {
+      item.name = e.name;
+      item.spawnPos = e.spawnPos;
+      if (e.isMinion) item.isMinion = true;
+      if (e.arenaId) item.arenaId = e.arenaId;
+    }
+    return item;
   });
 
   const bosses: BossNetSnapshot[] = store.bosses.map((b) => {
@@ -93,69 +103,44 @@ function buildHostWorldSnapshot(): WorldNetSnapshot {
       hp: b.hp,
       maxHp: b.maxHp,
       position: livePos
-        ? [
-            Number(livePos.x.toFixed(2)),
-            Number(livePos.y.toFixed(2)),
-            Number(livePos.z.toFixed(2)),
-          ]
-        : b.position,
-      yaw: Number(liveYaw.toFixed(3)),
+        ? [r1(livePos.x), r1(livePos.y), r1(livePos.z)]
+        : [r1(b.position[0]), r1(b.position[1]), r1(b.position[2])],
+      yaw: r2(liveYaw),
       state: b.state,
       currentSkill: b.currentSkill,
       telegraphPos: b.telegraphPos,
       telegraphTargets: b.telegraphTargets,
       telegraphRadius: b.telegraphRadius,
-      hurtFlashUntil: b.hurtFlashUntil,
+      isHurt: now < b.hurtFlashUntil,
     };
   });
 
-  const primaryBoss: BossNetSnapshot = bosses[0] ?? {
-    id: store.boss.id,
-    arenaId: store.boss.arenaId,
-    arenaIndex: store.boss.arenaIndex,
-    arenaCenter: store.boss.arenaCenter,
-    name: store.boss.name,
-    active: store.boss.active,
-    defeated: store.boss.defeated,
-    phase: store.boss.phase,
-    hp: store.boss.hp,
-    maxHp: store.boss.maxHp,
-    position: [
-      Number(gameRefs.bossPosition.x.toFixed(2)),
-      Number(gameRefs.bossPosition.y.toFixed(2)),
-      Number(gameRefs.bossPosition.z.toFixed(2)),
-    ],
-    yaw: Number(gameRefs.bossYaw.toFixed(3)),
-    state: store.boss.state,
-    currentSkill: store.boss.currentSkill,
-    telegraphPos: store.boss.telegraphPos,
-    telegraphTargets: store.boss.telegraphTargets,
-    telegraphRadius: store.boss.telegraphRadius,
-    hurtFlashUntil: store.boss.hurtFlashUntil,
-  };
-
-  return {
+  const snapshot: WorldNetSnapshot = {
     enemies,
-    boss: primaryBoss,
     bosses,
-    bossArenas: store.bossArenas,
-    difficultyConfig: store.difficultyConfig,
     shrineLit: store.shrineLit,
     chestOpened: store.chestOpened,
-    droppedItems: store.droppedItems,
     fog: store.mode === 'PVP' ? store.pvpFog : undefined,
     dayNight: {
       isNight: gameRefs.isNight,
-      nightFactor: Number(gameRefs.nightFactor.toFixed(3)),
+      nightFactor: r2(gameRefs.nightFactor),
       remainingSec: Math.max(0, Math.round(gameRefs.dayNightRemainingSec)),
       isPermanentDay: store.mode !== 'PVP' && store.shrineLit,
     },
-    explosivePods: store.explosivePods,
-    windShrines: store.windShrines,
-    smokeClouds: store.smokeClouds,
-    bearTraps: store.bearTraps,
-    airdropChests: store.airdropChests,
   };
+
+  if (includeStaticPayload) {
+    snapshot.bossArenas = store.bossArenas;
+    snapshot.difficultyConfig = store.difficultyConfig;
+    snapshot.droppedItems = store.droppedItems;
+    snapshot.explosivePods = store.explosivePods;
+    snapshot.windShrines = store.windShrines;
+    snapshot.smokeClouds = store.smokeClouds;
+    snapshot.bearTraps = store.bearTraps;
+    snapshot.airdropChests = store.airdropChests;
+  }
+
+  return snapshot;
 }
 
 /**
@@ -167,6 +152,8 @@ function buildHostWorldSnapshot(): WorldNetSnapshot {
 export function NetworkSync() {
   const lastPlayerSyncRef = useRef(0);
   const lastWorldSyncRef = useRef(0);
+  const lastFullSnapshotRef = useRef(0);
+  const lastPlayerCountRef = useRef(0);
   const lastPlayerSigRef = useRef('');
   const matchStartedAtRef = useRef(Date.now());
   const soloRecordedResetRef = useRef(-1);
@@ -233,9 +220,9 @@ export function NetworkSync() {
       store.respawnLocalCoopPlayer();
     }
 
-    // Adaptive Player State Sync: 20Hz (50ms) when moving/fighting, 4Hz (250ms) when completely idle
+    // Adaptive Player State Sync: 15Hz (66ms) when moving/fighting, 4Hz (250ms) when completely idle
     const elapsedPlayer = now - lastPlayerSyncRef.current;
-    if (elapsedPlayer >= 50) {
+    if (elapsedPlayer >= 66) {
       const pkt = buildLocalPlayerPacket(now);
       const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0},${pkt.damageDealt},${pkt.damageTaken}`;
       if (sig !== lastPlayerSigRef.current || elapsedPlayer >= 250) {
@@ -245,14 +232,15 @@ export function NetworkSync() {
       }
     }
 
-    // Adaptive Host World Snapshot: ~12Hz (82ms) when players present, ~5Hz (200ms) if solo in room
+    // Compact Host World Snapshot: 10Hz (100ms) delta snapshots + full keyframe every 2.5s or when player count changes
     const hasGuests = store.roomPlayers.length > 1;
-    const worldIntervalMs = hasGuests ? 82 : 220;
-    if (store.isHost && store.started && now - lastWorldSyncRef.current >= worldIntervalMs) {
+    if (store.isHost && store.started && hasGuests && now - lastWorldSyncRef.current >= 100) {
       lastWorldSyncRef.current = now;
-      if (hasGuests) {
-        multiplayerClient.sendWorldSnapshot(buildHostWorldSnapshot());
-      }
+      const rosterChanged = store.roomPlayers.length !== lastPlayerCountRef.current;
+      lastPlayerCountRef.current = store.roomPlayers.length;
+      const includeStatic = rosterChanged || now - lastFullSnapshotRef.current >= 2500;
+      if (includeStatic) lastFullSnapshotRef.current = now;
+      multiplayerClient.sendWorldSnapshot(buildHostWorldSnapshot(includeStatic));
     }
   };
 

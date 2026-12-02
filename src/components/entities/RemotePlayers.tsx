@@ -278,7 +278,13 @@ const RemoteWarden = memo(function RemoteWarden({
       </Html>
     </group>
   );
-});
+}, (prev, next) =>
+  prev.isPvp === next.isPvp &&
+  prev.meta.id === next.meta.id &&
+  prev.meta.name === next.meta.name &&
+  prev.meta.cloakColor === next.meta.cloakColor &&
+  prev.meta.isHost === next.meta.isHost
+);
 
 export function RemotePlayers() {
   const mode = useGameStore((s) => s.mode);

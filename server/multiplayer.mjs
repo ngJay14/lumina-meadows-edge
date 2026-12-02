@@ -5,6 +5,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   closeDatabase,
+  deleteClosedRoomFromDb,
   getDbStatus,
   getLeaderboard,
   getPlayerProfile,
@@ -17,6 +18,7 @@ import {
   recordCompletedMatch,
   registerUser,
   sanitizeProfileId,
+  upsertActiveRoom,
   upsertPlayerProfile,
 } from './db.mjs';
 
@@ -498,6 +500,19 @@ export function startMultiplayerServer(port = PORT) {
     };
   }
 
+  function syncActiveRoomToDb(room) {
+    const host = room.players.get(room.hostId);
+    void upsertActiveRoom({
+      roomCode: room.code,
+      hostName: host ? host.name : 'Warden',
+      roomMode: room.roomMode,
+      difficultyPreset: room.difficultyConfig?.preset ?? 'NORMAL',
+      playerCount: room.players.size,
+      started: room.started,
+      matchEnded: room.matchEnded,
+    });
+  }
+
   function persistRoomMatchAsync(room, { winnerId = null, winnerName = null, victory = false }) {
     if (room.matchRecorded) return;
     room.matchRecorded = true;
@@ -554,11 +569,12 @@ export function startMultiplayerServer(port = PORT) {
         leaderboard,
         room: serializeRoom(room),
       });
+      syncActiveRoomToDb(room);
       persistRoomMatchAsync(room, { winnerId, winnerName, victory: true });
     }
   }
 
-  function removePlayerFromRoom(client) {
+  function removePlayerFromRoom(client, reason = 'LEAVE') {
     if (!client.roomCode) return;
     const room = rooms.get(client.roomCode);
     client.roomCode = null;
@@ -569,6 +585,8 @@ export function startMultiplayerServer(port = PORT) {
       const aliveCount = Array.from(room.players.values()).filter((p) => p.alive).length;
       leaving.alive = false;
       leaving.deaths += 1;
+      leaving.deathCause =
+        reason === 'DISCONNECT' ? 'Mất kết nối giữa trận' : 'Rời phòng giữa trận';
       leaving.placement = aliveCount;
     }
 
@@ -578,6 +596,8 @@ export function startMultiplayerServer(port = PORT) {
 
     if (room.players.size === 0) {
       rooms.delete(room.code);
+      // Room has no members left -> delete room & transient room data from PostgreSQL immediately!
+      void deleteClosedRoomFromDb(room.code);
       return;
     }
 
@@ -588,13 +608,38 @@ export function startMultiplayerServer(port = PORT) {
       hostChanged = true;
     }
 
+    const leavingName = leaving?.name ?? 'Warden';
+    const nextHostName = room.players.get(room.hostId)?.name ?? 'Warden';
+    syncActiveRoomToDb(room);
+
     broadcastRoom(room, {
       type: 'PLAYER_LEFT',
       playerId: client.id,
-      playerName: leaving?.name ?? 'Warden',
+      playerName: leavingName,
+      reason,
       room: serializeRoom(room),
       hostChanged,
       newHostId: room.hostId,
+      newHostName: nextHostName,
+    });
+
+    // Also broadcast a clear room-wide system notice in Chat so nobody misses disconnects/leaves
+    const sysText =
+      reason === 'DISCONNECT'
+        ? hostChanged
+          ? `⚠️ ${leavingName} đã mất kết nối! ${nextHostName} trở thành Chủ phòng mới.`
+          : `⚠️ ${leavingName} đã mất kết nối khỏi phòng.`
+        : hostChanged
+        ? `🚪 ${leavingName} đã rời phòng. ${nextHostName} trở thành Chủ phòng mới.`
+        : `🚪 ${leavingName} đã rời phòng.`;
+    broadcastRoom(room, {
+      type: 'CHAT_MESSAGE',
+      id: `sys-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      senderId: 'SYSTEM',
+      senderName: 'Hệ thống',
+      cloakColor: reason === 'DISCONNECT' ? '#fb7185' : '#fbbf24',
+      text: sysText,
+      createdAt: Date.now(),
     });
 
     checkPvpWinner(room);
@@ -836,6 +881,7 @@ export function startMultiplayerServer(port = PORT) {
         (room.lastActivityAt && now - room.lastActivityAt > STALE_ROOM_IDLE_MS)
       ) {
         rooms.delete(code);
+        void deleteClosedRoomFromDb(code);
         markRoomListDirty();
       }
     }
@@ -1002,6 +1048,7 @@ export function startMultiplayerServer(port = PORT) {
           rooms.set(code, room);
           client.roomCode = code;
           markRoomListDirty();
+          syncActiveRoomToDb(room);
 
           if (msg.authToken && typeof msg.authToken === 'string') {
             void getUserBySessionToken(msg.authToken).then((authUser) => {
@@ -1081,6 +1128,7 @@ export function startMultiplayerServer(port = PORT) {
           room.lastActivityAt = now;
           client.roomCode = code;
           markRoomListDirty();
+          syncActiveRoomToDb(room);
 
           if (msg.authToken && typeof msg.authToken === 'string') {
             void getUserBySessionToken(msg.authToken).then((authUser) => {
@@ -1156,6 +1204,7 @@ export function startMultiplayerServer(port = PORT) {
           room.worldHalfSize = getWorldHalfSizeForPlayers(room.players.size);
           room.mapSeed = randomMapSeed(room.mapSeed);
           markRoomListDirty();
+          syncActiveRoomToDb(room);
 
           for (const p of room.players.values()) {
             p.alive = true;
@@ -1202,7 +1251,9 @@ export function startMultiplayerServer(port = PORT) {
           if (!room || room.roomMode !== 'COOP' || !room.started || room.hostId !== client.id) {
             break;
           }
+          room.matchEnded = true;
           room.lastActivityAt = now;
+          syncActiveRoomToDb(room);
           persistRoomMatchAsync(room, {
             winnerName: 'Đội Co-op',
             victory: true,
@@ -1380,7 +1431,7 @@ export function startMultiplayerServer(port = PORT) {
 
         case 'GAME_EVENT': {
           if (!client.roomCode) break;
-          if (!allowRate(client.rate, 'gevt', 60, 1000, now)) break;
+          if (!allowRate(client.rate, 'gevt', 140, 1000, now)) break;
           const room = rooms.get(client.roomCode);
           if (!room) break;
           room.lastActivityAt = now;
@@ -1420,7 +1471,7 @@ export function startMultiplayerServer(port = PORT) {
 
     ws.on('close', () => {
       onlineConnections = Math.max(0, onlineConnections - 1);
-      removePlayerFromRoom(client);
+      removePlayerFromRoom(client, 'DISCONNECT');
     });
   });
 

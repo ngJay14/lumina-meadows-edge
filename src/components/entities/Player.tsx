@@ -1366,18 +1366,25 @@ export function Player() {
         }
 
         if (store.mode === 'PVP') {
-          // PvP melee cleave against living rival players
+          // PvP melee cleave against living rival players (latency-compensated against both visual & targetPos)
           for (const rp of gameRefs.remotePlayers.values()) {
-            if (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD') continue;
-            if (getDomain(rp.currentPos.x, rp.currentPos.z) !== localDomain) {
+            if (!rp.alive || rp.playerState === 'DEAD') continue;
+            if (getDomain(rp.targetPos.x, rp.targetPos.z) !== localDomain) {
               continue;
             }
-            const dx = rp.currentPos.x - tr.x;
-            const dz = rp.currentPos.z - tr.z;
-            const dist = Math.hypot(dx, dz);
-            if (dist <= weapon.range + 0.85) {
+            const dxCur = rp.currentPos.x - tr.x;
+            const dzCur = rp.currentPos.z - tr.z;
+            const distCur = Math.hypot(dxCur, dzCur);
+            const dxTgt = rp.targetPos.x - tr.x;
+            const dzTgt = rp.targetPos.z - tr.z;
+            const distTgt = Math.hypot(dxTgt, dzTgt);
+            const useTgt = distTgt < distCur;
+            const dx = useTgt ? dxTgt : dxCur;
+            const dz = useTgt ? dzTgt : dzCur;
+            const dist = useTgt ? distTgt : distCur;
+            if (dist <= weapon.range + 1.15) {
               const dot = dist > 0.001 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-              if (dot > 0.12 || dist < 1.35) {
+              if (dot > 0.05 || dist < 1.65) {
                 const nx = dist > 0.001 ? dx / dist : fwdX;
                 const nz = dist > 0.001 ? dz / dist : fwdZ;
                 store.damageRemotePlayer(rp.id, weapon, comboMult, [nx, nz]);
