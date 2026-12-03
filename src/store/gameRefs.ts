@@ -106,6 +106,10 @@ export const gameRefs = {
   isDodgingLocal: false,
   isAttackingLocal: false,
   usingBowLocal: false,
+  comboStepLocal: 0,
+  attackCooldownUntil: 0,
+  attackCooldownDurationMs: 300,
+  lastHitStopAt: 0,
   isLockedInBossArena: false,
   lockedBossArenaId: null as string | null,
   localBushId: null as string | null,
@@ -217,9 +221,13 @@ export const gameRefs = {
   remotePlayers: new Map<string, RemotePlayerRuntime>(),
 };
 
-export function triggerHitStop(durationMs = 45): void {
+export function triggerHitStop(durationMs = 24): void {
   const now = performance.now();
-  gameRefs.hitStopUntil = Math.max(gameRefs.hitStopUntil, now + durationMs);
+  // Throttle hit-stop (min 360ms cooldown & max 26ms pause) so rapid melee combos NEVER feel like FPS drop!
+  if (now - gameRefs.lastHitStopAt < 360) return;
+  gameRefs.lastHitStopAt = now;
+  const clamped = Math.min(26, Math.max(12, durationMs));
+  gameRefs.hitStopUntil = Math.max(gameRefs.hitStopUntil, now + clamped);
 }
 
 export function triggerCameraShake(intensity: number, durationMs: number): void {

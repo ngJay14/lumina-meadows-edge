@@ -49,6 +49,54 @@ canvas {
   animation: phone-rotate-hint 2.4s ease-in-out infinite;
 }
 
+@keyframes hp-critical-flash {
+  0%,
+  100% {
+    opacity: 1;
+    filter: brightness(1.15);
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.9);
+  }
+  50% {
+    opacity: 0.42;
+    filter: brightness(1.65);
+    box-shadow: 0 0 18px rgba(251, 113, 133, 1);
+  }
+}
+
+.animate-hp-critical {
+  animation: hp-critical-flash 0.58s ease-in-out infinite;
+}
+
+@keyframes hp-card-alert {
+  0%,
+  100% {
+    border-color: rgba(239, 68, 68, 0.92);
+    box-shadow: 0 0 16px rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    border-color: rgba(254, 202, 202, 0.98);
+    box-shadow: 0 0 24px rgba(244, 63, 94, 0.85);
+  }
+}
+
+.animate-hp-card-alert {
+  animation: hp-card-alert 0.72s ease-in-out infinite;
+}
+
+@keyframes low-hp-vignette-pulse {
+  0%,
+  100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+.animate-low-hp-vignette {
+  animation: low-hp-vignette-pulse 0.85s ease-in-out infinite;
+}
+
 /* Stylized Low-Poly 3D Rendered UI Surfaces (from public/ui/*.png) */
 .ui-menu-board {
   background-image: url('/ui/menu_board.png');

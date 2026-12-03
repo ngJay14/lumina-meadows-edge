@@ -42,6 +42,8 @@ const RemoteWarden = memo(function RemoteWarden({
   // Cached DOM state refs to avoid 60Hz unnecessary style/text DOM mutations per player
   const lastCanSeeRef = useRef<boolean | null>(null);
   const lastHpPctRef = useRef(-1);
+  const lastHpToneRef = useRef('');
+  const lastLowHpRef = useRef<boolean | null>(null);
   const lastHpTextRef = useRef('');
   const lastLvRef = useRef(-1);
   const lastDownedTextRef = useRef<string | null>(null);
@@ -234,6 +236,26 @@ const RemoteWarden = memo(function RemoteWarden({
         lastHpPctRef.current = pct;
         hpBarRef.current.style.width = `${pct}%`;
       }
+      const nextTone = isPvp
+        ? pct <= 25
+          ? 'linear-gradient(90deg, #991b1b, #ef4444, #fda4af)'
+          : 'linear-gradient(90deg, #dc2626, #fb7185)'
+        : pct <= 25
+        ? 'linear-gradient(90deg, #b91c1c, #ef4444, #fb7185)'
+        : pct <= 35
+        ? 'linear-gradient(90deg, #c2410c, #f97316, #fb923c)'
+        : pct <= 60
+        ? 'linear-gradient(90deg, #d97706, #f59e0b, #facc15)'
+        : 'linear-gradient(90deg, #059669, #10b981, #a3e635)';
+      if (nextTone !== lastHpToneRef.current) {
+        lastHpToneRef.current = nextTone;
+        hpBarRef.current.style.background = nextTone;
+      }
+      const isCritLow = pct <= 25 && rp.hp > 0 && !isDowned;
+      if (isCritLow !== lastLowHpRef.current) {
+        lastLowHpRef.current = isCritLow;
+        hpBarRef.current.classList.toggle('animate-hp-critical', isCritLow);
+      }
     }
     if (hpTextRef.current) {
       const nextTxt = `${Math.max(0, Math.ceil(rp.hp))}/${rp.maxHp}`;
@@ -282,16 +304,20 @@ const RemoteWarden = memo(function RemoteWarden({
         animInputRef={animInputRef}
       />
 
-      <Html position={[0, IS_MOBILE_TOUCH ? 2.15 : 2.35, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
+      <Html position={[0, IS_MOBILE_TOUCH ? 2.72 : 2.52, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
         <div
           ref={nameplateRef}
-          className={`flex flex-col items-center gap-0.5 select-none ${
-            IS_MOBILE_TOUCH ? 'scale-75 origin-bottom' : ''
+          className={`flex flex-col items-center gap-0.5 select-none -translate-y-1/2 ${
+            IS_MOBILE_TOUCH ? 'pb-2.5' : 'pb-1.5'
           }`}
         >
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-950/85 border border-stone-700/80 text-[10px] font-semibold text-stone-100 whitespace-nowrap shadow">
+          <div
+            className={`flex items-center gap-1 rounded-md bg-stone-950/85 border border-stone-700/80 font-semibold text-stone-100 whitespace-nowrap shadow ${
+              IS_MOBILE_TOUCH ? 'px-1.5 py-0.5 text-[8px]' : 'px-2 py-0.5 text-[10px]'
+            }`}
+          >
             <span
-              className="w-2 h-2 rounded-full inline-block"
+              className={IS_MOBILE_TOUCH ? 'w-1.5 h-1.5 rounded-full inline-block' : 'w-2 h-2 rounded-full inline-block'}
               style={{ backgroundColor: meta.cloakColor }}
             />
             <span ref={lvSpanRef} className="text-amber-300 font-bold">
@@ -300,23 +326,28 @@ const RemoteWarden = memo(function RemoteWarden({
             <span>{meta.name}</span>
             {meta.isHost && <span className="text-amber-400">★</span>}
           </div>
-          <div className="w-20 h-2 rounded-full bg-stone-950/90 border border-stone-700 overflow-hidden relative">
+          <div
+            className={`rounded-full bg-stone-950/90 border border-stone-700 overflow-hidden relative ${
+              IS_MOBILE_TOUCH ? 'w-14 h-1.5' : 'w-20 h-2'
+            }`}
+          >
             <div
               ref={hpBarRef}
-              className={`h-full transition-all duration-100 ${
-                isPvp
-                  ? 'bg-gradient-to-r from-red-600 to-rose-400'
-                  : 'bg-gradient-to-r from-emerald-500 to-lime-400'
-              }`}
+              className="h-full transition-[width] duration-100"
               style={{
                 width: `${Math.max(0, Math.min(100, (meta.hp / Math.max(1, meta.maxHp)) * 100))}%`,
+                background: isPvp
+                  ? 'linear-gradient(90deg, #dc2626, #fb7185)'
+                  : 'linear-gradient(90deg, #059669, #10b981, #a3e635)',
               }}
             />
           </div>
           {isPvp && (
             <span
               ref={hpTextRef}
-              className="text-[9px] font-bold text-rose-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] leading-none"
+              className={`font-bold text-rose-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] leading-none ${
+                IS_MOBILE_TOUCH ? 'text-[7.5px]' : 'text-[9px]'
+              }`}
             >
               {meta.hp}/{meta.maxHp}
             </span>

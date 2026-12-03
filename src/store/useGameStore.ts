@@ -140,7 +140,7 @@ function pushImmediatePlayerState(state: GameStoreState): void {
     isAttacking: gameRefs.isAttackingLocal,
     usingBow: gameRefs.usingBowLocal,
     isDodging: gameRefs.isDodgingLocal,
-    comboStep: state.comboStep,
+    comboStep: gameRefs.comboStepLocal,
     hurtFlash: now < gameRefs.playerHurtFlashUntil,
     stealthBroken: now < gameRefs.stealthBrokenUntil,
     inStealth: Boolean(gameRefs.localBushId) && now >= gameRefs.stealthBrokenUntil,
@@ -4581,7 +4581,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
 
     if (item === 'SMOKE_BOMB') {
-      soundEngine.playDodge();
+      soundEngine.playSmokeBomb();
       const cloud = state.spawnSmokeCloud({
         x: Number(p.x.toFixed(2)),
         z: Number(p.z.toFixed(2)),
@@ -4673,7 +4673,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (!trap || trap.triggered) return;
     const now = performance.now();
 
-    soundEngine.playHit(true);
+    const lp = gameRefs.playerPosition;
+    if (
+      victimKind === 'LOCAL' ||
+      victimId === state.myPlayerId ||
+      Math.hypot(lp.x - trap.x, lp.z - trap.z) <= 28
+    ) {
+      soundEngine.playBearTrapSnap();
+    }
     set((s) => ({
       bearTraps: s.bearTraps.map((t) =>
         t.id === trapId ? { ...t, triggered: true, triggeredAt: now } : t
@@ -4749,7 +4756,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       durationMs: 700,
     };
     state.addMeshVfx(vfx);
-    soundEngine.playBossSlam();
+    soundEngine.playBombExplode();
     triggerCameraShake(0.42, 280);
 
     const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';

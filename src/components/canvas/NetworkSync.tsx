@@ -30,7 +30,7 @@ function buildLocalPlayerPacket(now: number) {
     isAttacking: gameRefs.isAttackingLocal,
     usingBow: gameRefs.usingBowLocal,
     isDodging: gameRefs.isDodgingLocal,
-    comboStep: store.comboStep,
+    comboStep: gameRefs.comboStepLocal,
     hurtFlash: now < gameRefs.playerHurtFlashUntil,
     stealthBroken: now < gameRefs.stealthBrokenUntil,
     inStealth: Boolean(gameRefs.localBushId) && now >= gameRefs.stealthBrokenUntil,

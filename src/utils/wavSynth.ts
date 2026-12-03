@@ -170,6 +170,43 @@ function synthVictoryBgm(): string {
   return encodeWavBlobUrl(buf);
 }
 
+function addFilteredNoise(
+  buf: Float32Array,
+  startSec: number,
+  durSec: number,
+  amp: number,
+  alphaStart: number,
+  alphaEnd: number,
+  highPass = false
+): void {
+  const startIdx = Math.floor(startSec * SAMPLE_RATE);
+  const count = Math.floor(durSec * SAMPLE_RATE);
+  let prev = 0;
+  let hpPrevIn = 0;
+  let hpPrevOut = 0;
+  for (let i = 0; i < count; i++) {
+    const idx = startIdx + i;
+    if (idx < 0 || idx >= buf.length) continue;
+    const t = i / Math.max(1, count);
+    const attack = Math.min(1, i / (SAMPLE_RATE * 0.015));
+    const decay = Math.pow(1 - t, 1.55);
+    const white = Math.random() * 2 - 1;
+    if (highPass) {
+      // Crisp 1-pole high-pass + gentle top-end taming for pressurized smoke hiss / metallic snap
+      const hp = 0.82 * (hpPrevOut + white - hpPrevIn);
+      hpPrevIn = white;
+      hpPrevOut = hp;
+      const alpha = alphaStart + (alphaEnd - alphaStart) * t;
+      prev = prev + alpha * (hp - prev);
+      buf[idx] += prev * amp * attack * decay;
+    } else {
+      const alpha = alphaStart + (alphaEnd - alphaStart) * t;
+      prev = prev + alpha * (white - prev);
+      buf[idx] += prev * amp * attack * decay;
+    }
+  }
+}
+
 export interface SynthBank {
   bgmMeadow: string;
   bgmBoss: string;
@@ -189,6 +226,9 @@ export interface SynthBank {
   bossSlam: string;
   victory: string;
   obstacle: string;
+  bombExplode: string;
+  smokeBomb: string;
+  bearTrapSnap: string;
 }
 
 export function createSynthBank(): SynthBank {
@@ -251,6 +291,40 @@ export function createSynthBank(): SynthBank {
     addTone(testChime, idx * 0.08, 0.42, f, f, 0.42, 'triangle')
   );
 
+  // Bomb Explosion: sharp detonation crack + deep sub-bass boom + rumbling shockwave debris
+  const bombExplode = makeSamples(0.82);
+  addTone(bombExplode, 0, 0.065, 560, 72, 0.48, 'saw');
+  addTone(bombExplode, 0.008, 0.68, 145, 22, 0.88, 'sine');
+  addTone(bombExplode, 0.015, 0.48, 96, 30, 0.32, 'saw');
+  addFilteredNoise(bombExplode, 0, 0.14, 0.92, 0.72, 0.25, false);
+  addFilteredNoise(bombExplode, 0.03, 0.76, 0.78, 0.24, 0.04, false);
+
+  // Smoke Bomb: hollow canister pop + pressurized billowing gas hiss ("POP-PSSSSSHHH!")
+  const smokeBomb = makeSamples(0.68);
+  addTone(smokeBomb, 0, 0.085, 520, 145, 0.48, 'triangle');
+  addTone(smokeBomb, 0.01, 0.11, 210, 78, 0.34, 'sine');
+  addFilteredNoise(smokeBomb, 0.025, 0.62, 0.82, 0.75, 0.22, true);
+  addFilteredNoise(smokeBomb, 0.04, 0.48, 0.32, 0.28, 0.09, false);
+
+  // Bear Trap Snap: spring click + heavy iron jaws slamming shut + resonant metallic steel clang
+  const bearTrapSnap = makeSamples(0.42);
+  addTone(bearTrapSnap, 0, 0.024, 2900, 1150, 0.44, 'triangle');
+  addTone(bearTrapSnap, 0.016, 0.11, 225, 48, 0.76, 'sine');
+  addTone(bearTrapSnap, 0.016, 0.09, 340, 88, 0.42, 'saw');
+  addFilteredNoise(bearTrapSnap, 0.014, 0.075, 0.86, 0.88, 0.35, true);
+  // Inharmonic metallic jaw ring partials
+  [1185, 1790, 2490, 3260].forEach((freq, idx) => {
+    addTone(
+      bearTrapSnap,
+      0.018,
+      0.34 - idx * 0.045,
+      freq,
+      freq * 0.96,
+      0.24 - idx * 0.038,
+      idx % 2 === 0 ? 'triangle' : 'sine'
+    );
+  });
+
   return {
     bgmMeadow: synthMeadowBgm(),
     bgmBoss: synthBossBgm(),
@@ -270,5 +344,8 @@ export function createSynthBank(): SynthBank {
     bossSlam: encodeWavBlobUrl(bossSlam),
     victory: encodeWavBlobUrl(victory),
     obstacle: encodeWavBlobUrl(obstacle),
+    bombExplode: encodeWavBlobUrl(bombExplode),
+    smokeBomb: encodeWavBlobUrl(smokeBomb),
+    bearTrapSnap: encodeWavBlobUrl(bearTrapSnap),
   };
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Backpack,
@@ -1269,6 +1269,54 @@ function SpectatorDeck() {
   );
 }
 
+const DesktopMeleeLiveOverlay = memo(function DesktopMeleeLiveOverlay() {
+  const maskRef = useRef<HTMLDivElement>(null);
+  const comboRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    let lastPct = -1;
+    let lastCombo = -1;
+    const id = setInterval(() => {
+      const nowTs = performance.now();
+      const rem = Math.max(0, gameRefs.attackCooldownUntil - nowTs);
+      const pct =
+        rem > 0
+          ? Math.round(Math.max(0, Math.min(100, (rem / Math.max(1, gameRefs.attackCooldownDurationMs)) * 100)))
+          : 0;
+      if (maskRef.current && pct !== lastPct) {
+        lastPct = pct;
+        maskRef.current.style.height = `${pct}%`;
+      }
+      const c = gameRefs.comboStepLocal;
+      if (comboRef.current && c !== lastCombo) {
+        lastCombo = c;
+        if (c > 0) {
+          comboRef.current.style.display = 'inline';
+          comboRef.current.textContent = `x${c}`;
+        } else {
+          comboRef.current.style.display = 'none';
+        }
+      }
+    }, 60);
+    return () => clearInterval(id);
+  }, []);
+
+  return (
+    <>
+      <div
+        ref={maskRef}
+        className="absolute inset-x-0 bottom-0 bg-stone-950/75 pointer-events-none"
+        style={{ height: '0%' }}
+      />
+      <span
+        ref={comboRef}
+        style={{ display: 'none' }}
+        className="absolute -top-0.5 -right-0.5 px-1.5 py-0.2 rounded-bl-lg bg-amber-500 text-stone-950 text-[9px] font-extrabold z-10"
+      />
+    </>
+  );
+});
+
 export function HUD() {
   const { isTouchDevice, isCompactLandscape } = useMobileEnv();
   const started = useGameStore((s) => s.started);
@@ -1288,17 +1336,14 @@ export function HUD() {
   const lastLevelReached = useGameStore((s) => s.lastLevelReached);
   const dodgeCooldownUntil = useGameStore((s) => s.dodgeCooldownUntil);
   const dodgeCooldownDurationMs = useGameStore((s) => s.dodgeCooldownDurationMs);
-  const attackCooldownUntil = useGameStore((s) => s.attackCooldownUntil);
-  const attackCooldownDurationMs = useGameStore((s) => s.attackCooldownDurationMs);
   const bowCooldownUntil = useGameStore((s) => s.bowCooldownUntil);
   const bowCooldownDurationMs = useGameStore((s) => s.bowCooldownDurationMs);
   const weaponArtCooldownUntil = useGameStore((s) => s.weaponArtCooldownUntil);
   const weaponArtCooldownDurationMs = useGameStore((s) => s.weaponArtCooldownDurationMs);
   const arrowRegenStartedAt = useGameStore((s) => s.arrowRegenStartedAt);
   const arrowRegenDurationMs = useGameStore((s) => s.arrowRegenDurationMs);
-  const comboStep = useGameStore((s) => s.comboStep);
   const playerName = useGameStore((s) => s.playerName);
-  const playerState = useGameStore((s) => s.playerState);
+  const isPlayerDowned = useGameStore((s) => s.playerState === 'DOWNED');
   const mode = useGameStore((s) => s.mode);
   const roomPlayers = useGameStore((s) => s.roomPlayers);
   const inStealthBush = useGameStore((s) => s.inStealthBush);
@@ -1370,7 +1415,6 @@ export function HUD() {
     (anyAwakenedBoss ||
       isRegenArrow ||
       dodgeCooldownUntil > now ||
-      attackCooldownUntil > now ||
       bowCooldownUntil > now ||
       weaponArtCooldownUntil > now ||
       stealthBrokenUntil > now ||
@@ -1390,7 +1434,6 @@ export function HUD() {
   }, [
     started,
     dodgeCooldownUntil,
-    attackCooldownUntil,
     bowCooldownUntil,
     weaponArtCooldownUntil,
     arrowRegenStartedAt,
@@ -1470,12 +1513,6 @@ export function HUD() {
     ? 100
     : Math.max(0, Math.min(100, (1 - dodgeRemMs / Math.max(1, dodgeCooldownDurationMs)) * 100));
 
-  const meleeRemMs = Math.max(0, attackCooldownUntil - now);
-  const meleeCdPct =
-    meleeRemMs > 0
-      ? Math.max(0, Math.min(100, (meleeRemMs / Math.max(1, attackCooldownDurationMs)) * 100))
-      : 0;
-
   const bowShotRemMs = Math.max(0, bowCooldownUntil - now);
   const bowShotCdPct =
     bowShotRemMs > 0
@@ -1518,17 +1555,54 @@ export function HUD() {
 
   const alivePlayersCount = roomPlayers.filter((p) => p.alive).length;
 
+  // Dynamic HP% color tiers + Critical Low-HP alert (<= 25% HP while alive)
+  const isCriticalLowHp =
+    hpPct <= 25 &&
+    player.currentHp > 0 &&
+    !isSpectating &&
+    !pvpMatchEnded &&
+    !isPlayerDowned;
+
+  const hpBarGradientCls =
+    hpPct <= 25
+      ? 'from-red-700 via-red-500 to-rose-400'
+      : hpPct <= 35
+      ? 'from-orange-600 via-orange-500 to-amber-400'
+      : hpPct <= 60
+      ? 'from-amber-600 via-amber-500 to-yellow-400'
+      : 'from-emerald-600 via-emerald-500 to-lime-400';
+
+  const hpTextColorCls =
+    hpPct <= 25
+      ? 'text-rose-300'
+      : hpPct <= 35
+      ? 'text-orange-200'
+      : hpPct <= 60
+      ? 'text-amber-200'
+      : 'text-emerald-200';
+
   return (
     <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between safe-area-hud p-2 sm:p-3 xl:p-4">
+      {/* Subtle Crimson Peripheral Vignette when HP is Critically Low (<= 25%) */}
+      {isCriticalLowHp && (
+        <div
+          className="fixed inset-0 pointer-events-none z-0 animate-low-hp-vignette"
+          style={{
+            background:
+              'radial-gradient(ellipse at center, rgba(220,38,38,0) 56%, rgba(185,28,28,0.28) 84%, rgba(153,27,27,0.58) 100%)',
+          }}
+        />
+      )}
+
       {/* TOP BAR */}
-      <div className="flex items-start justify-between gap-2 lg:gap-3">
+      <div className="relative z-10 flex items-start justify-between gap-2 lg:gap-3">
         {/* Top-Left: Level Badge, HP, EXP, Embers + Party/PvP Roster Panel */}
         <div className="shrink-0">
           <div
             data-tour="player-vitals"
-            className={`bg-stone-950/90 border border-amber-500/35 rounded-xl shadow-xl ${
-              isCompactLandscape ? 'w-48 p-2' : 'w-52 md:w-60 xl:w-72 p-2 xl:p-3'
-            }`}
+            className={`bg-stone-950/90 border rounded-xl shadow-xl transition-colors ${
+              isCriticalLowHp ? 'animate-hp-card-alert border-red-500' : 'border-amber-500/35'
+            } ${isCompactLandscape ? 'w-48 p-2' : 'w-52 md:w-60 xl:w-72 p-2 xl:p-3'}`}
           >
             <div className={`flex items-center ${isCompactLandscape ? 'gap-2' : 'gap-2 xl:gap-3'}`}>
               {/* LV. X Badge */}
@@ -1555,17 +1629,25 @@ export function HUD() {
                   <span className="font-semibold text-stone-200 tracking-wide truncate">
                     {mode === 'COOP' || mode === 'PVP' ? playerName : 'WARDEN'}
                   </span>
-                  <span className="font-mono font-bold text-rose-200 shrink-0">
+                  <span
+                    className={`font-mono font-bold shrink-0 ${hpTextColorCls} ${
+                      isCriticalLowHp ? 'animate-hp-critical' : ''
+                    }`}
+                  >
                     {player.currentHp}/{player.maxHp}
                   </span>
                 </div>
                 <div
-                  className={`w-full rounded-full bg-stone-900 border border-stone-700 overflow-hidden shadow-inner ${
-                    isCompactLandscape ? 'h-2.5' : 'h-3.5'
-                  }`}
+                  className={`w-full rounded-full bg-stone-900 border overflow-hidden shadow-inner transition-colors ${
+                    isCriticalLowHp
+                      ? 'border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.85)]'
+                      : 'border-stone-700'
+                  } ${isCompactLandscape ? 'h-2.5' : 'h-3.5'}`}
                 >
                   <div
-                    className="h-full bg-gradient-to-r from-red-700 via-red-500 to-rose-400 transition-all duration-150"
+                    className={`h-full bg-gradient-to-r transition-all duration-150 ${hpBarGradientCls} ${
+                      isCriticalLowHp ? 'animate-hp-critical' : ''
+                    }`}
                     style={{ width: `${hpPct}%` }}
                   />
                 </div>
@@ -1588,6 +1670,27 @@ export function HUD() {
                 </div>
               </div>
             </div>
+
+            {/* Critical Low-HP Warning Strip */}
+            {isCriticalLowHp && (
+              <div
+                className={`mt-1.5 flex items-center justify-between gap-1 rounded-lg bg-red-950/90 border border-red-400/80 text-rose-100 font-extrabold animate-hp-critical ${
+                  isCompactLandscape ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-1 text-[10px]'
+                }`}
+              >
+                <span className="flex items-center gap-1 whitespace-nowrap">
+                  <AlertTriangle className="w-3 h-3 text-rose-300 shrink-0" />
+                  {tr(language, 'MÁU NGUY HIỂM!', 'CRITICAL HP!')}
+                </span>
+                <span className="font-mono text-amber-200 whitespace-nowrap">
+                  {player.potions > 0
+                    ? isTouchDevice
+                      ? tr(language, `Hồi máu (${player.potions})`, `Heal (${player.potions})`)
+                      : tr(language, `[Q] Hồi (${player.potions})`, `[Q] Heal (${player.potions})`)
+                    : `${Math.round(hpPct)}%`}
+                </span>
+              </div>
+            )}
 
             {/* Embers & Quick Combat Stats */}
             {!isCompactLandscape && (
@@ -2095,7 +2198,7 @@ export function HUD() {
       )}
 
       {/* Co-op Local Player DOWNED Bleedout Banner */}
-      {playerState === 'DOWNED' && downedRemMs > 0 && (
+      {isPlayerDowned && downedRemMs > 0 && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 pointer-events-none z-30 w-80 bg-rose-950/95 border-2 border-rose-400 rounded-xl px-4 py-2.5 text-center shadow-2xl">
           <div className="flex items-center justify-center gap-1.5 text-rose-200 font-display font-extrabold text-sm">
             <HeartPulse className="w-4 h-4 text-rose-400 animate-pulse" />
@@ -2430,19 +2533,14 @@ export function HUD() {
             )}
 
             <div className="flex items-center gap-1 lg:gap-1.5 xl:gap-2.5 bg-stone-950/90 border-2 border-amber-700/60 rounded-2xl p-1.5 xl:p-2 shadow-2xl">
-              {/* Slot 1: Equipped Melee + Cooldown Sweep */}
+              {/* Slot 1: Equipped Melee + Ref-driven Cooldown Sweep & Combo Badge (0 HUD re-renders!) */}
               <div
                 data-tour="skill-melee"
                 className="relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden"
                 style={{ borderColor: meleeColor }}
                 title={`${getWeaponDisplayName(player.equippedMelee)} (+${player.equippedMelee.damageBonus} ATK)`}
               >
-                {meleeCdPct > 0 && (
-                  <div
-                    className="absolute inset-x-0 bottom-0 bg-stone-950/75 pointer-events-none"
-                    style={{ height: `${meleeCdPct}%` }}
-                  />
-                )}
+                <DesktopMeleeLiveOverlay />
                 <Sword className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
                 <span className="text-[8px] xl:text-[9px] text-stone-200 font-semibold truncate w-full text-center mt-0.5 xl:mt-1 relative z-10">
                   {player.equippedMelee.name.split(' ')[0]}
@@ -2453,11 +2551,6 @@ export function HUD() {
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
                   LMB
                 </span>
-                {comboStep > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 px-1.5 py-0.2 rounded-bl-lg bg-amber-500 text-stone-950 text-[9px] font-extrabold z-10">
-                    x{comboStep}
-                  </span>
-                )}
               </div>
 
               {/* Slot 2: Equipped Bow + Arrow Count */}

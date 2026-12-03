@@ -496,14 +496,16 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
 
       {enemy.hp < enemy.maxHp && (
         <Html
-          position={[0, enemy.kind === 'WISP' ? (IS_MOBILE_TOUCH ? 1.95 : 2.15) : (IS_MOBILE_TOUCH ? 1.38 : 1.55), 0]}
+          position={[0, enemy.kind === 'WISP' ? (IS_MOBILE_TOUCH ? 2.42 : 2.28) : (IS_MOBILE_TOUCH ? 1.88 : 1.72), 0]}
           center
           zIndexRange={[10, 0]}
           style={{ pointerEvents: 'none' }}
         >
           <div
             ref={hpBarWrapRef}
-            className={`flex flex-col items-center ${IS_MOBILE_TOUCH ? 'w-11 gap-0' : 'w-20 gap-0.5'}`}
+            className={`flex flex-col items-center -translate-y-1/2 ${
+              IS_MOBILE_TOUCH ? 'w-12 gap-0 pb-1.5' : 'w-20 gap-0.5 pb-1'
+            }`}
           >
             <div
               className={`font-semibold text-stone-100 whitespace-nowrap leading-none flex items-center gap-0.5 ${

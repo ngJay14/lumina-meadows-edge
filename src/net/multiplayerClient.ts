@@ -16,6 +16,7 @@ import { gameRefs } from '../store/gameRefs';
 import { useGameStore } from '../store/useGameStore';
 import { isPointInBossArena, isPointInSpecificBossArena, PLAYER_SPAWN } from '../data/worldLayout';
 import { getOrCreateProfileId, getStoredAuthToken } from './dbClient';
+import { soundEngine } from '../utils/audio';
 
 export const CLOAK_PRESETS = [
   { name: 'Crimson', hex: '#b83227' },
@@ -928,24 +929,38 @@ class MultiplayerClient {
       }
 
       case 'MESH_VFX': {
+        const vfxKind = payload.kind as import('../types/game').MeshVfxKind;
+        const pos = payload.position as [number, number, number];
         store.addMeshVfx({
-          kind: payload.kind as import('../types/game').MeshVfxKind,
-          position: payload.position as [number, number, number],
+          kind: vfxKind,
+          position: pos,
           yaw: Number(payload.yaw ?? 0),
           scale: Number(payload.scale ?? 1),
           durationMs: Number(payload.durationMs ?? 600),
         });
+        if (vfxKind === 'BLIGHT_EXPLOSION' && Array.isArray(pos)) {
+          const lp = gameRefs.playerPosition;
+          if (Math.hypot(lp.x - Number(pos[0] ?? 0), lp.z - Number(pos[2] ?? 0)) <= 32) {
+            soundEngine.playBombExplode();
+          }
+        }
         break;
       }
 
       case 'USE_SMOKE_BOMB': {
+        const sx = Number(payload.x ?? 0);
+        const sz = Number(payload.z ?? 0);
         store.spawnSmokeCloud({
           id: payload.id ? String(payload.id) : undefined,
-          x: Number(payload.x ?? 0),
-          z: Number(payload.z ?? 0),
+          x: sx,
+          z: sz,
           radius: Number(payload.radius ?? 3.2),
           durationMs: Number(payload.durationMs ?? 5000),
         });
+        const lp = gameRefs.playerPosition;
+        if (Math.hypot(lp.x - sx, lp.z - sz) <= 26) {
+          soundEngine.playSmokeBomb();
+        }
         break;
       }
 

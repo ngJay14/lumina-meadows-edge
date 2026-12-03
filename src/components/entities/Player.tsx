@@ -51,14 +51,17 @@ export function Player() {
   // Zero-re-render DOM refs for local player's overhead Level & HP bar
   const overheadWrapRef = useRef<HTMLDivElement>(null);
   const overheadLvRef = useRef<HTMLSpanElement>(null);
+  const overheadHpTrackRef = useRef<HTMLDivElement>(null);
   const overheadHpBarRef = useRef<HTMLDivElement>(null);
   const overheadHpTextRef = useRef<HTMLSpanElement>(null);
+  const overheadLowHpWarnRef = useRef<HTMLDivElement>(null);
   const overheadExpBarRef = useRef<HTMLDivElement>(null);
   const lastOverheadVisibleRef = useRef<boolean | null>(null);
   const lastOverheadLvRef = useRef(-1);
   const lastOverheadHpPctRef = useRef(-1);
   const lastOverheadHpTextRef = useRef('');
   const lastOverheadHpToneRef = useRef('');
+  const lastOverheadLowHpRef = useRef<boolean | null>(null);
   const lastOverheadExpPctRef = useRef(-1);
 
   const equippedMelee = useGameStore((s) => s.player.equippedMelee);
@@ -128,6 +131,8 @@ export function Player() {
     dodgeUntilRef.current = 0;
     gameRefs.isInvincible = false;
     gameRefs.isDodgingLocal = false;
+    gameRefs.comboStepLocal = 0;
+    gameRefs.attackCooldownUntil = 0;
     gameRefs.isAttackingLocal = false;
     gameRefs.usingBowLocal = false;
     gameRefs.isLockedInBossArena = false;
@@ -234,7 +239,7 @@ export function Player() {
     if (
       now < dodgeUntilRef.current ||
       now < castLockUntilRef.current ||
-      now < store.attackCooldownUntil
+      now < gameRefs.attackCooldownUntil
     ) {
       return;
     }
@@ -263,11 +268,12 @@ export function Player() {
     attackActiveRef.current = true;
     attackHitAppliedRef.current = false;
 
-    store.setComboStep(nextStep);
-    store.setPlayerState('ATTACK_MELEE');
     const meleeCdMs = Math.round(swingDuration * 1000 * 0.92);
-    castLockUntilRef.current = now + Math.round(swingDuration * 1000 * 0.65);
-    store.setAttackCooldown(now + meleeCdMs, meleeCdMs);
+    castLockUntilRef.current = now + Math.round(swingDuration * 1000 * 0.72);
+    // Keep high-frequency melee cooldown & combo in mutable gameRefs -> ZERO React/HUD re-renders on sword spam!
+    gameRefs.comboStepLocal = nextStep;
+    gameRefs.attackCooldownUntil = now + meleeCdMs;
+    gameRefs.attackCooldownDurationMs = meleeCdMs;
 
     soundEngine.playSwordSwing(nextStep);
     const slashPayload = {
@@ -803,7 +809,7 @@ export function Player() {
       const s = useGameStore.getState();
       const nowTs = performance.now();
       if (nowTs < dodgeUntilRef.current || nowTs < castLockUntilRef.current) return false;
-      if (kind === 'MELEE') return nowTs >= s.attackCooldownUntil;
+      if (kind === 'MELEE') return nowTs >= gameRefs.attackCooldownUntil;
       if (kind === 'BOW') {
         return nowTs >= bowCooldownUntilRef.current && nowTs >= s.bowCooldownUntil && s.player.arrows > 0;
       }
@@ -1123,6 +1129,7 @@ export function Player() {
         const hpPct = Math.round(
           Math.max(0, Math.min(100, (pl.currentHp / Math.max(1, pl.maxHp)) * 100))
         );
+        const isCriticalLow = hpPct <= 25 && pl.currentHp > 0;
         if (overheadHpBarRef.current) {
           if (hpPct !== lastOverheadHpPctRef.current) {
             lastOverheadHpPctRef.current = hpPct;
@@ -1130,13 +1137,32 @@ export function Player() {
           }
           const hpTone =
             hpPct <= 25
-              ? 'linear-gradient(90deg, #dc2626, #fb7185)'
-              : hpPct <= 50
-              ? 'linear-gradient(90deg, #d97706, #facc15)'
-              : 'linear-gradient(90deg, #10b981, #a3e635)';
+              ? 'linear-gradient(90deg, #b91c1c, #ef4444, #fb7185)'
+              : hpPct <= 35
+              ? 'linear-gradient(90deg, #c2410c, #f97316, #fb923c)'
+              : hpPct <= 60
+              ? 'linear-gradient(90deg, #d97706, #f59e0b, #facc15)'
+              : 'linear-gradient(90deg, #059669, #10b981, #a3e635)';
           if (hpTone !== lastOverheadHpToneRef.current) {
             lastOverheadHpToneRef.current = hpTone;
             overheadHpBarRef.current.style.background = hpTone;
+          }
+        }
+        if (isCriticalLow !== lastOverheadLowHpRef.current) {
+          lastOverheadLowHpRef.current = isCriticalLow;
+          if (overheadHpBarRef.current) {
+            overheadHpBarRef.current.classList.toggle('animate-hp-critical', isCriticalLow);
+          }
+          if (overheadHpTrackRef.current) {
+            overheadHpTrackRef.current.style.borderColor = isCriticalLow
+              ? 'rgba(248, 113, 113, 0.95)'
+              : 'rgba(68, 64, 60, 0.9)';
+            overheadHpTrackRef.current.style.boxShadow = isCriticalLow
+              ? '0 0 8px rgba(239, 68, 68, 0.85)'
+              : '';
+          }
+          if (overheadLowHpWarnRef.current) {
+            overheadLowHpWarnRef.current.style.display = isCriticalLow ? 'inline-flex' : 'none';
           }
         }
         if (overheadHpTextRef.current) {
@@ -1810,9 +1836,9 @@ export function Player() {
           animInputRef={animInputRef}
         />
 
-        {/* Local Player Overhead Level, HP & EXP Micro-Bar (ref-driven, zero React re-renders) */}
+        {/* Local Player Overhead Level, HP & EXP Micro-Bar (anchored strictly ABOVE head so it never occludes character on mobile) */}
         <Html
-          position={[0, IS_MOBILE_TOUCH ? 2.15 : 2.38, 0]}
+          position={[0, IS_MOBILE_TOUCH ? 2.75 : 2.55, 0]}
           center
           zIndexRange={[12, 0]}
           style={{ pointerEvents: 'none' }}
@@ -1820,11 +1846,25 @@ export function Player() {
           <div
             ref={overheadWrapRef}
             style={{ display: 'none' }}
-            className={`flex flex-col items-center gap-0.5 select-none ${
-              IS_MOBILE_TOUCH ? 'scale-75 origin-bottom' : ''
+            className={`flex flex-col items-center gap-0.5 select-none -translate-y-1/2 ${
+              IS_MOBILE_TOUCH ? 'pb-2.5' : 'pb-1.5'
             }`}
           >
-            <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-stone-950/82 border border-amber-400/45 text-[9px] leading-none whitespace-nowrap shadow">
+            <div
+              ref={overheadLowHpWarnRef}
+              style={{ display: 'none' }}
+              className={`items-center gap-0.5 rounded-full bg-red-600/95 border border-rose-200 font-extrabold text-white whitespace-nowrap animate-hp-critical shadow-[0_0_8px_rgba(239,68,68,0.9)] ${
+                IS_MOBILE_TOUCH ? 'px-1 py-0 text-[7px] leading-tight' : 'px-1.5 py-0.5 text-[8px] leading-none'
+              }`}
+            >
+              <span>⚠</span>
+              <span>LOW HP</span>
+            </div>
+            <div
+              className={`flex items-center rounded bg-stone-950/82 border border-amber-400/45 leading-none whitespace-nowrap shadow ${
+                IS_MOBILE_TOUCH ? 'gap-1 px-1 py-0.5 text-[7.5px]' : 'gap-1.5 px-1.5 py-0.5 text-[9px]'
+              }`}
+            >
               <span ref={overheadLvRef} className="font-mono font-extrabold text-amber-300">
                 LV.1
               </span>
@@ -1832,17 +1872,26 @@ export function Player() {
                 100/100
               </span>
             </div>
-            <div className="w-20 h-2 rounded-full bg-stone-950/90 border border-stone-700/90 overflow-hidden shadow">
+            <div
+              ref={overheadHpTrackRef}
+              className={`rounded-full bg-stone-950/90 border border-stone-700/90 overflow-hidden shadow ${
+                IS_MOBILE_TOUCH ? 'w-14 h-1.5' : 'w-20 h-2'
+              }`}
+            >
               <div
                 ref={overheadHpBarRef}
                 className="h-full transition-[width] duration-75"
                 style={{
                   width: '100%',
-                  background: 'linear-gradient(90deg, #10b981, #a3e635)',
+                  background: 'linear-gradient(90deg, #059669, #10b981, #a3e635)',
                 }}
               />
             </div>
-            <div className="w-20 h-[3px] rounded-full bg-stone-950/85 overflow-hidden">
+            <div
+              className={`rounded-full bg-stone-950/85 overflow-hidden ${
+                IS_MOBILE_TOUCH ? 'w-14 h-[2px]' : 'w-20 h-[3px]'
+              }`}
+            >
               <div
                 ref={overheadExpBarRef}
                 className="h-full bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-[width] duration-150"
