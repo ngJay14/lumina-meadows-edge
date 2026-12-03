@@ -331,6 +331,7 @@ class MultiplayerClient {
         const spawn = spawnFromRoom
           ? new THREE.Vector3(...spawnFromRoom)
           : new THREE.Vector3(PLAYER_SPAWN[0] + offsetX, PLAYER_SPAWN[1], PLAYER_SPAWN[2] + 1.2);
+        const initTs = performance.now();
         gameRefs.remotePlayers.set(p.id, {
           id: p.id,
           name: p.name,
@@ -339,7 +340,16 @@ class MultiplayerClient {
           currentPos: spawn.clone(),
           velX: 0,
           velZ: 0,
-          receivedAt: performance.now(),
+          receivedAt: initTs,
+          snapshots: Array.from({ length: 6 }, () => ({
+            x: spawn.x,
+            y: spawn.y,
+            z: spawn.z,
+            yaw: Math.PI,
+            t: initTs,
+          })),
+          snapHead: 0,
+          snapCount: 1,
           targetYaw: Math.PI,
           currentYaw: Math.PI,
           playerState: 'IDLE',
@@ -641,6 +651,7 @@ class MultiplayerClient {
 
         let rp = gameRefs.remotePlayers.get(pid);
         if (!rp) {
+          const initYaw = Number(msg.yaw ?? Math.PI);
           rp = {
             id: pid,
             name: String(msg.name ?? 'Warden'),
@@ -650,7 +661,16 @@ class MultiplayerClient {
             velX: vel ? Number(vel[0] ?? 0) : 0,
             velZ: vel ? Number(vel[1] ?? 0) : 0,
             receivedAt: nowRecv,
-            targetYaw: Number(msg.yaw ?? Math.PI),
+            snapshots: Array.from({ length: 6 }, () => ({
+              x: pos[0],
+              y: pos[1],
+              z: pos[2],
+              yaw: initYaw,
+              t: nowRecv,
+            })),
+            snapHead: 0,
+            snapCount: 1,
+            targetYaw: initYaw,
             currentYaw: Number(msg.yaw ?? Math.PI),
             playerState: (msg.playerState as PlayerState) ?? 'IDLE',
             hp: Number(msg.hp ?? 100),
@@ -689,6 +709,16 @@ class MultiplayerClient {
           rp.velZ = vel ? Number(vel[1] ?? 0) : 0;
           rp.receivedAt = nowRecv;
           rp.targetYaw = Number(msg.yaw ?? rp.targetYaw);
+          // Push into pre-allocated 6-slot snapshot ring buffer (zero GC allocations!)
+          const nextHead = (rp.snapHead + 1) % rp.snapshots.length;
+          const snapSlot = rp.snapshots[nextHead];
+          snapSlot.x = pos[0];
+          snapSlot.y = pos[1];
+          snapSlot.z = pos[2];
+          snapSlot.yaw = rp.targetYaw;
+          snapSlot.t = nowRecv;
+          rp.snapHead = nextHead;
+          if (rp.snapCount < rp.snapshots.length) rp.snapCount += 1;
           rp.playerState = (msg.playerState as PlayerState) ?? rp.playerState;
           const nowTs = performance.now();
           const incomingHp = Number(msg.hp ?? rp.hp);

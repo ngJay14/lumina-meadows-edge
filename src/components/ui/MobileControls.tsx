@@ -59,6 +59,10 @@ export function MobileControls() {
   const language = useGameStore((s) => s.language);
 
   const padRef = useRef<HTMLDivElement>(null);
+  const knobRef = useRef<HTMLDivElement>(null);
+  const aimDotArtRef = useRef<HTMLDivElement>(null);
+  const aimDotBowRef = useRef<HTMLDivElement>(null);
+  const aimDotMeleeRef = useRef<HTMLDivElement>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const aimPointerRef = useRef<{
     pointerId: number;
@@ -66,13 +70,35 @@ export function MobileControls() {
     cx: number;
     cy: number;
   } | null>(null);
-  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [aimDragUi, setAimDragUi] = useState<{
-    kind: 'MELEE' | 'BOW' | 'ART';
-    dx: number;
-    dy: number;
-  } | null>(null);
   const [now, setNow] = useState(performance.now());
+
+  const setKnobVisual = (x: number, y: number) => {
+    if (knobRef.current) {
+      knobRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  };
+
+  const setAimDotVisual = (
+    kind: 'MELEE' | 'BOW' | 'ART' | null,
+    dx = 0,
+    dy = 0
+  ) => {
+    const map: Record<'MELEE' | 'BOW' | 'ART', HTMLDivElement | null> = {
+      ART: aimDotArtRef.current,
+      BOW: aimDotBowRef.current,
+      MELEE: aimDotMeleeRef.current,
+    };
+    (['ART', 'BOW', 'MELEE'] as const).forEach((k) => {
+      const el = map[k];
+      if (!el) return;
+      if (k === kind) {
+        el.style.display = 'block';
+        el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      } else {
+        el.style.display = 'none';
+      }
+    });
+  };
 
   const visible =
     isTouchDevice &&
@@ -102,8 +128,8 @@ export function MobileControls() {
       resetMobileJoystick();
       activePointerIdRef.current = null;
       aimPointerRef.current = null;
-      setKnobOffset({ x: 0, y: 0 });
-      setAimDragUi(null);
+      setKnobVisual(0, 0);
+      setAimDotVisual(null);
       return;
     }
     setNow(performance.now());
@@ -125,16 +151,21 @@ export function MobileControls() {
   }, [hasActiveTimers]);
 
   useEffect(() => {
-    const onBlur = () => {
+    const resetAllTouch = () => {
       resetMobileJoystick();
       activePointerIdRef.current = null;
       aimPointerRef.current = null;
-      setKnobOffset({ x: 0, y: 0 });
-      setAimDragUi(null);
+      setKnobVisual(0, 0);
+      setAimDotVisual(null);
     };
-    window.addEventListener('blur', onBlur);
+    const onVisibility = () => {
+      if (document.hidden) resetAllTouch();
+    };
+    window.addEventListener('blur', resetAllTouch);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('blur', resetAllTouch);
+      document.removeEventListener('visibilitychange', onVisibility);
       resetMobileJoystick();
     };
   }, []);
@@ -147,15 +178,26 @@ export function MobileControls() {
     e: React.PointerEvent<HTMLButtonElement>
   ) => {
     e.stopPropagation();
+    // Timestamp Skill Lockout (Spec A.4 & D.3): ignore presses while on cooldown or out of arrows!
+    const s = useGameStore.getState();
+    const ts = performance.now();
+    if (kind === 'MELEE' && ts < s.attackCooldownUntil) return;
+    if (kind === 'BOW' && (ts < s.bowCooldownUntil || s.player.arrows <= 0)) return;
+    if (kind === 'ART' && ts < s.weaponArtCooldownUntil) return;
+
     const rect = e.currentTarget.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     aimPointerRef.current = { pointerId: e.pointerId, kind, cx, cy };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on rapid touchcancel
+    }
     mobileInput.aimActive = true;
     mobileInput.aimKind = kind;
     mobileInput.aimHasDir = false;
-    setAimDragUi({ kind, dx: 0, dy: 0 });
+    setAimDotVisual(kind, 0, 0);
   };
 
   const moveAimButton = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -180,7 +222,7 @@ export function MobileControls() {
     } else {
       mobileInput.aimHasDir = false;
     }
-    setAimDragUi({ kind: cur.kind, dx, dy });
+    setAimDotVisual(cur.kind, dx, dy);
   };
 
   const releaseAimButton = (e: React.PointerEvent<HTMLButtonElement>, fire: boolean) => {
@@ -192,7 +234,7 @@ export function MobileControls() {
     aimPointerRef.current = null;
     mobileInput.aimActive = false;
     mobileInput.aimHasDir = false;
-    setAimDragUi(null);
+    setAimDotVisual(null);
 
     if (fire) {
       if (kind === 'MELEE') mobileInput.triggerMelee?.(finalYaw);
@@ -228,14 +270,18 @@ export function MobileControls() {
       mobileInput.moveY = normY;
     }
     mobileInput.joystickActive = true;
-    setKnobOffset({ x: dx, y: dy });
+    setKnobVisual(dx, dy);
   };
 
   const handleJoystickDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== null) return;
     e.stopPropagation();
     activePointerIdRef.current = e.pointerId;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture failure
+    }
     updateJoystickFromPoint(e.clientX, e.clientY);
   };
 
@@ -250,7 +296,7 @@ export function MobileControls() {
     e.stopPropagation();
     activePointerIdRef.current = null;
     resetMobileJoystick();
-    setKnobOffset({ x: 0, y: 0 });
+    setKnobVisual(0, 0);
   };
 
   const meleeColor = RARITY_COLORS[player.equippedMelee.rarity];
@@ -315,7 +361,7 @@ export function MobileControls() {
 
   return (
     <div className="fixed inset-0 pointer-events-none z-30 flex items-end justify-between safe-area-hud pb-3 px-4">
-      {/* LEFT THUMB: Analog Virtual Joystick (compact on short phone landscape screens) */}
+      {/* LEFT THUMB: Analog Virtual Joystick (0-rerender ref transform + anti-sticky pointer capture) */}
       <div
         ref={padRef}
         data-tour="mobile-joystick"
@@ -323,15 +369,19 @@ export function MobileControls() {
         onPointerMove={handleJoystickMove}
         onPointerUp={handleJoystickUp}
         onPointerCancel={handleJoystickUp}
-        className="pointer-events-auto relative w-28 h-28 rounded-full bg-stone-950/65 border-2 border-amber-400/45 flex items-center justify-center touch-none shadow-2xl ml-1 mb-0.5"
+        onLostPointerCapture={handleJoystickUp}
+        style={{ WebkitTapHighlightColor: 'transparent' }}
+        className="pointer-events-auto relative w-28 h-28 rounded-full bg-stone-950/65 border-2 border-amber-400/45 flex items-center justify-center touch-none select-none shadow-2xl ml-1 mb-0.5"
       >
         {/* Crosshair guide ticks */}
         <div className="w-14 h-14 rounded-full border border-amber-300/20 pointer-events-none" />
         {/* Movable Thumb Knob */}
         <div
+          ref={knobRef}
           className="absolute w-12 h-12 rounded-full bg-gradient-to-br from-amber-400/85 to-orange-500/85 border-2 border-amber-100/90 shadow-[0_0_16px_rgba(251,191,36,0.5)] pointer-events-none"
           style={{
-            transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+            transform: 'translate3d(0px, 0px, 0)',
+            willChange: 'transform',
           }}
         />
       </div>
@@ -372,7 +422,7 @@ export function MobileControls() {
           </button>
         )}
 
-        {/* Weapon Art Skill Button (Hold & drag to aim, release to cast!) */}
+        {/* Weapon Art Skill Button (Hold & drag to aim, release to cast — locked while on CD!) */}
         {activeArt && (
           <button
             type="button"
@@ -381,10 +431,11 @@ export function MobileControls() {
             onPointerMove={moveAimButton}
             onPointerUp={(e) => releaseAimButton(e, true)}
             onPointerCancel={(e) => releaseAimButton(e, false)}
-            className={`absolute bottom-[74px] right-[140px] w-[52px] h-[52px] rounded-full bg-stone-950/88 border-2 flex flex-col items-center justify-center shadow-xl transition touch-none ${
-              aimDragUi?.kind === 'ART' ? 'scale-105 ring-4 ring-amber-300/60' : 'overflow-hidden'
+            onLostPointerCapture={(e) => releaseAimButton(e, false)}
+            className={`absolute bottom-[74px] right-[140px] w-[52px] h-[52px] rounded-full bg-stone-950/88 border-2 flex flex-col items-center justify-center shadow-xl touch-none select-none ${
+              artRemMs > 0 ? 'opacity-60' : ''
             }`}
-            style={{ borderColor: activeArt.art.colorHex }}
+            style={{ borderColor: activeArt.art.colorHex, WebkitTapHighlightColor: 'transparent' }}
           >
             {artCdPct > 0 && (
               <div
@@ -396,12 +447,11 @@ export function MobileControls() {
             <span className="text-[8px] font-extrabold text-amber-100 relative z-10 leading-none mt-0.5">
               {artRemMs > 0 ? `${(artRemMs / 1000).toFixed(1)}s` : 'SKILL'}
             </span>
-            {aimDragUi?.kind === 'ART' && (
-              <div
-                className="absolute w-5 h-5 rounded-full bg-amber-300/90 border-2 border-white shadow-[0_0_12px_#facc15] pointer-events-none z-20"
-                style={{ transform: `translate3d(${aimDragUi.dx}px, ${aimDragUi.dy}px, 0)` }}
-              />
-            )}
+            <div
+              ref={aimDotArtRef}
+              className="absolute w-5 h-5 rounded-full bg-amber-300/90 border-2 border-white shadow-[0_0_12px_#facc15] pointer-events-none z-20"
+              style={{ display: 'none', willChange: 'transform' }}
+            />
           </button>
         )}
 
@@ -471,14 +521,18 @@ export function MobileControls() {
           </span>
         </button>
 
-        {/* Dodge Roll Button (top-right of 2x2 cluster, above Attack) */}
+        {/* Dodge Roll Button (top-right of 2x2 cluster, above Attack — locked while on CD!) */}
         <button
           type="button"
           onPointerDown={(e) => {
             e.stopPropagation();
+            if (performance.now() < useGameStore.getState().dodgeCooldownUntil) return;
             mobileInput.triggerDodge?.();
           }}
-          className="absolute bottom-[74px] right-2 w-12 h-12 rounded-full bg-stone-950/82 border-2 border-sky-400/80 flex flex-col items-center justify-center overflow-hidden shadow-xl active:scale-90 transition"
+          style={{ WebkitTapHighlightColor: 'transparent' }}
+          className={`absolute bottom-[74px] right-2 w-12 h-12 rounded-full bg-stone-950/82 border-2 border-sky-400/80 flex flex-col items-center justify-center overflow-hidden shadow-xl active:scale-90 touch-none select-none ${
+            dodgeRemMs > 0 ? 'opacity-60' : ''
+          }`}
         >
           {dodgeCdPct > 0 && (
             <div
@@ -500,10 +554,11 @@ export function MobileControls() {
           onPointerMove={moveAimButton}
           onPointerUp={(e) => releaseAimButton(e, true)}
           onPointerCancel={(e) => releaseAimButton(e, false)}
-          className={`absolute bottom-0 right-[76px] w-16 h-16 rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[2.5px] flex flex-col items-center justify-center shadow-[0_0_18px_rgba(168,85,247,0.35)] transition touch-none ${
-            aimDragUi?.kind === 'BOW' ? 'scale-105 ring-4 ring-purple-400/65' : 'overflow-hidden'
+          onLostPointerCapture={(e) => releaseAimButton(e, false)}
+          className={`absolute bottom-0 right-[76px] w-16 h-16 rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[2.5px] flex flex-col items-center justify-center shadow-[0_0_18px_rgba(168,85,247,0.35)] touch-none select-none ${
+            bowShotRemMs > 0 || player.arrows <= 0 ? 'opacity-65' : ''
           }`}
-          style={{ borderColor: bowColor }}
+          style={{ borderColor: bowColor, WebkitTapHighlightColor: 'transparent' }}
         >
           {bowShotCdPct > 0 && (
             <div
@@ -524,12 +579,11 @@ export function MobileControls() {
               style={{ width: `${arrowRegenPct}%` }}
             />
           </div>
-          {aimDragUi?.kind === 'BOW' && (
-            <div
-              className="absolute w-6 h-6 rounded-full bg-purple-300/90 border-2 border-white shadow-[0_0_12px_#c084fc] pointer-events-none z-20"
-              style={{ transform: `translate3d(${aimDragUi.dx}px, ${aimDragUi.dy}px, 0)` }}
-            />
-          )}
+          <div
+            ref={aimDotBowRef}
+            className="absolute w-6 h-6 rounded-full bg-purple-300/90 border-2 border-white shadow-[0_0_12px_#c084fc] pointer-events-none z-20"
+            style={{ display: 'none', willChange: 'transform' }}
+          />
         </button>
 
         {/* Primary Melee Sword Attack Button (Hold & drag to aim swing cone, release to strike!) */}
@@ -540,10 +594,11 @@ export function MobileControls() {
           onPointerMove={moveAimButton}
           onPointerUp={(e) => releaseAimButton(e, true)}
           onPointerCancel={(e) => releaseAimButton(e, false)}
-          className={`absolute bottom-0 right-0 w-[68px] h-[68px] rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[3px] flex flex-col items-center justify-center shadow-[0_0_22px_rgba(245,158,11,0.4)] transition touch-none ${
-            aimDragUi?.kind === 'MELEE' ? 'scale-105 ring-4 ring-amber-300/70' : 'overflow-hidden'
+          onLostPointerCapture={(e) => releaseAimButton(e, false)}
+          className={`absolute bottom-0 right-0 w-[68px] h-[68px] rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[3px] flex flex-col items-center justify-center shadow-[0_0_22px_rgba(245,158,11,0.4)] touch-none select-none ${
+            meleeRemMs > 0 ? 'opacity-65' : ''
           }`}
-          style={{ borderColor: meleeColor }}
+          style={{ borderColor: meleeColor, WebkitTapHighlightColor: 'transparent' }}
         >
           {meleeCdPct > 0 && (
             <div
@@ -560,12 +615,11 @@ export function MobileControls() {
               x{comboStep}
             </span>
           )}
-          {aimDragUi?.kind === 'MELEE' && (
-            <div
-              className="absolute w-6 h-6 rounded-full bg-amber-300/90 border-2 border-white shadow-[0_0_12px_#facc15] pointer-events-none z-20"
-              style={{ transform: `translate3d(${aimDragUi.dx}px, ${aimDragUi.dy}px, 0)` }}
-            />
-          )}
+          <div
+            ref={aimDotMeleeRef}
+            className="absolute w-6 h-6 rounded-full bg-amber-300/90 border-2 border-white shadow-[0_0_12px_#facc15] pointer-events-none z-20"
+            style={{ display: 'none', willChange: 'transform' }}
+          />
         </button>
       </div>
       )}

@@ -95,6 +95,15 @@ import {
   TUTORIAL_STEPS,
 } from '../i18n/translations';
 import { gameRefs, triggerCameraShake, triggerHitStop } from './gameRefs';
+import {
+  removePooledProjectile,
+  resetAllVfxPools,
+  spawnPooledFloatingDamage,
+  spawnPooledMeshVfx,
+  spawnPooledProjectile,
+  spawnPooledRing,
+  spawnPooledSlash,
+} from './vfxPool';
 import { soundEngine } from '../utils/audio';
 import { multiplayerClient } from '../net/multiplayerClient';
 import {
@@ -791,13 +800,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   playerState: 'IDLE',
   comboStep: 0,
   dodgeCooldownUntil: 0,
-  dodgeCooldownDurationMs: 800,
+  dodgeCooldownDurationMs: 1800,
   attackCooldownUntil: 0,
   attackCooldownDurationMs: 300,
   bowCooldownUntil: 0,
   bowCooldownDurationMs: 420,
   weaponArtCooldownUntil: 0,
-  weaponArtCooldownDurationMs: 8000,
+  weaponArtCooldownDurationMs: 10500,
   arrowRegenStartedAt: null,
   arrowRegenDurationMs: 4000,
 
@@ -862,6 +871,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.inForgeShop = false;
     gameRefs.inPerkChoice = false;
     gameRefs.aimPreview.active = false;
+    resetAllVfxPools();
     if (mode === 'SOLO') {
       gameRefs.serverAuthoritativeSim = false;
     }
@@ -1089,6 +1099,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   leaveCoopRoom: () => {
     gameRefs.serverAuthoritativeSim = false;
+    resetAllVfxPools();
     gameRefs.remotePlayers.clear();
     gameRefs.enemyNetTargets.clear();
     gameRefs.bossNetTargets.clear();
@@ -2807,6 +2818,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return;
     }
     gameRefs.serverAuthoritativeSim = false;
+    resetAllVfxPools();
     gameRefs.remotePlayers.clear();
     gameRefs.enemyNetTargets.clear();
     gameRefs.bossNetTargets.clear();
@@ -4176,16 +4188,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   spawnProjectile: (proj) => {
-    const entity = {
-      ...proj,
-      id: nextUid('proj'),
-      createdAt: performance.now(),
-    };
-    set((s) => ({ projectiles: [...s.projectiles, entity] }));
+    spawnPooledProjectile(proj);
   },
 
   removeProjectile: (id) => {
-    set((s) => ({ projectiles: s.projectiles.filter((p) => p.id !== id) }));
+    removePooledProjectile(id);
   },
 
   spawnMobLoot: (pos) => {
@@ -4348,47 +4355,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   addFloatingDamage: (item) => {
-    const entry: FloatingDamage = {
-      ...item,
-      id: nextUid('dmg'),
-      createdAt: performance.now(),
-    };
-    set((s) => ({
-      floatingDamages: [...s.floatingDamages.slice(-13), entry],
-    }));
+    spawnPooledFloatingDamage(item);
   },
 
   addSlashVfx: (item) => {
-    const entry: SlashVfx = {
-      ...item,
-      id: nextUid('slash'),
-      createdAt: performance.now(),
-    };
-    set((s) => ({
-      slashEffects: [...s.slashEffects.slice(-11), entry],
-    }));
+    spawnPooledSlash(item);
   },
 
   addRingVfx: (item) => {
-    const entry: RingVfx = {
-      ...item,
-      id: nextUid('ring'),
-      createdAt: performance.now(),
-    };
-    set((s) => ({
-      ringEffects: [...s.ringEffects.slice(-13), entry],
-    }));
+    spawnPooledRing(item);
   },
 
   addMeshVfx: (item) => {
-    const entry: MeshVfxEntity = {
-      ...item,
-      id: nextUid('mvfx'),
-      createdAt: performance.now(),
-    };
-    set((s) => ({
-      meshEffects: [...s.meshEffects.slice(-7), entry],
-    }));
+    spawnPooledMeshVfx(item);
   },
 
   upgradeEquippedWeapon: (slot) => {
@@ -5176,26 +5155,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   cleanupVfx: (now) => {
     const s = get();
-    const hasExpiredDamage = s.floatingDamages.some((d) => now - d.createdAt > 1100);
-    const hasExpiredSlash = s.slashEffects.some((d) => now - d.createdAt > 260);
-    const hasExpiredRing = s.ringEffects.some((d) => now - d.createdAt > d.durationMs);
-    const hasExpiredMesh = s.meshEffects.some((d) => now - d.createdAt > d.durationMs + 120);
     const hasExpiredFeed = s.killFeed.some((k) => now - k.createdAt > 6500);
     const hasExpiredBossMud = s.bossMudPuddles.some((m) => now - m.createdAt > m.durationMs + 450);
     const hasExpiredSmoke = s.smokeClouds.some((c) => now - c.createdAt > c.durationMs + 350);
     const hasExpiredTrap = s.bearTraps.some(
       (t) => t.triggered && t.triggeredAt !== null && now - t.triggeredAt > 2800
     );
-    if (
-      !hasExpiredDamage &&
-      !hasExpiredSlash &&
-      !hasExpiredRing &&
-      !hasExpiredMesh &&
-      !hasExpiredFeed &&
-      !hasExpiredBossMud &&
-      !hasExpiredSmoke &&
-      !hasExpiredTrap
-    ) {
+    if (!hasExpiredFeed && !hasExpiredBossMud && !hasExpiredSmoke && !hasExpiredTrap) {
       return;
     }
 
@@ -5207,18 +5173,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     set((state) => {
       const next: Partial<GameStoreState> = {};
-      if (hasExpiredDamage) {
-        next.floatingDamages = state.floatingDamages.filter((d) => now - d.createdAt <= 1100);
-      }
-      if (hasExpiredSlash) {
-        next.slashEffects = state.slashEffects.filter((d) => now - d.createdAt <= 260);
-      }
-      if (hasExpiredRing) {
-        next.ringEffects = state.ringEffects.filter((d) => now - d.createdAt <= d.durationMs);
-      }
-      if (hasExpiredMesh) {
-        next.meshEffects = state.meshEffects.filter((d) => now - d.createdAt <= d.durationMs + 120);
-      }
       if (hasExpiredFeed) {
         next.killFeed = state.killFeed.filter((k) => now - k.createdAt <= 6500);
       }

@@ -1,9 +1,16 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
-import { Html, useGLTF } from '@react-three/drei';
+import { useFrame, useThree } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { useGameStore } from '../../store/useGameStore';
-import { MeshVfxEntity, MeshVfxKind, RingVfx, SlashVfx } from '../../types/game';
+import {
+  DAMAGE_TEXT_POOL_SIZE,
+  MESH_VFX_PER_KIND,
+  RING_POOL_SIZE,
+  SLASH_POOL_SIZE,
+  vfxPool,
+} from '../../store/vfxPool';
+import { MeshVfxKind } from '../../types/game';
 
 const MESH_VFX_PATHS: Record<MeshVfxKind, string> = {
   FORGE_UPGRADE: '/models/vfx/vfx_forge_upgrade.glb',
@@ -12,399 +19,604 @@ const MESH_VFX_PATHS: Record<MeshVfxKind, string> = {
   BLIGHT_EXPLOSION: '/models/vfx/vfx_blight_explosion.glb',
 };
 
-// Shared normalized GPU ring geometries (ZERO geometry creation/disposal per slash or shockwave!)
+const MESH_VFX_KINDS: MeshVfxKind[] = [
+  'FORGE_UPGRADE',
+  'DASH_SLASH',
+  'SOLAR_WHIRLWIND',
+  'BLIGHT_EXPLOSION',
+];
+
+// Shared normalized GPU ring geometries (allocated ONCE at module load)
 const SHARED_SLASH_OUTER_GEO = new THREE.RingGeometry(0.62, 1.0, 20, 1, -Math.PI * 0.46, Math.PI * 0.92);
 const SHARED_SLASH_CORE_GEO = new THREE.RingGeometry(0.86, 1.03, 20, 1, -Math.PI * 0.42, Math.PI * 0.84);
 const SHARED_SLASH_FINISHER_GEO = new THREE.RingGeometry(0.62, 1.06, 20, 1, -Math.PI * 0.52, Math.PI * 1.04);
 const SHARED_RING_OUTER_GEO = new THREE.RingGeometry(0.84, 1.0, 24);
 const SHARED_RING_INNER_GEO = new THREE.RingGeometry(0.42, 0.86, 20);
 
-const MeshVfxInstance = memo(function MeshVfxInstance({ vfx }: { vfx: MeshVfxEntity }) {
-  const { scene } = useGLTF(MESH_VFX_PATHS[vfx.kind]);
-  const groupRef = useRef<THREE.Group>(null);
+// Scratchpad vectors & colors (ZERO per-frame GC allocations!)
+const _projVec = new THREE.Vector3();
+const SLASH_SLOTS = Array.from({ length: SLASH_POOL_SIZE }, (_, i) => i);
+const RING_SLOTS = Array.from({ length: RING_POOL_SIZE }, (_, i) => i);
 
-  const { cloned, ownedMats, ringObj, sparksObj, spikesObj, coreObj } = useMemo(() => {
-    const c = scene.clone(true);
-    const mats: { mat: THREE.MeshStandardMaterial; baseOpacity: number; baseEmissive: number }[] = [];
-    c.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh;
-        mesh.castShadow = false;
-        mesh.receiveShadow = false;
-        const cloneOne = (m: THREE.Material) => {
-          const copy = m.clone();
-          if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
-            copy.side = THREE.DoubleSide;
-            copy.transparent = true;
-            copy.depthWrite = false;
-            const n = copy.name || '';
-            const isSoftShell = n.includes('Shell') || n.includes('Pillar');
-            const isAdditive =
-              n.includes('Core') ||
-              n.includes('Spark') ||
-              n.includes('Edge') ||
-              n.includes('Ring') ||
-              n.includes('Wing') ||
-              n.includes('Flame') ||
-              n.includes('Ribbon');
-            if (isAdditive) {
-              copy.blending = THREE.AdditiveBlending;
-            }
-            const baseOpacity = isSoftShell ? 0.56 : 0.94;
-            const baseEmissive = Math.max(copy.emissiveIntensity || 1.8, isSoftShell ? 1.8 : 2.8);
-            copy.opacity = baseOpacity;
-            copy.emissiveIntensity = baseEmissive;
-            copy.needsUpdate = true;
-            mats.push({ mat: copy, baseOpacity, baseEmissive });
+interface PooledMeshVfxVisual {
+  cloned: THREE.Object3D;
+  ownedMats: { mat: THREE.MeshStandardMaterial; baseOpacity: number; baseEmissive: number }[];
+  ringObj: THREE.Object3D | null;
+  sparksObj: THREE.Object3D | null;
+  spikesObj: THREE.Object3D | null;
+  coreObj: THREE.Object3D | null;
+}
+
+function buildPooledMeshVisual(scene: THREE.Object3D): PooledMeshVfxVisual {
+  const c = scene.clone(true);
+  const mats: { mat: THREE.MeshStandardMaterial; baseOpacity: number; baseEmissive: number }[] = [];
+  c.traverse((child) => {
+    if ((child as THREE.Mesh).isMesh) {
+      const mesh = child as THREE.Mesh;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      const cloneOne = (m: THREE.Material) => {
+        const copy = m.clone();
+        if (copy instanceof THREE.MeshStandardMaterial) {
+          copy.flatShading = true;
+          copy.side = THREE.DoubleSide;
+          copy.transparent = true;
+          copy.depthWrite = false;
+          const n = copy.name || '';
+          const isSoftShell = n.includes('Shell') || n.includes('Pillar');
+          const isAdditive =
+            n.includes('Core') ||
+            n.includes('Spark') ||
+            n.includes('Edge') ||
+            n.includes('Ring') ||
+            n.includes('Wing') ||
+            n.includes('Flame') ||
+            n.includes('Ribbon');
+          if (isAdditive) {
+            copy.blending = THREE.AdditiveBlending;
           }
-          return copy;
-        };
-        mesh.material = Array.isArray(mesh.material)
-          ? mesh.material.map(cloneOne)
-          : cloneOne(mesh.material);
+          const baseOpacity = isSoftShell ? 0.56 : 0.94;
+          const baseEmissive = Math.max(copy.emissiveIntensity || 1.8, isSoftShell ? 1.8 : 2.8);
+          copy.opacity = baseOpacity;
+          copy.emissiveIntensity = baseEmissive;
+          copy.needsUpdate = true;
+          mats.push({ mat: copy, baseOpacity, baseEmissive });
+        }
+        return copy;
+      };
+      mesh.material = Array.isArray(mesh.material)
+        ? mesh.material.map(cloneOne)
+        : cloneOne(mesh.material);
+    }
+  });
+  return {
+    cloned: c,
+    ownedMats: mats,
+    ringObj: c.getObjectByName('Explosion_Ring') ?? null,
+    sparksObj: c.getObjectByName('Vfx_Sparks') ?? null,
+    spikesObj: c.getObjectByName('Vfx_Spikes') ?? null,
+    coreObj: c.getObjectByName('Vfx_Core') ?? null,
+  };
+}
+
+/**
+ * Pooled Slash Arcs (16 fixed slots) — zero React mounts/unmounts during melee combos!
+ */
+const SlashPoolLayer = memo(function SlashPoolLayer() {
+  const groupRefs = useRef<(THREE.Group | null)[]>([]);
+  const outerRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const coreRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const finisherRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const outerMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const coreMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const finisherMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const lastColorHexRef = useRef<string[]>(new Array(SLASH_POOL_SIZE).fill(''));
+
+  useFrame((_, rawDelta) => {
+    const ended = useGameStore.getState().pvpMatchEnded;
+    const now = performance.now();
+    const dt = Math.min(rawDelta, 0.1);
+
+    for (let i = 0; i < SLASH_POOL_SIZE; i++) {
+      const slot = vfxPool.slashes[i];
+      const grp = groupRefs.current[i];
+      if (!grp) continue;
+
+      if (ended || !slot.active) {
+        if (grp.visible) grp.visible = false;
+        continue;
       }
-    });
-    return {
-      cloned: c,
-      ownedMats: mats,
-      ringObj: c.getObjectByName('Explosion_Ring') ?? null,
-      sparksObj: c.getObjectByName('Vfx_Sparks') ?? null,
-      spikesObj: c.getObjectByName('Vfx_Spikes') ?? null,
-      coreObj: c.getObjectByName('Vfx_Core') ?? null,
+
+      const isFinisher = slot.comboStep === 3;
+      const dur = isFinisher ? 270 : 225;
+      const elapsed = now - slot.createdAt;
+      if (elapsed >= dur) {
+        slot.active = false;
+        grp.visible = false;
+        continue;
+      }
+
+      const progress = Math.max(0, Math.min(1, elapsed / dur));
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const dir = slot.comboStep % 2 === 1 ? 1 : -1;
+      const outerR = slot.range * (isFinisher ? 1.2 : 1.0);
+      const targetScale = (0.68 + eased * (isFinisher ? 0.52 : 0.42)) * outerR;
+      const sweepZ = THREE.MathUtils.lerp(-0.55 * dir, 0.62 * dir, eased);
+      const fade = Math.max(0, 1 - Math.pow(progress, 1.45));
+      const tiltX = -Math.PI / 2 + (slot.comboStep === 2 ? -0.18 : 0.14);
+
+      if (!grp.visible) grp.visible = true;
+      grp.position.set(slot.position[0], slot.position[1], slot.position[2]);
+      grp.rotation.set(0, slot.yaw, 0);
+
+      const arcColor = isFinisher ? '#facc15' : slot.color === '#bdc3c7' ? '#7dd3fc' : slot.color;
+      if (lastColorHexRef.current[i] !== arcColor) {
+        lastColorHexRef.current[i] = arcColor;
+        outerMatRefs.current[i]?.color.set(arcColor);
+        coreMatRefs.current[i]?.color.set(isFinisher ? '#fffbeb' : '#ffffff');
+      }
+
+      const outer = outerRefs.current[i];
+      if (outer) {
+        const s = elapsed < 24 ? outerR * 0.68 : THREE.MathUtils.damp(outer.scale.x, targetScale, 30, dt);
+        outer.scale.set(s, s, s);
+        outer.rotation.set(tiltX, 0, sweepZ);
+      }
+
+      const core = coreRefs.current[i];
+      if (core) {
+        const s =
+          elapsed < 24 ? outerR * 0.68 : THREE.MathUtils.damp(core.scale.x, targetScale * 1.02, 34, dt);
+        core.scale.set(s, s, s);
+        core.rotation.set(tiltX, 0, sweepZ + 0.08 * dir);
+      }
+
+      const fin = finisherRefs.current[i];
+      if (fin) {
+        fin.visible = isFinisher;
+        if (isFinisher) {
+          const fs = (0.65 + eased * 0.72) * outerR;
+          fin.scale.set(fs, fs, fs);
+          fin.rotation.set(-Math.PI / 2 - 0.22, 0, -sweepZ * 0.85);
+        }
+      }
+
+      const oMat = outerMatRefs.current[i];
+      const cMat = coreMatRefs.current[i];
+      const fMat = finisherMatRefs.current[i];
+      if (oMat) oMat.opacity = fade * 0.78;
+      if (cMat) cMat.opacity = fade * 0.96;
+      if (fMat && isFinisher) fMat.opacity = fade * 0.68;
+    }
+  });
+
+  return (
+    <group>
+      {SLASH_SLOTS.map((idx) => (
+        <group
+          key={idx}
+          ref={(el) => {
+            groupRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <mesh
+            ref={(el) => {
+              outerRefs.current[idx] = el;
+            }}
+            geometry={SHARED_SLASH_OUTER_GEO}
+            frustumCulled={false}
+          >
+            <meshBasicMaterial
+              ref={(el) => {
+                outerMatRefs.current[idx] = el;
+              }}
+              color="#7dd3fc"
+              transparent
+              opacity={0.78}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            ref={(el) => {
+              coreRefs.current[idx] = el;
+            }}
+            position={[0, 0.04, 0]}
+            geometry={SHARED_SLASH_CORE_GEO}
+            frustumCulled={false}
+          >
+            <meshBasicMaterial
+              ref={(el) => {
+                coreMatRefs.current[idx] = el;
+              }}
+              color="#ffffff"
+              transparent
+              opacity={0.96}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            ref={(el) => {
+              finisherRefs.current[idx] = el;
+            }}
+            visible={false}
+            position={[0, 0.08, 0]}
+            geometry={SHARED_SLASH_FINISHER_GEO}
+            frustumCulled={false}
+          >
+            <meshBasicMaterial
+              ref={(el) => {
+                finisherMatRefs.current[idx] = el;
+              }}
+              color="#fde047"
+              transparent
+              opacity={0.68}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+});
+
+/**
+ * Pooled Expanding Shockwave Rings (20 fixed slots) — zero React mounts/unmounts!
+ */
+const RingPoolLayer = memo(function RingPoolLayer() {
+  const groupRefs = useRef<(THREE.Group | null)[]>([]);
+  const outerRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const innerRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const outerMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const innerMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const lastColorHexRef = useRef<string[]>(new Array(RING_POOL_SIZE).fill(''));
+
+  useFrame((_, rawDelta) => {
+    const ended = useGameStore.getState().pvpMatchEnded;
+    const now = performance.now();
+    const dt = Math.min(rawDelta, 0.1);
+
+    for (let i = 0; i < RING_POOL_SIZE; i++) {
+      const slot = vfxPool.rings[i];
+      const grp = groupRefs.current[i];
+      if (!grp) continue;
+
+      if (ended || !slot.active) {
+        if (grp.visible) grp.visible = false;
+        continue;
+      }
+
+      const elapsed = now - slot.createdAt;
+      const dur = Math.max(1, slot.durationMs);
+      if (elapsed >= dur) {
+        slot.active = false;
+        grp.visible = false;
+        continue;
+      }
+
+      const progress = Math.max(0, Math.min(1, elapsed / dur));
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const targetR = Math.max(0.2, eased * slot.maxRadius);
+      const fade = Math.max(0, 1 - Math.pow(progress, 1.3));
+
+      if (!grp.visible) grp.visible = true;
+      grp.position.set(slot.position[0], slot.position[1], slot.position[2]);
+
+      if (lastColorHexRef.current[i] !== slot.color) {
+        lastColorHexRef.current[i] = slot.color;
+        outerMatRefs.current[i]?.color.set(slot.color);
+        innerMatRefs.current[i]?.color.set(slot.color);
+      }
+
+      const outer = outerRefs.current[i];
+      if (outer) {
+        const r = elapsed < 24 ? 0.2 : THREE.MathUtils.damp(outer.scale.x, targetR, 28, dt);
+        outer.scale.set(r, r, 1);
+      }
+      const inner = innerRefs.current[i];
+      if (inner) {
+        const ir = elapsed < 24 ? 0.18 : THREE.MathUtils.damp(inner.scale.x, targetR * 0.88, 24, dt);
+        inner.scale.set(ir, ir, 1);
+      }
+      const oMat = outerMatRefs.current[i];
+      const iMat = innerMatRefs.current[i];
+      if (oMat) oMat.opacity = fade * 0.92;
+      if (iMat) iMat.opacity = fade * 0.42;
+    }
+  });
+
+  return (
+    <group>
+      {RING_SLOTS.map((idx) => (
+        <group
+          key={idx}
+          ref={(el) => {
+            groupRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <mesh
+            ref={(el) => {
+              outerRefs.current[idx] = el;
+            }}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={SHARED_RING_OUTER_GEO}
+            frustumCulled={false}
+          >
+            <meshBasicMaterial
+              ref={(el) => {
+                outerMatRefs.current[idx] = el;
+              }}
+              color="#ffffff"
+              transparent
+              opacity={0.92}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            ref={(el) => {
+              innerRefs.current[idx] = el;
+            }}
+            position={[0, 0.015, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={SHARED_RING_INNER_GEO}
+            frustumCulled={false}
+          >
+            <meshBasicMaterial
+              ref={(el) => {
+                innerMatRefs.current[idx] = el;
+              }}
+              color="#ffffff"
+              transparent
+              opacity={0.42}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+});
+
+/**
+ * Pooled GLB Mesh VFX (4 pre-cloned instances × 4 Weapon Art / Explosion kinds = 16 permanent slots).
+ * Cloned ONCE at startup — ZERO clone/dispose/shader-compile hitch when spamming skills!
+ */
+const MeshVfxPoolLayer = memo(function MeshVfxPoolLayer() {
+  const forgeGltf = useGLTF(MESH_VFX_PATHS.FORGE_UPGRADE);
+  const dashGltf = useGLTF(MESH_VFX_PATHS.DASH_SLASH);
+  const whirlGltf = useGLTF(MESH_VFX_PATHS.SOLAR_WHIRLWIND);
+  const blightGltf = useGLTF(MESH_VFX_PATHS.BLIGHT_EXPLOSION);
+
+  const groupRefs = useRef<(THREE.Group | null)[]>([]);
+  const lastStartedAtRef = useRef<number[]>(new Array(MESH_VFX_KINDS.length * MESH_VFX_PER_KIND).fill(0));
+
+  const visuals = useMemo<PooledMeshVfxVisual[]>(() => {
+    const scenes: Record<MeshVfxKind, THREE.Object3D> = {
+      FORGE_UPGRADE: forgeGltf.scene,
+      DASH_SLASH: dashGltf.scene,
+      SOLAR_WHIRLWIND: whirlGltf.scene,
+      BLIGHT_EXPLOSION: blightGltf.scene,
     };
-  }, [scene]);
+    const out: PooledMeshVfxVisual[] = [];
+    for (let k = 0; k < MESH_VFX_KINDS.length; k++) {
+      const kind = MESH_VFX_KINDS[k];
+      for (let i = 0; i < MESH_VFX_PER_KIND; i++) {
+        out.push(buildPooledMeshVisual(scenes[kind]));
+      }
+    }
+    return out;
+  }, [forgeGltf.scene, dashGltf.scene, whirlGltf.scene, blightGltf.scene]);
 
   useEffect(() => {
     return () => {
-      for (let i = 0; i < ownedMats.length; i++) {
-        ownedMats[i].mat.dispose();
+      for (let i = 0; i < visuals.length; i++) {
+        const mats = visuals[i].ownedMats;
+        for (let m = 0; m < mats.length; m++) mats[m].mat.dispose();
       }
     };
-  }, [ownedMats]);
+  }, [visuals]);
 
   useFrame((_, rawDelta) => {
-    if (useGameStore.getState().pvpMatchEnded) return;
+    const ended = useGameStore.getState().pvpMatchEnded;
+    const now = performance.now();
     const dt = Math.min(rawDelta, 0.1);
-    const elapsed = performance.now() - vfx.createdAt;
-    const progress = Math.min(1, Math.max(0, elapsed / Math.max(1, vfx.durationMs)));
-    const baseScale = vfx.scale ?? 1;
 
-    if (groupRef.current) {
-      if (vfx.kind === 'BLIGHT_EXPLOSION') {
+    for (let i = 0; i < vfxPool.meshVfx.length; i++) {
+      const slot = vfxPool.meshVfx[i];
+      const grp = groupRefs.current[i];
+      const vis = visuals[i];
+      if (!grp || !vis) continue;
+
+      if (ended || !slot.active) {
+        if (grp.visible) grp.visible = false;
+        continue;
+      }
+
+      const elapsed = now - slot.createdAt;
+      const dur = Math.max(1, slot.durationMs);
+      if (elapsed >= dur) {
+        slot.active = false;
+        grp.visible = false;
+        continue;
+      }
+
+      const isFresh = lastStartedAtRef.current[i] !== slot.createdAt;
+      if (isFresh) {
+        lastStartedAtRef.current[i] = slot.createdAt;
+        grp.position.set(slot.position[0], slot.position[1], slot.position[2]);
+        grp.rotation.set(0, slot.yaw, 0);
+        if (vis.sparksObj) {
+          vis.sparksObj.position.set(0, 0, 0);
+          vis.sparksObj.rotation.set(0, 0, 0);
+        }
+        if (vis.ringObj) vis.ringObj.scale.set(1, 1, 1);
+        if (vis.spikesObj) {
+          vis.spikesObj.scale.set(1, 1, 1);
+          vis.spikesObj.rotation.set(0, 0, 0);
+        }
+        if (vis.coreObj) vis.coreObj.rotation.set(0, 0, 0);
+      }
+
+      if (!grp.visible) grp.visible = true;
+      const progress = Math.min(1, Math.max(0, elapsed / dur));
+      const baseScale = slot.scale;
+
+      if (slot.kind === 'BLIGHT_EXPLOSION') {
         const popT = Math.min(1, elapsed / 220);
         const eased = 1 - Math.pow(1 - popT, 3);
         const sc = (0.14 + eased * 1.28) * baseScale;
-        groupRef.current.scale.set(sc, sc * (0.92 + Math.sin(progress * Math.PI) * 0.18), sc);
-        groupRef.current.rotation.y += dt * 1.8;
-        if (ringObj) {
+        grp.scale.set(sc, sc * (0.92 + Math.sin(progress * Math.PI) * 0.18), sc);
+        grp.rotation.y += dt * 1.8;
+        if (vis.ringObj) {
           const ringS = 0.85 + progress * 1.35;
-          ringObj.scale.set(ringS, 1, ringS);
+          vis.ringObj.scale.set(ringS, 1, ringS);
         }
-        if (spikesObj) {
+        if (vis.spikesObj) {
           const spikeS = 0.75 + eased * 0.65;
-          spikesObj.scale.set(spikeS, spikeS, spikeS);
-          spikesObj.rotation.y -= dt * 3.2;
+          vis.spikesObj.scale.set(spikeS, spikeS, spikeS);
+          vis.spikesObj.rotation.y -= dt * 3.2;
         }
-      } else if (vfx.kind === 'SOLAR_WHIRLWIND') {
+      } else if (slot.kind === 'SOLAR_WHIRLWIND') {
         const pop = Math.sin(Math.min(1, progress * 1.15) * Math.PI);
         const sc = (0.68 + pop * 0.44) * baseScale;
-        groupRef.current.scale.set(sc, (0.78 + pop * 0.35) * baseScale, sc);
-        groupRef.current.rotation.y += dt * 18.5;
-        if (coreObj) {
-          coreObj.rotation.y -= dt * 24;
+        grp.scale.set(sc, (0.78 + pop * 0.35) * baseScale, sc);
+        grp.rotation.y += dt * 18.5;
+        if (vis.coreObj) vis.coreObj.rotation.y -= dt * 24;
+        if (vis.sparksObj) {
+          vis.sparksObj.rotation.y -= dt * 9.5;
+          vis.sparksObj.position.y = progress * 0.85;
         }
-        if (sparksObj) {
-          sparksObj.rotation.y -= dt * 9.5;
-          sparksObj.position.y = progress * 0.85;
-        }
-      } else if (vfx.kind === 'DASH_SLASH') {
+      } else if (slot.kind === 'DASH_SLASH') {
         const stretchZ = (0.62 + (1 - Math.pow(1 - progress, 3)) * 0.58) * baseScale;
         const widthX = (1.12 - progress * 0.24) * baseScale;
-        groupRef.current.scale.set(widthX, baseScale, stretchZ);
-        if (sparksObj) {
-          sparksObj.position.z = progress * 0.9;
-        }
-      } else if (vfx.kind === 'FORGE_UPGRADE') {
+        grp.scale.set(widthX, baseScale, stretchZ);
+        if (vis.sparksObj) vis.sparksObj.position.z = progress * 0.9;
+      } else if (slot.kind === 'FORGE_UPGRADE') {
         const eased = 1 - Math.pow(1 - progress, 2);
         const sc = (0.72 + eased * 0.48) * baseScale;
-        groupRef.current.scale.set(sc, (0.8 + eased * 0.35) * baseScale, sc);
-        groupRef.current.rotation.y += dt * 4.2;
-        groupRef.current.position.y = vfx.position[1] + progress * 0.55;
-        if (sparksObj) {
-          sparksObj.rotation.y -= dt * 6.5;
-          sparksObj.position.y = progress * 1.2;
+        grp.scale.set(sc, (0.8 + eased * 0.35) * baseScale, sc);
+        grp.rotation.y += dt * 4.2;
+        grp.position.y = slot.position[1] + progress * 0.55;
+        if (vis.sparksObj) {
+          vis.sparksObj.rotation.y -= dt * 6.5;
+          vis.sparksObj.position.y = progress * 1.2;
         }
       }
-    }
 
-    const alpha = progress < 0.2 ? 1 : Math.max(0, 1 - Math.pow((progress - 0.2) / 0.8, 1.35));
-    const pulse = progress < 0.18 ? 1.45 : 1.0;
-    for (let i = 0; i < ownedMats.length; i++) {
-      const entry = ownedMats[i];
-      entry.mat.opacity = alpha * entry.baseOpacity;
-      entry.mat.emissiveIntensity = entry.baseEmissive * pulse * (0.55 + 0.45 * alpha);
+      const alpha = progress < 0.2 ? 1 : Math.max(0, 1 - Math.pow((progress - 0.2) / 0.8, 1.35));
+      const pulse = progress < 0.18 ? 1.45 : 1.0;
+      const mats = vis.ownedMats;
+      for (let m = 0; m < mats.length; m++) {
+        const entry = mats[m];
+        entry.mat.opacity = alpha * entry.baseOpacity;
+        entry.mat.emissiveIntensity = entry.baseEmissive * pulse * (0.55 + 0.45 * alpha);
+      }
     }
   });
 
   return (
-    <group
-      ref={groupRef}
-      position={vfx.position}
-      rotation={[0, vfx.yaw, 0]}
-      scale={[
-        vfx.kind === 'BLIGHT_EXPLOSION' ? 0.14 : 1,
-        vfx.kind === 'BLIGHT_EXPLOSION' ? 0.14 : 1,
-        vfx.kind === 'BLIGHT_EXPLOSION' ? 0.14 : 1,
-      ]}
-    >
-      <primitive object={cloned} />
-    </group>
-  );
-});
-
-const SlashArcMesh = memo(function SlashArcMesh({ slash }: { slash: SlashVfx }) {
-  const outerRef = useRef<THREE.Mesh>(null);
-  const coreRef = useRef<THREE.Mesh>(null);
-  const finisherRef = useRef<THREE.Mesh>(null);
-  const outerMatRef = useRef<THREE.MeshBasicMaterial>(null);
-  const coreMatRef = useRef<THREE.MeshBasicMaterial>(null);
-  const finisherMatRef = useRef<THREE.MeshBasicMaterial>(null);
-
-  const isFinisher = slash.comboStep === 3;
-  const dir = slash.comboStep % 2 === 1 ? 1 : -1;
-  const outerR = slash.range * (isFinisher ? 1.2 : 1.0);
-
-  useFrame((_, rawDelta) => {
-    if (useGameStore.getState().pvpMatchEnded) return;
-    const dt = Math.min(rawDelta, 0.1);
-    const dur = isFinisher ? 270 : 225;
-    const progress = Math.min(1, (performance.now() - slash.createdAt) / dur);
-    const eased = 1 - Math.pow(1 - progress, 3);
-    const targetScale = (0.68 + eased * (isFinisher ? 0.52 : 0.42)) * outerR;
-    const sweepZ = THREE.MathUtils.lerp(-0.55 * dir, 0.62 * dir, eased);
-    const fade = Math.max(0, 1 - Math.pow(progress, 1.45));
-
-    if (outerRef.current) {
-      const s = THREE.MathUtils.damp(outerRef.current.scale.x, targetScale, 30, dt);
-      outerRef.current.scale.set(s, s, s);
-      outerRef.current.rotation.z = sweepZ;
-    }
-    if (coreRef.current) {
-      const s = THREE.MathUtils.damp(coreRef.current.scale.x, targetScale * 1.02, 34, dt);
-      coreRef.current.scale.set(s, s, s);
-      coreRef.current.rotation.z = sweepZ + 0.08 * dir;
-    }
-    if (finisherRef.current) {
-      const fs = (0.65 + eased * 0.72) * outerR;
-      finisherRef.current.scale.set(fs, fs, fs);
-      finisherRef.current.rotation.z = -sweepZ * 0.85;
-    }
-
-    if (outerMatRef.current) outerMatRef.current.opacity = fade * 0.78;
-    if (coreMatRef.current) coreMatRef.current.opacity = fade * 0.96;
-    if (finisherMatRef.current) finisherMatRef.current.opacity = fade * 0.68;
-  });
-
-  const tiltX = -Math.PI / 2 + (slash.comboStep === 2 ? -0.18 : 0.14);
-  const arcColor = isFinisher ? '#facc15' : slash.color === '#bdc3c7' ? '#7dd3fc' : slash.color;
-
-  return (
-    <group position={slash.position} rotation={[0, slash.yaw, 0]}>
-      {/* Layer 1: Wide luminous energy trail (shared static geometry) */}
-      <mesh
-        ref={outerRef}
-        rotation={[tiltX, 0, Math.PI * 0.12]}
-        scale={[outerR * 0.68, outerR * 0.68, outerR * 0.68]}
-        geometry={SHARED_SLASH_OUTER_GEO}
-      >
-        <meshBasicMaterial
-          ref={outerMatRef}
-          color={arcColor}
-          transparent
-          opacity={0.78}
-          blending={THREE.AdditiveBlending}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
-
-      {/* Layer 2: Razor-bright incandescent leading blade edge (shared static geometry) */}
-      <mesh
-        ref={coreRef}
-        position={[0, 0.04, 0]}
-        rotation={[tiltX, 0, Math.PI * 0.12]}
-        scale={[outerR * 0.68, outerR * 0.68, outerR * 0.68]}
-        geometry={SHARED_SLASH_CORE_GEO}
-      >
-        <meshBasicMaterial
-          ref={coreMatRef}
-          color={isFinisher ? '#fffbeb' : '#ffffff'}
-          transparent
-          opacity={0.96}
-          blending={THREE.AdditiveBlending}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
-
-      {/* Layer 3: Cross-slashed golden shockwave arc on Combo 3 finisher */}
-      {isFinisher && (
-        <mesh
-          ref={finisherRef}
-          position={[0, 0.08, 0]}
-          rotation={[-Math.PI / 2 - 0.22, 0, 0]}
-          scale={[outerR * 0.65, outerR * 0.65, outerR * 0.65]}
-          geometry={SHARED_SLASH_FINISHER_GEO}
+    <group>
+      {visuals.map((vis, idx) => (
+        <group
+          key={idx}
+          ref={(el) => {
+            groupRefs.current[idx] = el;
+          }}
+          visible={false}
         >
-          <meshBasicMaterial
-            ref={finisherMatRef}
-            color="#fde047"
-            transparent
-            opacity={0.68}
-            blending={THREE.AdditiveBlending}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-          />
-        </mesh>
-      )}
+          <primitive object={vis.cloned} />
+        </group>
+      ))}
     </group>
   );
 });
 
-const ExpandingRingMesh = memo(function ExpandingRingMesh({ ring }: { ring: RingVfx }) {
-  const outerRef = useRef<THREE.Mesh>(null);
-  const innerRef = useRef<THREE.Mesh>(null);
-  const outerMatRef = useRef<THREE.MeshBasicMaterial>(null);
-  const innerMatRef = useRef<THREE.MeshBasicMaterial>(null);
+/**
+ * Projects pooled Floating Damage slots onto the fixed 24-node DOM overlay in App.tsx.
+ * Eliminates 100% of @react-three/drei <Html> portal mounts/unmounts during combat!
+ */
+const FloatingDamageProjector = memo(function FloatingDamageProjector() {
+  const { camera, size } = useThree();
 
-  useFrame((_, rawDelta) => {
-    if (useGameStore.getState().pvpMatchEnded) return;
-    const dt = Math.min(rawDelta, 0.1);
-    const progress = Math.min(1, (performance.now() - ring.createdAt) / Math.max(1, ring.durationMs));
-    const eased = 1 - Math.pow(1 - progress, 3);
-    const targetR = Math.max(0.2, eased * ring.maxRadius);
-    const fade = Math.max(0, 1 - Math.pow(progress, 1.3));
+  useFrame(() => {
+    const ended = useGameStore.getState().pvpMatchEnded;
+    const now = performance.now();
+    const halfW = size.width * 0.5;
+    const halfH = size.height * 0.5;
 
-    if (outerRef.current) {
-      const r = THREE.MathUtils.damp(outerRef.current.scale.x, targetR, 28, dt);
-      outerRef.current.scale.set(r, r, 1);
+    for (let i = 0; i < DAMAGE_TEXT_POOL_SIZE; i++) {
+      const slot = vfxPool.floatingDamages[i];
+      const node = vfxPool.damageDomNodes[i];
+      if (!node) continue;
+
+      if (ended || !slot.active) {
+        if (node.style.display !== 'none') node.style.display = 'none';
+        continue;
+      }
+
+      const elapsed = now - slot.createdAt;
+      if (elapsed >= slot.durationMs) {
+        slot.active = false;
+        node.style.display = 'none';
+        continue;
+      }
+
+      if (slot.dirtyDom) {
+        slot.dirtyDom = false;
+        node.textContent = slot.text;
+        node.style.color = slot.color;
+        node.style.fontSize = slot.isLevelUp ? '1.55rem' : slot.isCrit ? '1.3rem' : '0.96rem';
+        node.style.fontFamily = slot.isLevelUp
+          ? '"Playfair Display", Georgia, serif'
+          : '"Be Vietnam Pro", system-ui, sans-serif';
+        node.style.letterSpacing = slot.isLevelUp ? '0.08em' : 'normal';
+      }
+
+      const progress = Math.max(0, Math.min(1, elapsed / slot.durationMs));
+      const floatUpY = slot.y + progress * (slot.isLevelUp ? 1.55 : 1.15);
+      _projVec.set(slot.x, floatUpY, slot.z).project(camera);
+
+      // Behind camera or offscreen cull
+      if (_projVec.z > 1 || _projVec.x < -1.15 || _projVec.x > 1.15 || _projVec.y < -1.15 || _projVec.y > 1.15) {
+        if (node.style.display !== 'none') node.style.display = 'none';
+        continue;
+      }
+
+      const sx = _projVec.x * halfW + halfW;
+      const sy = -_projVec.y * halfH + halfH;
+      const popScale =
+        progress < 0.14
+          ? 0.72 + (progress / 0.14) * (slot.isCrit || slot.isLevelUp ? 0.5 : 0.34)
+          : 1.0 + (slot.isCrit ? 0.08 : 0);
+      const opacity = progress < 0.62 ? 1 : Math.max(0, 1 - (progress - 0.62) / 0.38);
+
+      if (node.style.display !== 'block') node.style.display = 'block';
+      node.style.opacity = opacity.toFixed(2);
+      node.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%) scale(${popScale.toFixed(2)})`;
     }
-    if (innerRef.current) {
-      const ir = THREE.MathUtils.damp(innerRef.current.scale.x, targetR * 0.88, 24, dt);
-      innerRef.current.scale.set(ir, ir, 1);
-    }
-    if (outerMatRef.current) outerMatRef.current.opacity = fade * 0.92;
-    if (innerMatRef.current) innerMatRef.current.opacity = fade * 0.42;
   });
 
-  return (
-    <group position={ring.position}>
-      <mesh ref={outerRef} rotation={[-Math.PI / 2, 0, 0]} geometry={SHARED_RING_OUTER_GEO}>
-        <meshBasicMaterial
-          ref={outerMatRef}
-          color={ring.color}
-          transparent
-          opacity={0.92}
-          blending={THREE.AdditiveBlending}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
-      <mesh
-        ref={innerRef}
-        position={[0, 0.015, 0]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        geometry={SHARED_RING_INNER_GEO}
-      >
-        <meshBasicMaterial
-          ref={innerMatRef}
-          color={ring.color}
-          transparent
-          opacity={0.42}
-          blending={THREE.AdditiveBlending}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
-    </group>
-  );
-});
-
-const SlashVfxLayer = memo(function SlashVfxLayer() {
-  const slashEffects = useGameStore((s) => s.slashEffects);
-  return (
-    <>
-      {slashEffects.map((slash) => (
-        <SlashArcMesh key={slash.id} slash={slash} />
-      ))}
-    </>
-  );
-});
-
-const RingVfxLayer = memo(function RingVfxLayer() {
-  const ringEffects = useGameStore((s) => s.ringEffects);
-  return (
-    <>
-      {ringEffects.map((ring) => (
-        <ExpandingRingMesh key={ring.id} ring={ring} />
-      ))}
-    </>
-  );
-});
-
-const MeshVfxLayer = memo(function MeshVfxLayer() {
-  const meshEffects = useGameStore((s) => s.meshEffects);
-  return (
-    <>
-      {meshEffects.map((vfx) => (
-        <MeshVfxInstance key={vfx.id} vfx={vfx} />
-      ))}
-    </>
-  );
-});
-
-const FloatingDamageLayer = memo(function FloatingDamageLayer() {
-  const floatingDamages = useGameStore((s) => s.floatingDamages);
-  const pvpMatchEnded = useGameStore((s) => s.pvpMatchEnded);
-  if (pvpMatchEnded || floatingDamages.length === 0) return null;
-  return (
-    <>
-      {floatingDamages.map((dmg) => (
-        <Html
-          key={dmg.id}
-          position={dmg.position}
-          center
-          zIndexRange={[10, 0]}
-          style={{ pointerEvents: 'none' }}
-        >
-          <div
-            className="animate-float-up font-bold whitespace-nowrap select-none"
-            style={{
-              color: dmg.color,
-              fontSize: dmg.isLevelUp ? '1.65rem' : dmg.isCrit ? '1.35rem' : '0.98rem',
-              fontFamily: dmg.isLevelUp
-                ? '"Playfair Display", Georgia, serif'
-                : '"Be Vietnam Pro", system-ui, sans-serif',
-              letterSpacing: dmg.isLevelUp ? '0.08em' : 'normal',
-              textShadow: '0 2px 4px rgba(0,0,0,0.95)',
-            }}
-          >
-            {dmg.text}
-          </div>
-        </Html>
-      ))}
-    </>
-  );
+  return null;
 });
 
 export function VfxLayer() {
   return (
     <group>
-      <SlashVfxLayer />
-      <RingVfxLayer />
-      <MeshVfxLayer />
-      <FloatingDamageLayer />
+      <SlashPoolLayer />
+      <RingPoolLayer />
+      <MeshVfxPoolLayer />
+      <FloatingDamageProjector />
     </group>
   );
 }

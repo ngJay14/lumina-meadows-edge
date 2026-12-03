@@ -894,7 +894,14 @@ export function startMultiplayerServer(port = PORT) {
   }, HEARTBEAT_INTERVAL_MS);
   maintenanceTimer.unref?.();
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    // Disable Nagle's Algorithm (TCP_NODELAY) so small 20Hz simulation & combat packets flush immediately!
+    try {
+      req?.socket?.setNoDelay?.(true);
+      ws._socket?.setNoDelay?.(true);
+    } catch {
+      // Ignore if transport does not expose raw socket
+    }
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -1262,9 +1269,9 @@ export function startMultiplayerServer(port = PORT) {
           room.sim?.stop();
           room.sim = new RoomSimulation(room, {
             broadcastRoom,
-            sendToPlayer: (rm, pid, payload) => {
+            sendToPlayer: (rm, pid, payload, opts) => {
               const target = rm.players.get(pid);
-              if (target) sendJson(target.ws, payload);
+              if (target) sendJson(target.ws, payload, opts);
             },
             broadcastStatsUpdate: (rm) => {
               broadcastRoom(rm, {
@@ -1401,6 +1408,7 @@ export function startMultiplayerServer(port = PORT) {
           const member = room.players.get(client.id);
           if (!member) break;
           room.lastActivityAt = now;
+          member.lastStateAt = now;
 
           if (Array.isArray(msg.position) && msg.position.length >= 3) {
             member.x = Number(msg.position[0]) || 0;

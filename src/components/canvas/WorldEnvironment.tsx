@@ -103,7 +103,10 @@ interface ExtractedMeshPart {
   ownedMats: THREE.Material[];
 }
 
-function extractGltfMeshParts(sourceScene: THREE.Object3D): ExtractedMeshPart[] {
+function extractGltfMeshParts(
+  sourceScene: THREE.Object3D,
+  useLightMaterials = false
+): ExtractedMeshPart[] {
   sourceScene.updateWorldMatrix(true, true);
   const rootInv = sourceScene.matrixWorld.clone().invert();
   const parts: ExtractedMeshPart[] = [];
@@ -113,6 +116,21 @@ function extractGltfMeshParts(sourceScene: THREE.Object3D): ExtractedMeshPart[] 
       const mesh = child as THREE.Mesh;
       const ownedMats: THREE.Material[] = [];
       const cloneMat = (m: THREE.Material) => {
+        if (useLightMaterials && m instanceof THREE.MeshStandardMaterial) {
+          // Lightweight Lambert shader on ECO / Mobile (Spec B.5: ~65% cheaper fragment shading!)
+          const lambert = new THREE.MeshLambertMaterial({
+            color: m.color.clone(),
+            map: m.map,
+            emissive: m.emissive.clone(),
+            emissiveIntensity: m.emissiveIntensity,
+            transparent: m.transparent,
+            opacity: m.opacity,
+            side: m.side,
+            flatShading: true,
+          });
+          ownedMats.push(lambert);
+          return lambert;
+        }
         const copy = m.clone();
         if (copy instanceof THREE.MeshStandardMaterial) {
           copy.flatShading = true;
@@ -973,10 +991,23 @@ export function WorldEnvironment() {
   const mudGltf = useGLTF(MUD_PUDDLE_GLB);
 
   // Extract shared instanced parts once so streamed chunks never re-clone materials
-  const pineParts = useMemo(() => extractGltfMeshParts(pineGltf.scene), [pineGltf.scene]);
-  const rockParts = useMemo(() => extractGltfMeshParts(rockGltf.scene), [rockGltf.scene]);
-  const fenceParts = useMemo(() => extractGltfMeshParts(fenceGltf.scene), [fenceGltf.scene]);
-  const pillarParts = useMemo(() => extractGltfMeshParts(pillarGltf.scene), [pillarGltf.scene]);
+  const useLightMats = qualityConfig.useLightMaterials;
+  const pineParts = useMemo(
+    () => extractGltfMeshParts(pineGltf.scene, useLightMats),
+    [pineGltf.scene, useLightMats]
+  );
+  const rockParts = useMemo(
+    () => extractGltfMeshParts(rockGltf.scene, useLightMats),
+    [rockGltf.scene, useLightMats]
+  );
+  const fenceParts = useMemo(
+    () => extractGltfMeshParts(fenceGltf.scene, useLightMats),
+    [fenceGltf.scene, useLightMats]
+  );
+  const pillarParts = useMemo(
+    () => extractGltfMeshParts(pillarGltf.scene, useLightMats),
+    [pillarGltf.scene, useLightMats]
+  );
 
   useEffect(() => {
     return () => {

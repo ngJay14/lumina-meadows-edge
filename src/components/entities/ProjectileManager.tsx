@@ -2,9 +2,9 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { ProjectileEntity } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
+import { PROJECTILE_POOL_SIZE, vfxPool } from '../../store/vfxPool';
 import {
   checkProjectileBlocked,
   getActiveWorldHalfSize,
@@ -16,244 +16,171 @@ import { soundEngine } from '../../utils/audio';
 
 const RADIANT_WAVE_GLB = '/models/vfx/vfx_radiant_wave.glb';
 const STARLIGHT_ARROW_GLB = '/models/vfx/vfx_starlight_arrow.glb';
-// Reusable scratch array to avoid per-projectile per-frame heap allocations inside useFrame
+
+// Shared static GPU geometries & materials (ZERO per-projectile allocations!)
+const ARROW_SHAFT_GEO = new THREE.CylinderGeometry(0.04, 0.04, 1.05, 5);
+const ARROW_TIP_GEO = new THREE.ConeGeometry(0.1, 0.28, 4);
+const ARROW_FLETCH_GEO = new THREE.BoxGeometry(0.2, 0.05, 0.22);
+const WISP_BOLT_GEO = new THREE.OctahedronGeometry(0.3, 0);
+const BOULDER_GEO = new THREE.DodecahedronGeometry(0.62, 0);
+const BLIGHT_ORB_GEO = new THREE.IcosahedronGeometry(0.36, 0);
+const MUD_MAIN_GEO = new THREE.DodecahedronGeometry(0.42, 0);
+const MUD_SUB1_GEO = new THREE.IcosahedronGeometry(0.16, 0);
+const MUD_SUB2_GEO = new THREE.IcosahedronGeometry(0.12, 0);
+
+const SHARED_ARROW_SHAFT_MAT = new THREE.MeshStandardMaterial({ color: '#d4a373', flatShading: true });
+const SHARED_ARROW_FLETCH_MAT = new THREE.MeshStandardMaterial({
+  color: '#fef08a',
+  emissive: '#fde047',
+  emissiveIntensity: 1.2,
+});
+const SHARED_WISP_MAT = new THREE.MeshStandardMaterial({
+  color: '#00d2d3',
+  emissive: '#00f5d4',
+  emissiveIntensity: 2.8,
+  flatShading: true,
+});
+const SHARED_BOULDER_MAT = new THREE.MeshStandardMaterial({
+  color: '#7f7265',
+  flatShading: true,
+  roughness: 0.95,
+});
+const SHARED_BLIGHT_MAT = new THREE.MeshStandardMaterial({
+  color: '#ff2e63',
+  emissive: '#ef4444',
+  emissiveIntensity: 3.0,
+  flatShading: true,
+});
+const SHARED_MUD_MAIN_MAT = new THREE.MeshStandardMaterial({
+  color: '#3A243B',
+  emissive: '#6b21a8',
+  emissiveIntensity: 0.85,
+  roughness: 0.25,
+  flatShading: true,
+});
+const SHARED_MUD_SUB1_MAT = new THREE.MeshStandardMaterial({
+  color: '#581c87',
+  emissive: '#7e22ce',
+  emissiveIntensity: 0.65,
+  roughness: 0.28,
+  flatShading: true,
+});
+const SHARED_MUD_SUB2_MAT = new THREE.MeshStandardMaterial({
+  color: '#4A3525',
+  roughness: 0.5,
+  flatShading: true,
+});
+
+// Scratchpad array to avoid per-frame allocations
 const _activeArenaCentersScratch: [number, number][] = [];
+const POOL_INDICES = Array.from({ length: PROJECTILE_POOL_SIZE }, (_, i) => i);
 
-const ProjectileGlbMesh = memo(function ProjectileGlbMesh({ path }: { path: string }) {
-  const { scene } = useGLTF(path);
-  const { cloned, ownedMats, haloObj } = useMemo(() => {
-    const c = scene.clone(true);
-    const mats: THREE.Material[] = [];
-    c.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh;
-        mesh.castShadow = false;
-        mesh.receiveShadow = false;
-        const cloneOne = (m: THREE.Material) => {
-          const copy = m.clone();
-          mats.push(copy);
-          if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
-            copy.side = THREE.DoubleSide;
-            copy.transparent = true;
-            copy.depthWrite = false;
-            const n = copy.name || '';
-            if (
-              n.includes('Core') ||
-              n.includes('Edge') ||
-              n.includes('Halo') ||
-              n.includes('Wing') ||
-              n.includes('Body')
-            ) {
-              copy.blending = THREE.AdditiveBlending;
-              copy.emissiveIntensity = Math.max(copy.emissiveIntensity || 2.2, 3.0);
-            }
-            copy.needsUpdate = true;
+const GLB_WAVE_POOL_COUNT = 6;
+const GLB_STAR_POOL_COUNT = 10;
+
+interface ClonedGlbSlot {
+  cloned: THREE.Object3D;
+  ownedMats: THREE.Material[];
+  haloObj: THREE.Object3D | null;
+}
+
+function cloneProjectileGlb(scene: THREE.Object3D): ClonedGlbSlot {
+  const c = scene.clone(true);
+  const mats: THREE.Material[] = [];
+  c.traverse((child) => {
+    if ((child as THREE.Mesh).isMesh) {
+      const mesh = child as THREE.Mesh;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      const cloneOne = (m: THREE.Material) => {
+        const copy = m.clone();
+        mats.push(copy);
+        if (copy instanceof THREE.MeshStandardMaterial) {
+          copy.flatShading = true;
+          copy.side = THREE.DoubleSide;
+          copy.transparent = true;
+          copy.depthWrite = false;
+          const n = copy.name || '';
+          if (
+            n.includes('Core') ||
+            n.includes('Edge') ||
+            n.includes('Halo') ||
+            n.includes('Wing') ||
+            n.includes('Body')
+          ) {
+            copy.blending = THREE.AdditiveBlending;
+            copy.emissiveIntensity = Math.max(copy.emissiveIntensity || 2.2, 3.0);
           }
-          return copy;
-        };
-        mesh.material = Array.isArray(mesh.material)
-          ? mesh.material.map(cloneOne)
-          : cloneOne(mesh.material);
-      }
-    });
-    return {
-      cloned: c,
-      ownedMats: mats,
-      haloObj: c.getObjectByName('Star_Halo') ?? null,
-    };
-  }, [scene]);
-
-  useFrame((_, rawDelta) => {
-    if (haloObj) {
-      haloObj.rotation.z += Math.min(rawDelta, 0.1) * 9.5;
+          copy.needsUpdate = true;
+        }
+        return copy;
+      };
+      mesh.material = Array.isArray(mesh.material)
+        ? mesh.material.map(cloneOne)
+        : cloneOne(mesh.material);
     }
   });
+  return {
+    cloned: c,
+    ownedMats: mats,
+    haloObj: c.getObjectByName('Star_Halo') ?? null,
+  };
+}
+
+/**
+ * 100% Imperative Object-Pooled ProjectileManager (32 reusable slots + pre-cloned GLBs).
+ * Runs ALL projectiles inside ONE useFrame loop — ZERO React mounts/unmounts, ZERO Zustand
+ * setState calls, ZERO geometry/material allocations when firing arrows, Wisps, or Boss skills!
+ */
+export const ProjectileManager = memo(function ProjectileManager() {
+  const waveGltf = useGLTF(RADIANT_WAVE_GLB);
+  const starGltf = useGLTF(STARLIGHT_ARROW_GLB);
+
+  const rootRefs = useRef<(THREE.Group | null)[]>([]);
+  const arrowRefs = useRef<(THREE.Group | null)[]>([]);
+  const arrowTipMatRefs = useRef<(THREE.MeshStandardMaterial | null)[]>([]);
+  const wispRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const boulderRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const blightRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const mudRefs = useRef<(THREE.Group | null)[]>([]);
+  const waveGroupRefs = useRef<(THREE.Group | null)[]>([]);
+  const starGroupRefs = useRef<(THREE.Group | null)[]>([]);
+
+  const lastArrowColorRef = useRef<string[]>(new Array(PROJECTILE_POOL_SIZE).fill(''));
+
+  const { waveClones, starClones } = useMemo(() => {
+    return {
+      waveClones: Array.from({ length: GLB_WAVE_POOL_COUNT }, () => cloneProjectileGlb(waveGltf.scene)),
+      starClones: Array.from({ length: GLB_STAR_POOL_COUNT }, () => cloneProjectileGlb(starGltf.scene)),
+    };
+  }, [waveGltf.scene, starGltf.scene]);
 
   useEffect(() => {
     return () => {
-      for (let i = 0; i < ownedMats.length; i++) ownedMats[i].dispose();
+      for (const s of waveClones) for (const m of s.ownedMats) m.dispose();
+      for (const s of starClones) for (const m of s.ownedMats) m.dispose();
     };
-  }, [ownedMats]);
-
-  return <primitive object={cloned} />;
-});
-
-const SingleProjectile = memo(function SingleProjectile({
-  proj,
-}: {
-  proj: ProjectileEntity & { cosmeticOnly?: boolean };
-}) {
-  const groupRef = useRef<THREE.Group>(null);
-  const posRef = useRef(new THREE.Vector3(...proj.position));
-  const removedRef = useRef(false);
-  const hitIdsRef = useRef<Set<string>>(new Set());
-
-  const yaw = Math.atan2(proj.velocity[0], proj.velocity[2]);
+  }, [waveClones, starClones]);
 
   useFrame((_, rawDelta) => {
-    if (removedRef.current) return;
     const store = useGameStore.getState();
-    if (store.pvpMatchEnded) return;
-    const now = performance.now();
-
-    if (now - proj.createdAt >= proj.maxLifeMs) {
-      removedRef.current = true;
-      store.removeProjectile(proj.id);
-      return;
-    }
-
-    if (
+    const ended = store.pvpMatchEnded;
+    const pausedSolo =
       store.mode === 'SOLO' &&
       (store.gameOver ||
         store.inventoryOpen ||
         store.pauseOpen ||
-        store.pendingPerkChoices.length > 0)
-    ) {
-      return;
-    }
-    if (now < gameRefs.hitStopUntil) return;
+        store.pendingPerkChoices.length > 0);
 
+    const now = performance.now();
+    const hitStopped = now < gameRefs.hitStopUntil;
     const dt = Math.min(rawDelta, 0.1);
-    const pos = posRef.current;
-
-    // Parabolic Boss Mire Spit mud glob
-    if (proj.kind === 'MUD_GLOB' && proj.arcStart && proj.arcTarget) {
-      const durMs = Math.max(120, proj.arcDurationMs ?? 620);
-      const k = Math.min(1, (now - proj.createdAt) / durMs);
-      const height = proj.arcHeight ?? 3.4;
-
-      const x = THREE.MathUtils.lerp(proj.arcStart[0], proj.arcTarget[0], k);
-      const z = THREE.MathUtils.lerp(proj.arcStart[2], proj.arcTarget[2], k);
-      const y =
-        THREE.MathUtils.lerp(proj.arcStart[1], proj.arcTarget[1], k) +
-        Math.sin(k * Math.PI) * height;
-      pos.set(x, y, z);
-
-      if (groupRef.current) {
-        groupRef.current.position.copy(pos);
-        groupRef.current.rotation.x += dt * 7.2;
-        groupRef.current.rotation.z += dt * 4.8;
-      }
-
-      if (k >= 1) {
-        removedRef.current = true;
-        const tx = proj.arcTarget[0];
-        const tz = proj.arcTarget[2];
-        const puddleY = isInShrine(tx, tz) ? 0.132 : 0.015;
-
-        if (!store.gameOver && !store.isSpectating && !store.pvpMatchEnded) {
-          const p = gameRefs.playerPosition;
-          if (Math.hypot(p.x - tx, p.z - tz) <= 1.38) {
-            store.damagePlayer(proj.damage, undefined, 'Boss (Phun Bùn Độc)');
-          }
-        }
-
-        store.addRingVfx({
-          position: [tx, puddleY + 0.06, tz],
-          maxRadius: 2.1,
-          color: '#9333ea',
-          durationMs: 360,
-        });
-        const lp = gameRefs.playerPosition;
-        if (Math.hypot(lp.x - tx, lp.z - tz) < 26) {
-          soundEngine.playObstacleImpact();
-        }
-
-        if (!proj.cosmeticOnly) {
-          const scale = Number((0.92 + Math.random() * 0.22).toFixed(2));
-          const durationMs = Math.round(5000 + Math.random() * 2000);
-          const created = store.spawnBossMudPuddle({
-            x: tx,
-            y: puddleY,
-            z: tz,
-            scale,
-            rotationY: Number((Math.random() * Math.PI * 2).toFixed(3)),
-            radius: Number((1.3 * scale).toFixed(2)),
-            durationMs,
-          });
-          if (store.mode === 'COOP' || store.mode === 'PVP') {
-            multiplayerClient.sendGameEvent(
-              'SPAWN_BOSS_MUD',
-              {
-                id: created.id,
-                x: created.x,
-                y: created.y,
-                z: created.z,
-                scale: created.scale,
-                rotationY: created.rotationY,
-                radius: created.radius,
-                durationMs: created.durationMs,
-              },
-              'OTHERS'
-            );
-          }
-        }
-
-        store.removeProjectile(proj.id);
-      }
-      return;
-    }
-
-    const prevX = pos.x;
-    const prevZ = pos.z;
-    const nextX = prevX + proj.velocity[0] * dt;
-    const nextY = pos.y + proj.velocity[1] * dt;
-    const nextZ = prevZ + proj.velocity[2] * dt;
+    const halfSize = getActiveWorldHalfSize();
 
     _activeArenaCentersScratch.length = 0;
     for (let i = 0; i < store.bosses.length; i++) {
       const b = store.bosses[i];
       if (b.active && !b.defeated) _activeArenaCentersScratch.push(b.arenaCenter);
-    }
-
-    // Rule: Radiant Wave passes through solid obstacles; normal projectiles stop at solid obstacles
-    if (!proj.pierceObstacles) {
-      const blocked = checkProjectileBlocked(
-        prevX,
-        prevZ,
-        nextX,
-        nextZ,
-        proj.radius,
-        _activeArenaCentersScratch
-      );
-      if (blocked.hit) {
-        removedRef.current = true;
-        store.addRingVfx({
-          position: [blocked.hitX, Math.max(0.25, pos.y * 0.45), blocked.hitZ],
-          maxRadius: proj.kind === 'BOULDER' ? 1.5 : 0.85,
-          color:
-            blocked.kind === 'BARRIER'
-              ? '#ff6b6b'
-              : proj.kind === 'ARROW'
-              ? '#e2e8f0'
-              : proj.color,
-          durationMs: 260,
-        });
-        const lp = gameRefs.playerPosition;
-        if (Math.hypot(lp.x - blocked.hitX, lp.z - blocked.hitZ) < 22) {
-          soundEngine.playObstacleImpact();
-        }
-        store.removeProjectile(proj.id);
-        return;
-      }
-    }
-
-    pos.set(nextX, nextY, nextZ);
-
-    if (groupRef.current) {
-      groupRef.current.position.copy(pos);
-      if (proj.kind === 'BOULDER') {
-        groupRef.current.rotation.x += dt * 6.5;
-        groupRef.current.rotation.z += dt * 4.2;
-      }
-    }
-
-    const halfSize = getActiveWorldHalfSize();
-    if (Math.abs(pos.x) > halfSize || Math.abs(pos.z) > halfSize) {
-      removedRef.current = true;
-      store.removeProjectile(proj.id);
-      return;
     }
 
     const getLockedDomain = (x: number, z: number): string | null => {
@@ -262,235 +189,470 @@ const SingleProjectile = memo(function SingleProjectile({
       const b = store.bosses.find((entry) => entry.id === a.arenaId);
       return b && b.active && !b.defeated ? a.arenaId : null;
     };
-    const projDomain = getLockedDomain(pos.x, pos.z);
-    if (proj.owner === 'PLAYER') {
-      const dmgWeapon =
-        proj.kind === 'RADIANT_WAVE' ? store.player.equippedMelee : store.player.equippedBow;
-      const dmgMult = proj.damageMultiplier ?? 1.0;
 
-      // Check against Explosive Blight Pods!
-      if (!proj.cosmeticOnly) {
-        for (const pod of store.explosivePods) {
-          if (pod.exploded || pod.detonatingAt !== null) continue;
-          if (Math.hypot(pos.x - pod.x, pos.z - pod.z) <= proj.radius + 0.65) {
-            store.triggerExplosivePod(pod.id);
-            if (!proj.pierceTargets) {
-              removedRef.current = true;
-              store.removeProjectile(proj.id);
-              return;
+    // Hide all GLB special projectile visuals first; active ones re-enable below
+    for (let i = 0; i < GLB_WAVE_POOL_COUNT; i++) {
+      const g = waveGroupRefs.current[i];
+      if (g && g.visible) g.visible = false;
+    }
+    for (let i = 0; i < GLB_STAR_POOL_COUNT; i++) {
+      const g = starGroupRefs.current[i];
+      if (g && g.visible) g.visible = false;
+    }
+
+    let waveUsed = 0;
+    let starUsed = 0;
+
+    for (let i = 0; i < PROJECTILE_POOL_SIZE; i++) {
+      const proj = vfxPool.projectiles[i];
+      const root = rootRefs.current[i];
+      if (!root) continue;
+
+      if (ended || !proj.active) {
+        if (root.visible) root.visible = false;
+        continue;
+      }
+
+      if (now - proj.createdAt >= proj.maxLifeMs) {
+        proj.active = false;
+        root.visible = false;
+        continue;
+      }
+
+      if (!pausedSolo && !hitStopped) {
+        // 1. Parabolic Boss Mire Spit mud glob
+        if (proj.kind === 'MUD_GLOB' && proj.hasArc) {
+          const k = Math.min(1, (now - proj.createdAt) / proj.arcDurationMs);
+          proj.x = THREE.MathUtils.lerp(proj.arcStartX, proj.arcTargetX, k);
+          proj.z = THREE.MathUtils.lerp(proj.arcStartZ, proj.arcTargetZ, k);
+          proj.y =
+            THREE.MathUtils.lerp(proj.arcStartY, proj.arcTargetY, k) +
+            Math.sin(k * Math.PI) * proj.arcHeight;
+
+          if (k >= 1) {
+            proj.active = false;
+            root.visible = false;
+            const tx = proj.arcTargetX;
+            const tz = proj.arcTargetZ;
+            const puddleY = isInShrine(tx, tz) ? 0.132 : 0.015;
+
+            if (!store.gameOver && !store.isSpectating && !store.pvpMatchEnded) {
+              const p = gameRefs.playerPosition;
+              if (Math.hypot(p.x - tx, p.z - tz) <= 1.38) {
+                store.damagePlayer(proj.damage, undefined, 'Boss (Phun Bùn Độc)');
+              }
             }
-          }
-        }
-      }
 
-      // Check against living mobs (squared-distance early-out before domain check)
-      const hitEnemyR = proj.radius + 0.72;
-      const hitEnemyRSq = hitEnemyR * hitEnemyR;
-      for (let i = 0; i < store.enemies.length; i++) {
-        const enemy = store.enemies[i];
-        if (enemy.state === 'DEAD') continue;
-        if (hitIdsRef.current.has(enemy.id)) continue;
-        const ePos = gameRefs.enemyPositions.get(enemy.id);
-        if (!ePos) continue;
-        const dx = pos.x - ePos.x;
-        const dz = pos.z - ePos.z;
-        if (dx * dx + dz * dz > hitEnemyRSq) continue;
-        if (getLockedDomain(ePos.x, ePos.z) !== projDomain) continue;
-        hitIdsRef.current.add(enemy.id);
-        if (!proj.cosmeticOnly) {
-          const vLen = Math.hypot(proj.velocity[0], proj.velocity[2]) || 1;
-          store.damageEnemy(enemy.id, dmgWeapon, dmgMult, [
-            proj.velocity[0] / vLen,
-            proj.velocity[2] / vLen,
-          ]);
-        }
-        if (!proj.pierceTargets) {
-          removedRef.current = true;
-          store.removeProjectile(proj.id);
-          return;
-        }
-      }
+            store.addRingVfx({
+              position: [tx, puddleY + 0.06, tz],
+              maxRadius: 2.1,
+              color: '#9333ea',
+              durationMs: 360,
+            });
+            const lp = gameRefs.playerPosition;
+            if (Math.hypot(lp.x - tx, lp.z - tz) < 26) {
+              soundEngine.playObstacleImpact();
+            }
 
-      // PvP: Check against living rival players (latency-compensated against both currentPos & targetPos)
-      if (store.mode === 'PVP' && !proj.cosmeticOnly) {
-        for (const rp of gameRefs.remotePlayers.values()) {
-          if (!rp.alive || rp.playerState === 'DEAD') continue;
-          if (hitIdsRef.current.has(rp.id)) continue;
-          if (getLockedDomain(rp.targetPos.x, rp.targetPos.z) !== projDomain) {
+            if (!proj.cosmeticOnly) {
+              const scale = Number((0.92 + Math.random() * 0.22).toFixed(2));
+              const durationMs = Math.round(5000 + Math.random() * 2000);
+              const created = store.spawnBossMudPuddle({
+                x: tx,
+                y: puddleY,
+                z: tz,
+                scale,
+                rotationY: Number((Math.random() * Math.PI * 2).toFixed(3)),
+                radius: Number((1.3 * scale).toFixed(2)),
+                durationMs,
+              });
+              if (store.mode === 'COOP' || store.mode === 'PVP') {
+                multiplayerClient.sendGameEvent(
+                  'SPAWN_BOSS_MUD',
+                  {
+                    id: created.id,
+                    x: created.x,
+                    y: created.y,
+                    z: created.z,
+                    scale: created.scale,
+                    rotationY: created.rotationY,
+                    radius: created.radius,
+                    durationMs: created.durationMs,
+                  },
+                  'OTHERS'
+                );
+              }
+            }
             continue;
           }
-          const dCur = Math.hypot(pos.x - rp.currentPos.x, pos.z - rp.currentPos.z);
-          const dTgt = Math.hypot(pos.x - rp.targetPos.x, pos.z - rp.targetPos.z);
-          if (Math.min(dCur, dTgt) <= proj.radius + 0.78) {
-            hitIdsRef.current.add(rp.id);
-            const vLen = Math.hypot(proj.velocity[0], proj.velocity[2]) || 1;
-            store.damageRemotePlayer(rp.id, dmgWeapon, dmgMult, [
-              proj.velocity[0] / vLen,
-              proj.velocity[2] / vLen,
-            ]);
-            if (!proj.pierceTargets) {
-              removedRef.current = true;
-              store.removeProjectile(proj.id);
-              return;
+        } else {
+          // 2. Linear projectiles (Arrow, Radiant Wave, Starlight Arrow, Wisp Bolt, Boulder, Blight Orb)
+          const prevX = proj.x;
+          const prevZ = proj.z;
+          const nextX = prevX + proj.vx * dt;
+          const nextY = proj.y + proj.vy * dt;
+          const nextZ = prevZ + proj.vz * dt;
+
+          if (!proj.pierceObstacles) {
+            const blocked = checkProjectileBlocked(
+              prevX,
+              prevZ,
+              nextX,
+              nextZ,
+              proj.radius,
+              _activeArenaCentersScratch
+            );
+            if (blocked.hit) {
+              proj.active = false;
+              root.visible = false;
+              store.addRingVfx({
+                position: [blocked.hitX, Math.max(0.25, proj.y * 0.45), blocked.hitZ],
+                maxRadius: proj.kind === 'BOULDER' ? 1.5 : 0.85,
+                color:
+                  blocked.kind === 'BARRIER'
+                    ? '#ff6b6b'
+                    : proj.kind === 'ARROW'
+                    ? '#e2e8f0'
+                    : proj.color,
+                durationMs: 260,
+              });
+              const lp = gameRefs.playerPosition;
+              if (Math.hypot(lp.x - blocked.hitX, lp.z - blocked.hitZ) < 22) {
+                soundEngine.playObstacleImpact();
+              }
+              continue;
+            }
+          }
+
+          proj.x = nextX;
+          proj.y = nextY;
+          proj.z = nextZ;
+
+          if (Math.abs(proj.x) > halfSize || Math.abs(proj.z) > halfSize) {
+            proj.active = false;
+            root.visible = false;
+            continue;
+          }
+
+          const projDomain = getLockedDomain(proj.x, proj.z);
+
+          if (proj.owner === 'PLAYER') {
+            const dmgWeapon =
+              proj.kind === 'RADIANT_WAVE' ? store.player.equippedMelee : store.player.equippedBow;
+            const dmgMult = proj.damageMultiplier;
+            let consumed = false;
+
+            // Explosive Blight Pods
+            if (!proj.cosmeticOnly) {
+              for (let pi = 0; pi < store.explosivePods.length; pi++) {
+                const pod = store.explosivePods[pi];
+                if (pod.exploded || pod.detonatingAt !== null) continue;
+                if (Math.hypot(proj.x - pod.x, proj.z - pod.z) <= proj.radius + 0.65) {
+                  store.triggerExplosivePod(pod.id);
+                  if (!proj.pierceTargets) {
+                    consumed = true;
+                    break;
+                  }
+                }
+              }
+            }
+
+            // Living mobs
+            if (!consumed) {
+              const hitEnemyR = proj.radius + 0.72;
+              const hitEnemyRSq = hitEnemyR * hitEnemyR;
+              for (let ei = 0; ei < store.enemies.length; ei++) {
+                const enemy = store.enemies[ei];
+                if (enemy.state === 'DEAD' || proj.hitIds.has(enemy.id)) continue;
+                const ePos = gameRefs.enemyPositions.get(enemy.id);
+                if (!ePos) continue;
+                const dx = proj.x - ePos.x;
+                const dz = proj.z - ePos.z;
+                if (dx * dx + dz * dz > hitEnemyRSq) continue;
+                if (getLockedDomain(ePos.x, ePos.z) !== projDomain) continue;
+                proj.hitIds.add(enemy.id);
+                if (!proj.cosmeticOnly) {
+                  const vLen = Math.hypot(proj.vx, proj.vz) || 1;
+                  store.damageEnemy(enemy.id, dmgWeapon, dmgMult, [proj.vx / vLen, proj.vz / vLen]);
+                }
+                if (!proj.pierceTargets) {
+                  consumed = true;
+                  break;
+                }
+              }
+            }
+
+            // PvP Rival players
+            if (!consumed && store.mode === 'PVP' && !proj.cosmeticOnly) {
+              for (const rp of gameRefs.remotePlayers.values()) {
+                if (!rp.alive || rp.playerState === 'DEAD' || proj.hitIds.has(rp.id)) continue;
+                if (getLockedDomain(rp.targetPos.x, rp.targetPos.z) !== projDomain) continue;
+                const dCur = Math.hypot(proj.x - rp.currentPos.x, proj.z - rp.currentPos.z);
+                const dTgt = Math.hypot(proj.x - rp.targetPos.x, proj.z - rp.targetPos.z);
+                if (Math.min(dCur, dTgt) <= proj.radius + 0.78) {
+                  proj.hitIds.add(rp.id);
+                  const vLen = Math.hypot(proj.vx, proj.vz) || 1;
+                  store.damageRemotePlayer(rp.id, dmgWeapon, dmgMult, [
+                    proj.vx / vLen,
+                    proj.vz / vLen,
+                  ]);
+                  if (!proj.pierceTargets) {
+                    consumed = true;
+                    break;
+                  }
+                }
+              }
+            }
+
+            // Active Bosses
+            if (!consumed) {
+              for (let bi = 0; bi < store.bosses.length; bi++) {
+                const b = store.bosses[bi];
+                if (!b.active || b.defeated || projDomain !== b.id || proj.hitIds.has(b.id)) continue;
+                const bp = gameRefs.bossPositions.get(b.id);
+                const bx = bp ? bp.x : b.position[0];
+                const bz = bp ? bp.z : b.position[2];
+                if (Math.hypot(proj.x - bx, proj.z - bz) <= proj.radius + 1.65) {
+                  proj.hitIds.add(b.id);
+                  if (!proj.cosmeticOnly) {
+                    const vLen = Math.hypot(proj.vx, proj.vz) || 1;
+                    store.damageBoss(dmgWeapon, dmgMult, [proj.vx / vLen, proj.vz / vLen], b.id);
+                  }
+                  if (!proj.pierceTargets) {
+                    consumed = true;
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (consumed) {
+              proj.active = false;
+              root.visible = false;
+              continue;
+            }
+          } else if (
+            !store.gameOver &&
+            !store.isSpectating &&
+            !store.pvpMatchEnded &&
+            !store.forgeOpen &&
+            store.pendingPerkChoices.length === 0
+          ) {
+            const p = gameRefs.playerPosition;
+            const arenaMatches = getLockedDomain(p.x, p.z) === projDomain;
+            if (arenaMatches && Math.hypot(proj.x - p.x, proj.z - p.z) <= proj.radius + 0.55) {
+              proj.active = false;
+              root.visible = false;
+              const projSource =
+                proj.kind === 'BOULDER'
+                  ? 'Boss (Ném Đá Tảng)'
+                  : proj.kind === 'BLIGHT_ORB'
+                  ? 'Boss (Cầu Blight)'
+                  : proj.kind === 'WISP_BOLT'
+                  ? 'Forest Wisp'
+                  : 'Quái vật';
+              store.damagePlayer(proj.damage, undefined, projSource);
+              continue;
             }
           }
         }
       }
 
-      // Check against all active undefeated Bosses in their matching arena
-      for (const b of store.bosses) {
-        if (!b.active || b.defeated) continue;
-        if (projDomain !== b.id || hitIdsRef.current.has(b.id)) continue;
-        const bp = gameRefs.bossPositions.get(b.id);
-        const bx = bp ? bp.x : b.position[0];
-        const bz = bp ? bp.z : b.position[2];
-        const d = Math.hypot(pos.x - bx, pos.z - bz);
-        if (d <= proj.radius + 1.65) {
-          hitIdsRef.current.add(b.id);
-          if (!proj.cosmeticOnly) {
-            const vLen = Math.hypot(proj.velocity[0], proj.velocity[2]) || 1;
-            store.damageBoss(
-              dmgWeapon,
-              dmgMult,
-              [proj.velocity[0] / vLen, proj.velocity[2] / vLen],
-              b.id
-            );
-          }
-          if (!proj.pierceTargets) {
-            removedRef.current = true;
-            store.removeProjectile(proj.id);
-            return;
+      // 3. Update visual transform (using pre-allocated pool nodes!)
+      if (proj.kind === 'RADIANT_WAVE') {
+        if (root.visible) root.visible = false;
+        if (waveUsed < GLB_WAVE_POOL_COUNT) {
+          const wg = waveGroupRefs.current[waveUsed];
+          waveUsed++;
+          if (wg) {
+            wg.visible = true;
+            wg.position.set(proj.x, proj.y, proj.z);
+            wg.rotation.set(0, proj.yaw, 0);
           }
         }
+        continue;
       }
-    } else if (
-      !store.gameOver &&
-      !store.isSpectating &&
-      !store.pvpMatchEnded &&
-      !store.forgeOpen &&
-      store.pendingPerkChoices.length === 0
-    ) {
-      const p = gameRefs.playerPosition;
-      const arenaMatches = getLockedDomain(p.x, p.z) === projDomain;
-      const d = Math.hypot(pos.x - p.x, pos.z - p.z);
-      if (arenaMatches && d <= proj.radius + 0.55) {
-        removedRef.current = true;
-        const projSource =
-          proj.kind === 'BOULDER'
-            ? 'Boss (Ném Đá Tảng)'
-            : proj.kind === 'BLIGHT_ORB'
-            ? 'Boss (Cầu Blight)'
-            : proj.kind === 'WISP_BOLT'
-            ? 'Forest Wisp'
-            : 'Quái vật';
-        store.damagePlayer(proj.damage, undefined, projSource);
-        store.removeProjectile(proj.id);
-        return;
+
+      if (proj.kind === 'STARLIGHT_ARROW') {
+        if (root.visible) root.visible = false;
+        if (starUsed < GLB_STAR_POOL_COUNT) {
+          const sg = starGroupRefs.current[starUsed];
+          const cloneInfo = starClones[starUsed];
+          starUsed++;
+          if (sg) {
+            sg.visible = true;
+            sg.position.set(proj.x, proj.y, proj.z);
+            sg.rotation.set(0, proj.yaw, 0);
+          }
+          if (cloneInfo?.haloObj && !pausedSolo && !hitStopped) {
+            cloneInfo.haloObj.rotation.z += dt * 9.5;
+          }
+        }
+        continue;
+      }
+
+      if (!root.visible) root.visible = true;
+      root.position.set(proj.x, proj.y, proj.z);
+      if (proj.kind === 'BOULDER' || proj.kind === 'MUD_GLOB') {
+        if (!pausedSolo && !hitStopped) {
+          root.rotation.x += dt * (proj.kind === 'MUD_GLOB' ? 7.2 : 6.5);
+          root.rotation.z += dt * (proj.kind === 'MUD_GLOB' ? 4.8 : 4.2);
+        }
+      } else {
+        root.rotation.set(0, proj.yaw, 0);
+      }
+
+      const arrowGrp = arrowRefs.current[i];
+      const wispMesh = wispRefs.current[i];
+      const boulderMesh = boulderRefs.current[i];
+      const blightMesh = blightRefs.current[i];
+      const mudGrp = mudRefs.current[i];
+
+      if (arrowGrp) arrowGrp.visible = proj.kind === 'ARROW';
+      if (wispMesh) wispMesh.visible = proj.kind === 'WISP_BOLT';
+      if (boulderMesh) boulderMesh.visible = proj.kind === 'BOULDER';
+      if (blightMesh) blightMesh.visible = proj.kind === 'BLIGHT_ORB';
+      if (mudGrp) mudGrp.visible = proj.kind === 'MUD_GLOB';
+
+      if (proj.kind === 'ARROW' && lastArrowColorRef.current[i] !== proj.color) {
+        lastArrowColorRef.current[i] = proj.color;
+        const tipMat = arrowTipMatRefs.current[i];
+        if (tipMat) {
+          tipMat.color.set(proj.color);
+          tipMat.emissive.set(proj.color);
+        }
       }
     }
   });
 
   return (
-    <group ref={groupRef} position={proj.position} rotation={[0, yaw, 0]}>
-      {proj.kind === 'ARROW' && (
-        <group>
-          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.04, 0.04, 1.05, 5]} />
-            <meshStandardMaterial color="#d4a373" flatShading />
-          </mesh>
-          <mesh position={[0, 0, 0.56]} rotation={[Math.PI / 2, 0, 0]}>
-            <coneGeometry args={[0.1, 0.28, 4]} />
-            <meshStandardMaterial
-              color={proj.color}
-              emissive={proj.color}
-              emissiveIntensity={1.6}
-              flatShading
-            />
-          </mesh>
-          <mesh position={[0, 0, -0.46]}>
-            <boxGeometry args={[0.2, 0.05, 0.22]} />
-            <meshStandardMaterial color="#fef08a" emissive="#fde047" emissiveIntensity={1.2} />
-          </mesh>
-        </group>
-      )}
-
-      {proj.kind === 'RADIANT_WAVE' && <ProjectileGlbMesh path={RADIANT_WAVE_GLB} />}
-
-      {proj.kind === 'STARLIGHT_ARROW' && <ProjectileGlbMesh path={STARLIGHT_ARROW_GLB} />}
-
-      {proj.kind === 'WISP_BOLT' && (
-        <mesh>
-          <octahedronGeometry args={[0.3, 0]} />
-          <meshStandardMaterial
-            color="#00d2d3"
-            emissive="#00f5d4"
-            emissiveIntensity={2.8}
-            flatShading
-          />
-        </mesh>
-      )}
-
-      {proj.kind === 'BOULDER' && (
-        <mesh castShadow>
-          <dodecahedronGeometry args={[0.62, 0]} />
-          <meshStandardMaterial color="#7f7265" flatShading roughness={0.95} />
-        </mesh>
-      )}
-
-      {proj.kind === 'BLIGHT_ORB' && (
-        <mesh>
-          <icosahedronGeometry args={[0.36, 0]} />
-          <meshStandardMaterial
-            color="#ff2e63"
-            emissive="#ef4444"
-            emissiveIntensity={3.0}
-            flatShading
-          />
-        </mesh>
-      )}
-
-      {proj.kind === 'MUD_GLOB' && (
-        <group>
-          <mesh castShadow>
-            <dodecahedronGeometry args={[0.42, 0]} />
-            <meshStandardMaterial
-              color="#3A243B"
-              emissive="#6b21a8"
-              emissiveIntensity={0.85}
-              roughness={0.25}
-              flatShading
-            />
-          </mesh>
-          <mesh position={[-0.22, 0.14, -0.26]}>
-            <icosahedronGeometry args={[0.16, 0]} />
-            <meshStandardMaterial
-              color="#581c87"
-              emissive="#7e22ce"
-              emissiveIntensity={0.65}
-              roughness={0.28}
-              flatShading
-            />
-          </mesh>
-          <mesh position={[0.2, -0.1, -0.32]}>
-            <icosahedronGeometry args={[0.12, 0]} />
-            <meshStandardMaterial color="#4A3525" roughness={0.5} flatShading />
-          </mesh>
-        </group>
-      )}
-    </group>
-  );
-});
-
-export function ProjectileManager() {
-  const projectiles = useGameStore((s) => s.projectiles);
-  return (
     <group>
-      {projectiles.map((p) => (
-        <SingleProjectile key={p.id} proj={p} />
+      {/* Pre-allocated primitive projectile pool (32 slots) */}
+      {POOL_INDICES.map((idx) => (
+        <group
+          key={idx}
+          ref={(el) => {
+            rootRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <group
+            ref={(el) => {
+              arrowRefs.current[idx] = el;
+            }}
+            visible={false}
+          >
+            <mesh
+              rotation={[Math.PI / 2, 0, 0]}
+              geometry={ARROW_SHAFT_GEO}
+              material={SHARED_ARROW_SHAFT_MAT}
+              frustumCulled={false}
+            />
+            <mesh
+              position={[0, 0, 0.56]}
+              rotation={[Math.PI / 2, 0, 0]}
+              geometry={ARROW_TIP_GEO}
+              frustumCulled={false}
+            >
+              <meshStandardMaterial
+                ref={(el) => {
+                  arrowTipMatRefs.current[idx] = el;
+                }}
+                color="#a0522d"
+                emissive="#a0522d"
+                emissiveIntensity={1.6}
+                flatShading
+              />
+            </mesh>
+            <mesh
+              position={[0, 0, -0.46]}
+              geometry={ARROW_FLETCH_GEO}
+              material={SHARED_ARROW_FLETCH_MAT}
+              frustumCulled={false}
+            />
+          </group>
+
+          <mesh
+            ref={(el) => {
+              wispRefs.current[idx] = el;
+            }}
+            visible={false}
+            geometry={WISP_BOLT_GEO}
+            material={SHARED_WISP_MAT}
+            frustumCulled={false}
+          />
+
+          <mesh
+            ref={(el) => {
+              boulderRefs.current[idx] = el;
+            }}
+            visible={false}
+            geometry={BOULDER_GEO}
+            material={SHARED_BOULDER_MAT}
+            frustumCulled={false}
+          />
+
+          <mesh
+            ref={(el) => {
+              blightRefs.current[idx] = el;
+            }}
+            visible={false}
+            geometry={BLIGHT_ORB_GEO}
+            material={SHARED_BLIGHT_MAT}
+            frustumCulled={false}
+          />
+
+          <group
+            ref={(el) => {
+              mudRefs.current[idx] = el;
+            }}
+            visible={false}
+          >
+            <mesh geometry={MUD_MAIN_GEO} material={SHARED_MUD_MAIN_MAT} frustumCulled={false} />
+            <mesh
+              position={[-0.22, 0.14, -0.26]}
+              geometry={MUD_SUB1_GEO}
+              material={SHARED_MUD_SUB1_MAT}
+              frustumCulled={false}
+            />
+            <mesh
+              position={[0.2, -0.1, -0.32]}
+              geometry={MUD_SUB2_GEO}
+              material={SHARED_MUD_SUB2_MAT}
+              frustumCulled={false}
+            />
+          </group>
+        </group>
+      ))}
+
+      {/* Pre-cloned GLB Radiant Wave pool */}
+      {waveClones.map((slot, idx) => (
+        <group
+          key={`wave-${idx}`}
+          ref={(el) => {
+            waveGroupRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <primitive object={slot.cloned} />
+        </group>
+      ))}
+
+      {/* Pre-cloned GLB Starlight Arrow pool */}
+      {starClones.map((slot, idx) => (
+        <group
+          key={`star-${idx}`}
+          ref={(el) => {
+            starGroupRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <primitive object={slot.cloned} />
+        </group>
       ))}
     </group>
   );
-}
+});
 
 useGLTF.preload(RADIANT_WAVE_GLB);
 useGLTF.preload(STARLIGHT_ARROW_GLB);

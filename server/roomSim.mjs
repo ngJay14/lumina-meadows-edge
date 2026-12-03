@@ -189,12 +189,18 @@ function getTargetMobCount(mode, playerCount) {
   return Math.min(50, 15 + p * 7);
 }
 
-function getPvpMobCapForElapsedSec(elapsedSec, playerCount = 2) {
+const PVP_FOG_ZERO_MOB_RADIUS = 24;
+
+function getPvpMobCapForFog(radius, maxRadius, playerCount = 2) {
   const baseCap = getTargetMobCount('PVP', playerCount);
-  if (elapsedSec < 90) return baseCap;
-  if (elapsedSec < 180) return Math.max(8, Math.round(baseCap * 0.65));
-  if (elapsedSec < 270) return Math.max(5, Math.round(baseCap * 0.35));
-  return 0;
+  const safeMax = Math.max(1, maxRadius || 66);
+  const ratio = radius / safeMax;
+  // Once the safe circle tightens to <= 24m (or <= 30% of initial radius), ALL wild mobs vanish for pure PvP combat!
+  if (radius <= PVP_FOG_ZERO_MOB_RADIUS || ratio <= 0.3) return 0;
+  if (ratio <= 0.45) return Math.max(3, Math.round(baseCap * 0.22));
+  if (ratio <= 0.65) return Math.max(6, Math.round(baseCap * 0.45));
+  if (ratio <= 0.85) return Math.max(10, Math.round(baseCap * 0.7));
+  return baseCap;
 }
 
 function getBossArenaCenters(playerCount, halfSize) {
@@ -267,11 +273,13 @@ export class RoomSimulation {
 
     // Authoritative PvP Toxic Fog state
     const fogCenter = Array.isArray(room.fogCenter) ? room.fogCenter : [0, 0];
+    const initFogRadius = this.halfSize + 10;
     this.fog = {
       active: this.mode === 'PVP',
       centerX: fogCenter[0] || 0,
       centerZ: fogCenter[1] || 0,
-      radius: this.halfSize + 10,
+      maxRadius: initFogRadius,
+      radius: initFogRadius,
       nextRadius: Math.round(this.halfSize * 0.68),
       phase: 1,
       shrinking: false,
@@ -582,6 +590,14 @@ export class RoomSimulation {
     this.lastTickAt = now;
     this.tickCount += 1;
 
+    // 0. Server Input Timeout (Deadman Switch, Spec C.3): zero stale velocity if client silent > 500ms
+    for (const p of this.room.players.values()) {
+      if ((p.vx || p.vz) && p.lastStateAt && now - p.lastStateAt > 500) {
+        p.vx = 0;
+        p.vz = 0;
+      }
+    }
+
     // 1. Authoritative Day/Night Cycle
     if (this.mode !== 'PVP' && this.shrineLit) {
       this.isNight = false;
@@ -619,6 +635,42 @@ export class RoomSimulation {
       }
     }
 
+    // 2b. PvP Fog-Scaled Mob Cap: smoothly prune excess wild mobs (furthest from fog center first, NO loot/EXP!)
+    // At <= 24m (or <= 30% fog radius), cap === 0 -> all remaining wild mobs vanish for pure player-vs-player endgame!
+    if (this.mode === 'PVP' && this.fog.active && this.tickCount % 10 === 0) {
+      const cap = getPvpMobCapForFog(this.fog.radius, this.fog.maxRadius, this.room.players.size);
+      const livingWild = [];
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.state !== 'DEAD' && !e.isMinion) livingWild.push(e);
+      }
+      if (livingWild.length > cap) {
+        if (cap > 0) {
+          livingWild.sort(
+            (a, b) =>
+              Math.hypot(b.x - this.fog.centerX, b.z - this.fog.centerZ) -
+              Math.hypot(a.x - this.fog.centerX, a.z - this.fog.centerZ)
+          );
+        }
+        const removeCount = livingWild.length - cap;
+        for (let i = 0; i < removeCount; i++) {
+          const victim = livingWild[i];
+          victim.hp = 0;
+          victim.state = 'DEAD';
+          victim.vx = 0;
+          victim.vz = 0;
+          victim.respawnAt = 0;
+          victim.fogOutsideSec = 0;
+          this.cb.broadcastRoom(this.room, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'ENEMY_HP_SYNC',
+            payload: { enemyId: victim.id, hp: 0, maxHp: victim.maxHp, state: 'DEAD', isHurt: false },
+          });
+        }
+      }
+    }
+
     // 3. Step All Monsters (20Hz authoritative)
     const anyBossActive = this.bosses.some((b) => b.active && !b.defeated);
     const tSec = now / 1000;
@@ -639,13 +691,14 @@ export class RoomSimulation {
     if (e.state === 'DEAD') {
       if (e.respawnAt > 0 && now >= e.respawnAt) {
         if (this.mode === 'PVP') {
-          const cap = getPvpMobCapForElapsedSec(this.fog.elapsedSec, this.room.players.size);
+          const cap = getPvpMobCapForFog(this.fog.radius, this.fog.maxRadius, this.room.players.size);
+          if (cap <= 0) return;
           let living = 0;
           for (let i = 0; i < this.enemies.length; i++) {
-            if (this.enemies[i].state !== 'DEAD') living++;
+            if (this.enemies[i].state !== 'DEAD' && !this.enemies[i].isMinion) living++;
           }
           const fogDist = Math.hypot(e.spawnX - this.fog.centerX, e.spawnZ - this.fog.centerZ);
-          if (living >= cap || fogDist > Math.max(0, this.fog.radius - 2)) return;
+          if (living >= cap || fogDist > Math.max(0, this.fog.radius - 3)) return;
         }
         const near = this.findNearestLivingPlayer(e.spawnX, e.spawnZ);
         if (!near || near.dist > 14) {
@@ -677,22 +730,28 @@ export class RoomSimulation {
       return;
     }
 
-    // PvP Toxic Fog kills mobs outside the safe zone
-    if (this.mode === 'PVP' && this.fog.active) {
+    // PvP Toxic Fog: any mob inside the toxic fog for > 2.0s auto-despawns cleanly (NO loot, NO EXP!)
+    if (this.mode === 'PVP' && this.fog.active && !e.isMinion) {
       const fogDist = Math.hypot(e.x - this.fog.centerX, e.z - this.fog.centerZ);
-      if (this.fog.radius <= 1.2 || fogDist > this.fog.radius + 4) {
-        e.hp = 0;
-        e.state = 'DEAD';
-        e.vx = 0;
-        e.vz = 0;
-        e.respawnAt = 0;
-        this.cb.broadcastRoom(this.room, {
-          type: 'GAME_EVENT',
-          senderId: 'SERVER',
-          event: 'ENEMY_HP_SYNC',
-          payload: { enemyId: e.id, hp: 0, maxHp: e.maxHp, state: 'DEAD', isHurt: false },
-        });
-        return;
+      if (this.fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || fogDist > this.fog.radius) {
+        e.fogOutsideSec = (e.fogOutsideSec || 0) + dt;
+        if (this.fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || e.fogOutsideSec >= 2.0) {
+          e.hp = 0;
+          e.state = 'DEAD';
+          e.vx = 0;
+          e.vz = 0;
+          e.respawnAt = 0;
+          e.fogOutsideSec = 0;
+          this.cb.broadcastRoom(this.room, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'ENEMY_HP_SYNC',
+            payload: { enemyId: e.id, hp: 0, maxHp: e.maxHp, state: 'DEAD', isHurt: false },
+          });
+          return;
+        }
+      } else {
+        e.fogOutsideSec = 0;
       }
     }
 
@@ -1694,8 +1753,46 @@ export class RoomSimulation {
 
     if (isKeyframe) {
       pkt.roster = this.getInitialRosterPayload().enemies;
+      this.cb.broadcastRoom(this.room, pkt, null, { droppable: false });
+      return;
     }
 
-    this.cb.broadcastRoom(this.room, pkt, null, { droppable: !isKeyframe });
+    // Area of Interest (AOI, Spec A.5): on non-keyframe ticks, stream only monsters within 46m of each player!
+    // Cuts 20Hz WebSocket bandwidth & client JSON parsing by 60-75% on large multiplayer maps.
+    const AOI_RADIUS_SQ = 46 * 46;
+    for (const p of this.room.players.values()) {
+      const px = typeof p.x === 'number' ? p.x : 0;
+      const pz = typeof p.z === 'number' ? p.z : 29;
+      let filteredEnemies = eTuples;
+      if (p.alive !== false && eTuples.length > 0) {
+        filteredEnemies = [];
+        for (let i = 0; i < eTuples.length; i++) {
+          const row = eTuples[i];
+          const dx = row[1] - px;
+          const dz = row[2] - pz;
+          if (dx * dx + dz * dz <= AOI_RADIUS_SQ) {
+            filteredEnemies.push(row);
+          }
+        }
+      }
+      // Skip sending empty non-keyframe packet if nothing in AOI/boss/clock/fog changed
+      if (filteredEnemies.length === 0 && bTuples.length === 0 && !pkt.dn && !pkt.fog) {
+        continue;
+      }
+      this.cb.sendToPlayer(
+        this.room,
+        p.id,
+        {
+          type: 'SIM_TICK',
+          t: now,
+          kf: 0,
+          e: filteredEnemies,
+          b: bTuples,
+          ...(pkt.dn ? { dn: pkt.dn } : {}),
+          ...(pkt.fog ? { fog: pkt.fog } : {}),
+        },
+        { droppable: true }
+      );
+    }
   }
 }

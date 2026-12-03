@@ -158,6 +158,8 @@ export function NetworkSync() {
   const lastFullSnapshotRef = useRef(0);
   const lastPlayerCountRef = useRef(0);
   const lastPlayerSigRef = useRef('');
+  const wasMovingRef = useRef(false);
+  const stopRedundancyRef = useRef(0);
   const matchStartedAtRef = useRef(Date.now());
   const soloRecordedResetRef = useRef(-1);
   const coopVictorySentResetRef = useRef(-1);
@@ -224,14 +226,24 @@ export function NetworkSync() {
     }
 
     // Adaptive Player State Sync: 15Hz (66ms) when moving/fighting, 4Hz (250ms) when completely idle
+    // + Stop Redundancy (Spec C.3): guarantees 2 consecutive zero-velocity packets on sudden stop!
     const elapsedPlayer = now - lastPlayerSyncRef.current;
     if (elapsedPlayer >= 66) {
       const pkt = buildLocalPlayerPacket(now);
+      const speedSq = pkt.velocity[0] * pkt.velocity[0] + pkt.velocity[1] * pkt.velocity[1];
+      const isMovingNow = speedSq > 0.01;
+      if (wasMovingRef.current && !isMovingNow) {
+        stopRedundancyRef.current = 2;
+      }
+      wasMovingRef.current = isMovingNow;
+
       const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0},${pkt.damageDealt},${pkt.damageTaken}`;
-      if (sig !== lastPlayerSigRef.current || elapsedPlayer >= 250) {
+      const forceStopPush = stopRedundancyRef.current > 0;
+      if (forceStopPush || sig !== lastPlayerSigRef.current || elapsedPlayer >= 250) {
+        if (forceStopPush) stopRedundancyRef.current -= 1;
         lastPlayerSigRef.current = sig;
         lastPlayerSyncRef.current = now;
-        multiplayerClient.sendPlayerState(pkt);
+        multiplayerClient.sendPlayerState(pkt, forceStopPush);
       }
     }
 

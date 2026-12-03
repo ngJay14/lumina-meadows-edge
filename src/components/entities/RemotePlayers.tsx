@@ -83,30 +83,61 @@ const RemoteWarden = memo(function RemoteWarden({
     const prevZ = rp.currentPos.z;
     const netVel = netVelRef.current;
 
-    // Velocity Dead-Reckoning + Smooth Spring Interpolation for silky 60-120 FPS teammate/opponent movement
-    rp.currentPos.x += netVel.x * dt;
-    rp.currentPos.z += netVel.y * dt;
+    // Entity Interpolation Ring Buffer (85ms delay, Spec A.3) with smooth Velocity Dead-Reckoning fallback!
+    const INTERP_DELAY_MS = 85;
+    const renderTime = now - INTERP_DELAY_MS;
+    let targetX = rp.targetPos.x;
+    let targetY = rp.targetPos.y;
+    let targetZ = rp.targetPos.z;
+    let interpYaw = rp.targetYaw;
+    let usedBuffer = false;
 
-    const ageSec = Math.min(0.12, Math.max(0, (now - rp.receivedAt) / 1000));
-    const targetX = rp.targetPos.x + rp.velX * ageSec;
-    const targetZ = rp.targetPos.z + rp.velZ * ageSec;
+    const buf = rp.snapshots;
+    const count = rp.snapCount;
+    if (count >= 2) {
+      const cap = buf.length;
+      const oldestIdx = (rp.snapHead - count + 1 + cap) % cap;
+      for (let i = 0; i < count - 1; i++) {
+        const a = buf[(oldestIdx + i) % cap];
+        const b = buf[(oldestIdx + i + 1) % cap];
+        if (renderTime >= a.t && renderTime <= b.t) {
+          const span = Math.max(1, b.t - a.t);
+          const alpha = Math.max(0, Math.min(1, (renderTime - a.t) / span));
+          targetX = a.x + (b.x - a.x) * alpha;
+          targetY = a.y + (b.y - a.y) * alpha;
+          targetZ = a.z + (b.z - a.z) * alpha;
+          interpYaw = a.yaw + shortestAngleDelta(a.yaw, b.yaw) * alpha;
+          usedBuffer = true;
+          break;
+        }
+      }
+    }
+
+    if (!usedBuffer) {
+      // Latest snapshot is older than renderTime -> gentle velocity extrapolation (capped at 90ms)
+      const ageSec = Math.min(0.09, Math.max(0, (now - rp.receivedAt) / 1000));
+      targetX = rp.targetPos.x + rp.velX * ageSec;
+      targetY = rp.targetPos.y;
+      targetZ = rp.targetPos.z + rp.velZ * ageSec;
+    }
+
     const errDx = targetX - rp.currentPos.x;
     const errDz = targetZ - rp.currentPos.z;
-
     if (errDx * errDx + errDz * errDz > 30.25) {
-      rp.currentPos.set(targetX, rp.targetPos.y, targetZ);
+      rp.currentPos.set(targetX, targetY, targetZ);
       netVel.set(rp.velX, rp.velZ);
     } else {
-      rp.currentPos.x = THREE.MathUtils.damp(rp.currentPos.x, targetX, 15, dt);
-      rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, rp.targetPos.y, 16, dt);
-      rp.currentPos.z = THREE.MathUtils.damp(rp.currentPos.z, targetZ, 15, dt);
+      const dampLambda = usedBuffer ? 20 : 15;
+      rp.currentPos.x = THREE.MathUtils.damp(rp.currentPos.x, targetX, dampLambda, dt);
+      rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, targetY, 18, dt);
+      rp.currentPos.z = THREE.MathUtils.damp(rp.currentPos.z, targetZ, dampLambda, dt);
       netVel.x = THREE.MathUtils.damp(netVel.x, rp.velX, 18, dt);
       netVel.y = THREE.MathUtils.damp(netVel.y, rp.velZ, 18, dt);
     }
 
     // Smoothly track currentYaw so Spectator POV camera glides smoothly behind the player
-    const yawDiff = shortestAngleDelta(rp.currentYaw, rp.targetYaw);
-    rp.currentYaw += yawDiff * (1 - Math.exp(-14 * dt));
+    const yawDiff = shortestAngleDelta(rp.currentYaw, interpYaw);
+    rp.currentYaw += yawDiff * (1 - Math.exp(-16 * dt));
 
     const isDowned = Boolean(rp.isDowned || rp.playerState === 'DOWNED');
     const isDead = !isDowned && (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD');

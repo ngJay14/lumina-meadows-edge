@@ -18,6 +18,14 @@ import {
 } from '../data/worldLayout';
 import type { EnemyAiRuntime } from '../utils/enemyAi';
 
+export interface RemotePlayerSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  t: number;
+}
+
 export interface RemotePlayerRuntime {
   id: string;
   name: string;
@@ -27,6 +35,10 @@ export interface RemotePlayerRuntime {
   velX: number;
   velZ: number;
   receivedAt: number;
+  /** Fixed 6-slot snapshot ring buffer for 85ms jitter-proof Entity Interpolation (zero allocs!) */
+  snapshots: RemotePlayerSnapshot[];
+  snapHead: number;
+  snapCount: number;
   targetYaw: number;
   currentYaw: number;
   playerState: PlayerState;

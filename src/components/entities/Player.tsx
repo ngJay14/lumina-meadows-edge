@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
 import { CapsuleCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { useGameStore } from '../../store/useGameStore';
@@ -20,7 +21,12 @@ import {
   SHRINE_WALL_RADIUS,
   START_CHEST_POS,
 } from '../../data/worldLayout';
-import { getActivePlayerWeaponArt, TORCH_FADE_MS } from '../../data/perks';
+import {
+  getActivePlayerWeaponArt,
+  getScaledDodgeCooldownMs,
+  getScaledWeaponArtCooldownMs,
+  TORCH_FADE_MS,
+} from '../../data/perks';
 import { soundEngine } from '../../utils/audio';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
@@ -36,10 +42,24 @@ const KEYS = {
 // Pre-allocated module-level vectors (zero per-frame GC allocations)
 const _dodgeDir = new THREE.Vector3(0, 0, -1);
 const _smoothedVel = new THREE.Vector2(0, 0);
+const IS_MOBILE_TOUCH = detectTouchDevice();
 
 export function Player() {
   const rbRef = useRef<RapierRigidBody>(null);
   const visualGroupRef = useRef<THREE.Group>(null);
+
+  // Zero-re-render DOM refs for local player's overhead Level & HP bar
+  const overheadWrapRef = useRef<HTMLDivElement>(null);
+  const overheadLvRef = useRef<HTMLSpanElement>(null);
+  const overheadHpBarRef = useRef<HTMLDivElement>(null);
+  const overheadHpTextRef = useRef<HTMLSpanElement>(null);
+  const overheadExpBarRef = useRef<HTMLDivElement>(null);
+  const lastOverheadVisibleRef = useRef<boolean | null>(null);
+  const lastOverheadLvRef = useRef(-1);
+  const lastOverheadHpPctRef = useRef(-1);
+  const lastOverheadHpTextRef = useRef('');
+  const lastOverheadHpToneRef = useRef('');
+  const lastOverheadExpPctRef = useRef(-1);
 
   const equippedMelee = useGameStore((s) => s.player.equippedMelee);
   const equippedBow = useGameStore((s) => s.player.equippedBow);
@@ -70,6 +90,7 @@ export function Player() {
 
   const bowVisualUntilRef = useRef(0);
   const bowCooldownUntilRef = useRef(0);
+  const castLockUntilRef = useRef(0);
   const dodgeStartRef = useRef(0);
   const dodgeUntilRef = useRef(0);
   const lastCleanupRef = useRef(0);
@@ -210,7 +231,13 @@ export function Player() {
     }
 
     const now = performance.now();
-    if (now < dodgeUntilRef.current || now < store.attackCooldownUntil) return;
+    if (
+      now < dodgeUntilRef.current ||
+      now < castLockUntilRef.current ||
+      now < store.attackCooldownUntil
+    ) {
+      return;
+    }
 
     const weapon = store.player.equippedMelee;
     const speedMult = weapon.attackSpeedMultiplier;
@@ -239,6 +266,7 @@ export function Player() {
     store.setComboStep(nextStep);
     store.setPlayerState('ATTACK_MELEE');
     const meleeCdMs = Math.round(swingDuration * 1000 * 0.92);
+    castLockUntilRef.current = now + Math.round(swingDuration * 1000 * 0.65);
     store.setAttackCooldown(now + meleeCdMs, meleeCdMs);
 
     soundEngine.playSwordSwing(nextStep);
@@ -271,7 +299,14 @@ export function Player() {
     }
 
     const now = performance.now();
-    if (now < dodgeUntilRef.current || now < bowCooldownUntilRef.current) return;
+    if (
+      now < dodgeUntilRef.current ||
+      now < castLockUntilRef.current ||
+      now < bowCooldownUntilRef.current ||
+      now < store.bowCooldownUntil
+    ) {
+      return;
+    }
     if (!store.consumeArrow()) return;
 
     const bow = store.player.equippedBow;
@@ -309,6 +344,7 @@ export function Player() {
     const bowCdMs = Math.round(420 / bow.attackSpeedMultiplier);
     bowCooldownUntilRef.current = now + bowCdMs;
     bowVisualUntilRef.current = now + 280;
+    castLockUntilRef.current = now + 220;
     store.setBowCooldown(now + bowCdMs, bowCdMs);
     store.setPlayerState('ATTACK_BOW');
     soundEngine.playBowRelease();
@@ -350,12 +386,35 @@ export function Player() {
     }
 
     const now = performance.now();
-    if (now < store.weaponArtCooldownUntil || now < dodgeUntilRef.current) return;
+    if (
+      now < store.weaponArtCooldownUntil ||
+      now < castLockUntilRef.current ||
+      now < dodgeUntilRef.current
+    ) {
+      return;
+    }
+    castLockUntilRef.current = now + 280;
 
     const resolved = getActivePlayerWeaponArt(store.player.equippedMelee, store.player.equippedBow);
     if (!resolved) return;
 
     const { art, weapon } = resolved;
+    const activePlayerCount =
+      store.mode === 'PVP'
+        ? Math.max(
+            1,
+            store.roomPlayers.filter((rp) => rp.alive !== false).length ||
+              store.roomPlayers.length ||
+              1
+          )
+        : store.mode === 'COOP'
+        ? Math.max(1, store.roomPlayers.length || 1)
+        : 1;
+    const scaledArtCdMs = getScaledWeaponArtCooldownMs(
+      art.cooldownMs,
+      store.mode,
+      activePlayerCount
+    );
     const p = gameRefs.playerPosition;
     const aimYaw =
       typeof overrideYaw === 'number'
@@ -383,7 +442,7 @@ export function Player() {
     if (art.kind === 'DASH_SLASH') {
       // Dash forward up to 4.5m stopping cleanly before solid obstacles; 1.6x melee dmg along path
       if (now < gameRefs.rootedUntil) return;
-      store.setWeaponArtCooldown(now + art.cooldownMs, art.cooldownMs);
+      store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playSwordSwing(3);
 
       const startX = p.x;
@@ -470,7 +529,7 @@ export function Player() {
 
     if (art.kind === 'SOLAR_WHIRLWIND') {
       // 360-deg AoE radius 3.2m, 1.8x melee dmg, strong knockback + Burn (6 HP/s for 3s)
-      store.setWeaponArtCooldown(now + art.cooldownMs, art.cooldownMs);
+      store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playBossSlam();
       const vfx = {
         kind: 'SOLAR_WHIRLWIND' as const,
@@ -539,7 +598,7 @@ export function Player() {
 
     if (art.kind === 'RADIANT_WAVE') {
       // Fires piercing 3D crescent wave 12m (passes through solid obstacles!), 1.7x melee dmg
-      store.setWeaponArtCooldown(now + art.cooldownMs, art.cooldownMs);
+      store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playSwordSwing(3);
       const speed = 18;
       const { damage, isCrit } = store.calculatePlayerDamage(weapon, 1.7, 0);
@@ -572,7 +631,7 @@ export function Player() {
     if (art.kind === 'STARLIGHT_VOLLEY') {
       // Fires 3 crystal arrows (-15 / 0 / +15 deg), 0.85x bow dmg each, costs only 1 arrow!
       if (!store.consumeArrow()) return;
-      store.setWeaponArtCooldown(now + art.cooldownMs, art.cooldownMs);
+      store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playBowRelease();
       bowVisualUntilRef.current = now + 320;
       const arrowSpeed = store.player.perks.includes('BOW_MASTER') ? 25 * 1.15 : 25;
@@ -644,7 +703,19 @@ export function Player() {
     gameRefs.isDodgingLocal = true;
     gameRefs.isInvincible = false;
     attackActiveRef.current = false;
-    store.setDodgeCooldown(now + 800, 800);
+    const activePlayerCount =
+      store.mode === 'PVP'
+        ? Math.max(
+            1,
+            store.roomPlayers.filter((rp) => rp.alive !== false).length ||
+              store.roomPlayers.length ||
+              1
+          )
+        : store.mode === 'COOP'
+        ? Math.max(1, store.roomPlayers.length || 1)
+        : 1;
+    const scaledDodgeCdMs = getScaledDodgeCooldownMs(store.mode, activePlayerCount);
+    store.setDodgeCooldown(now + scaledDodgeCdMs, scaledDodgeCdMs);
     store.setPlayerState('DODGE');
     soundEngine.playDodge();
 
@@ -728,9 +799,68 @@ export function Player() {
       }
     };
 
+    const isSkillReady = (kind: 'MELEE' | 'BOW' | 'ART'): boolean => {
+      const s = useGameStore.getState();
+      const nowTs = performance.now();
+      if (nowTs < dodgeUntilRef.current || nowTs < castLockUntilRef.current) return false;
+      if (kind === 'MELEE') return nowTs >= s.attackCooldownUntil;
+      if (kind === 'BOW') {
+        return nowTs >= bowCooldownUntilRef.current && nowTs >= s.bowCooldownUntil && s.player.arrows > 0;
+      }
+      return nowTs >= s.weaponArtCooldownUntil;
+    };
+
+    const resetAllInputs = () => {
+      const wasMoving = KEYS.up || KEYS.down || KEYS.left || KEYS.right;
+      KEYS.up = false;
+      KEYS.down = false;
+      KEYS.left = false;
+      KEYS.right = false;
+      gameRefs.holdingInteractKey = false;
+      cancelPcAim();
+      if (wasMoving) {
+        const st = useGameStore.getState();
+        if ((st.mode === 'COOP' || st.mode === 'PVP') && st.roomCode) {
+          const p = gameRefs.playerPosition;
+          multiplayerClient.sendPlayerState(
+            {
+              position: [Number(p.x.toFixed(2)), Number(p.y.toFixed(2)), Number(p.z.toFixed(2))],
+              velocity: [0, 0],
+              yaw: Number(gameRefs.playerYaw.toFixed(3)),
+              playerState: st.playerState,
+              hp: st.player.currentHp,
+              maxHp: st.player.maxHp,
+              level: st.player.level,
+              meleeColor: st.player.equippedMelee.colorHex,
+              meleeType: st.player.equippedMelee.type,
+              meleeRarity: st.player.equippedMelee.rarity,
+              bowColor: st.player.equippedBow.colorHex,
+              isAttacking: false,
+              usingBow: false,
+              isDodging: false,
+              comboStep: st.comboStep,
+              hurtFlash: performance.now() < gameRefs.playerHurtFlashUntil,
+              stealthBroken: performance.now() < gameRefs.stealthBrokenUntil,
+              inStealth: Boolean(gameRefs.localBushId) && performance.now() >= gameRefs.stealthBrokenUntil,
+            },
+            true
+          );
+        }
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) {
+        return;
+      }
+
+      // macOS/Windows modifier chords (Cmd+Tab, Ctrl+C, etc.) swallow letter keyup events -> clear movement!
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        KEYS.up = false;
+        KEYS.down = false;
+        KEYS.left = false;
+        KEYS.right = false;
         return;
       }
 
@@ -738,11 +868,11 @@ export function Player() {
       const storeNow = useGameStore.getState();
       if (storeNow.isSpectating && !storeNow.pvpMatchEnded) {
         if (code === 'KeyA' || code === 'ArrowLeft') {
-          storeNow.cycleSpectator(-1);
+          if (!e.repeat) storeNow.cycleSpectator(-1);
           return;
         }
         if (code === 'KeyD' || code === 'ArrowRight') {
-          storeNow.cycleSpectator(1);
+          if (!e.repeat) storeNow.cycleSpectator(1);
           return;
         }
       }
@@ -752,12 +882,15 @@ export function Player() {
       if (code === 'KeyA' || code === 'ArrowLeft') KEYS.left = true;
       if (code === 'KeyD' || code === 'ArrowRight') KEYS.right = true;
 
+      // Block OS key-repeat spam on ALL skill/action keys!
+      if (e.repeat) return;
+
       if (code === 'Space') {
         e.preventDefault();
         cancelPcAim();
         performDodge();
       } else if (code === 'KeyE') {
-        if (!e.repeat && canBeginAim()) {
+        if (canBeginAim() && isSkillReady('BOW')) {
           const p = gameRefs.playerPosition;
           const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
           pcAimKindRef.current = 'BOW';
@@ -765,7 +898,7 @@ export function Player() {
           syncAimVisualForKind('BOW', yaw, true);
         }
       } else if (code === 'KeyR') {
-        if (!e.repeat && canBeginAim()) {
+        if (canBeginAim() && isSkillReady('ART')) {
           const p = gameRefs.playerPosition;
           const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
           pcAimKindRef.current = 'ART';
@@ -773,21 +906,19 @@ export function Player() {
           syncAimVisualForKind('ART', yaw, true);
         }
       } else if (code === 'Escape') {
-        cancelPcAim();
-        if (!e.repeat) {
-          if (storeNow.forgeOpen) {
-            storeNow.toggleForge(false);
-          } else if (storeNow.inventoryOpen) {
-            storeNow.toggleInventory(false);
-          } else if (
-            storeNow.started &&
-            !storeNow.gameOver &&
-            !storeNow.pvpMatchEnded &&
-            !storeNow.mapGenerating &&
-            storeNow.pendingPerkChoices.length === 0
-          ) {
-            storeNow.togglePause();
-          }
+        resetAllInputs();
+        if (storeNow.forgeOpen) {
+          storeNow.toggleForge(false);
+        } else if (storeNow.inventoryOpen) {
+          storeNow.toggleInventory(false);
+        } else if (
+          storeNow.started &&
+          !storeNow.gameOver &&
+          !storeNow.pvpMatchEnded &&
+          !storeNow.mapGenerating &&
+          storeNow.pendingPerkChoices.length === 0
+        ) {
+          storeNow.togglePause();
         }
       } else if (storeNow.pauseOpen) {
         return;
@@ -797,7 +928,7 @@ export function Player() {
         storeNow.useTorch();
       } else if (code === 'KeyB') {
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
-          cancelPcAim();
+          resetAllInputs();
           storeNow.toggleForge();
         }
       } else if (
@@ -814,7 +945,7 @@ export function Player() {
       } else if (code === 'KeyI' || code === 'Tab') {
         e.preventDefault();
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
-          cancelPcAim();
+          resetAllInputs();
           storeNow.toggleInventory();
         }
       } else if (code === 'KeyF') {
@@ -823,7 +954,7 @@ export function Player() {
         if (storeNow.nearbyLootId) {
           storeNow.pickupItem(storeNow.nearbyLootId);
         } else if (storeNow.nearbyForge) {
-          cancelPcAim();
+          resetAllInputs();
           storeNow.toggleForge(true);
         } else if (storeNow.mode !== 'PVP' && storeNow.nearbyChest && !storeNow.chestOpened) {
           storeNow.openStarterChest();
@@ -833,6 +964,13 @@ export function Player() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       const code = e.code;
+      if (code === 'MetaLeft' || code === 'MetaRight' || code === 'ControlLeft' || code === 'ControlRight' || code === 'AltLeft' || code === 'AltRight') {
+        KEYS.up = false;
+        KEYS.down = false;
+        KEYS.left = false;
+        KEYS.right = false;
+        return;
+      }
       if (code === 'KeyW' || code === 'ArrowUp') KEYS.up = false;
       if (code === 'KeyS' || code === 'ArrowDown') KEYS.down = false;
       if (code === 'KeyA' || code === 'ArrowLeft') KEYS.left = false;
@@ -886,10 +1024,12 @@ export function Player() {
       const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
 
       if (e.button === 0) {
+        if (!isSkillReady('MELEE')) return;
         pcAimKindRef.current = 'MELEE';
         pcAimSourceRef.current = 'LMB';
         syncAimVisualForKind('MELEE', yaw, true);
       } else if (e.button === 2) {
+        if (!isSkillReady('BOW')) return;
         pcAimKindRef.current = 'BOW';
         pcAimSourceRef.current = 'RMB';
         syncAimVisualForKind('BOW', yaw, true);
@@ -918,13 +1058,15 @@ export function Player() {
       }
     };
 
-    const onBlur = () => {
-      KEYS.up = false;
-      KEYS.down = false;
-      KEYS.left = false;
-      KEYS.right = false;
-      gameRefs.holdingInteractKey = false;
-      cancelPcAim();
+    const onVisibilityChange = () => {
+      if (document.hidden) resetAllInputs();
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) {
+        resetAllInputs();
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -932,7 +1074,9 @@ export function Player() {
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('contextmenu', onContextMenu);
-    window.addEventListener('blur', onBlur);
+    window.addEventListener('blur', resetAllInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focusin', onFocusIn);
 
     return () => {
       mobileInput.triggerMelee = null;
@@ -948,12 +1092,72 @@ export function Player() {
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('contextmenu', onContextMenu);
-      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('blur', resetAllInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focusin', onFocusIn);
     };
   }, []);
 
   useFrame((_, rawDelta) => {
     const store = useGameStore.getState();
+
+    // Sync local overhead Level & HP bar via direct DOM refs (zero React re-renders!)
+    if (overheadWrapRef.current) {
+      const showOverhead =
+        store.started &&
+        !store.mapGenerating &&
+        !store.isSpectating &&
+        !store.pvpMatchEnded &&
+        !store.gameOver &&
+        store.playerState !== 'DEAD';
+      if (lastOverheadVisibleRef.current !== showOverhead) {
+        lastOverheadVisibleRef.current = showOverhead;
+        overheadWrapRef.current.style.display = showOverhead ? 'flex' : 'none';
+      }
+      if (showOverhead) {
+        const pl = store.player;
+        if (overheadLvRef.current && pl.level !== lastOverheadLvRef.current) {
+          lastOverheadLvRef.current = pl.level;
+          overheadLvRef.current.textContent = `LV.${pl.level}`;
+        }
+        const hpPct = Math.round(
+          Math.max(0, Math.min(100, (pl.currentHp / Math.max(1, pl.maxHp)) * 100))
+        );
+        if (overheadHpBarRef.current) {
+          if (hpPct !== lastOverheadHpPctRef.current) {
+            lastOverheadHpPctRef.current = hpPct;
+            overheadHpBarRef.current.style.width = `${hpPct}%`;
+          }
+          const hpTone =
+            hpPct <= 25
+              ? 'linear-gradient(90deg, #dc2626, #fb7185)'
+              : hpPct <= 50
+              ? 'linear-gradient(90deg, #d97706, #facc15)'
+              : 'linear-gradient(90deg, #10b981, #a3e635)';
+          if (hpTone !== lastOverheadHpToneRef.current) {
+            lastOverheadHpToneRef.current = hpTone;
+            overheadHpBarRef.current.style.background = hpTone;
+          }
+        }
+        if (overheadHpTextRef.current) {
+          const hpTxt = `${Math.max(0, Math.ceil(pl.currentHp))}/${pl.maxHp}`;
+          if (hpTxt !== lastOverheadHpTextRef.current) {
+            lastOverheadHpTextRef.current = hpTxt;
+            overheadHpTextRef.current.textContent = hpTxt;
+          }
+        }
+        if (overheadExpBarRef.current) {
+          const expPct = Math.round(
+            Math.max(0, Math.min(100, (pl.exp / Math.max(1, pl.expToNextLevel)) * 100))
+          );
+          if (expPct !== lastOverheadExpPctRef.current) {
+            lastOverheadExpPctRef.current = expPct;
+            overheadExpBarRef.current.style.width = `${expPct}%`;
+          }
+        }
+      }
+    }
+
     if (store.pvpMatchEnded) return;
     const rb = rbRef.current;
     if (!rb) return;
@@ -1030,6 +1234,11 @@ export function Player() {
           store.toggleForge(false);
         }
       }
+      KEYS.up = false;
+      KEYS.down = false;
+      KEYS.left = false;
+      KEYS.right = false;
+      gameRefs.holdingInteractKey = false;
       _smoothedVel.set(0, 0);
       rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
       if (
@@ -1600,6 +1809,48 @@ export function Player() {
           bowRarity={equippedBow.rarity}
           animInputRef={animInputRef}
         />
+
+        {/* Local Player Overhead Level, HP & EXP Micro-Bar (ref-driven, zero React re-renders) */}
+        <Html
+          position={[0, IS_MOBILE_TOUCH ? 2.15 : 2.38, 0]}
+          center
+          zIndexRange={[12, 0]}
+          style={{ pointerEvents: 'none' }}
+        >
+          <div
+            ref={overheadWrapRef}
+            style={{ display: 'none' }}
+            className={`flex flex-col items-center gap-0.5 select-none ${
+              IS_MOBILE_TOUCH ? 'scale-75 origin-bottom' : ''
+            }`}
+          >
+            <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-stone-950/82 border border-amber-400/45 text-[9px] leading-none whitespace-nowrap shadow">
+              <span ref={overheadLvRef} className="font-mono font-extrabold text-amber-300">
+                LV.1
+              </span>
+              <span ref={overheadHpTextRef} className="font-mono font-bold text-stone-100">
+                100/100
+              </span>
+            </div>
+            <div className="w-20 h-2 rounded-full bg-stone-950/90 border border-stone-700/90 overflow-hidden shadow">
+              <div
+                ref={overheadHpBarRef}
+                className="h-full transition-[width] duration-75"
+                style={{
+                  width: '100%',
+                  background: 'linear-gradient(90deg, #10b981, #a3e635)',
+                }}
+              />
+            </div>
+            <div className="w-20 h-[3px] rounded-full bg-stone-950/85 overflow-hidden">
+              <div
+                ref={overheadExpBarRef}
+                className="h-full bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-[width] duration-150"
+                style={{ width: '0%' }}
+              />
+            </div>
+          </div>
+        </Html>
       </group>
     </>
   );

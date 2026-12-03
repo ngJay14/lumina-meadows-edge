@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { EnemyEntity, EnemyState } from '../types/game';
 import {
   ENEMY_TEMPLATES,
-  getPvpMobCapForElapsedSec,
+  getPvpMobCapForFog,
+  PVP_FOG_ZERO_MOB_RADIUS,
   START_CLEARING_SAFE_CENTER,
   START_CLEARING_SAFE_RADIUS,
 } from '../data/enemies';
@@ -27,6 +28,7 @@ export interface EnemyAiRuntime {
   attackDir: THREE.Vector3;
   attackHitDone: boolean;
   movingSpeed: number;
+  fogOutsideSec: number;
 }
 
 export function getOrCreateEnemyRuntime(enemy: EnemyEntity): EnemyAiRuntime {
@@ -42,6 +44,7 @@ export function getOrCreateEnemyRuntime(enemy: EnemyEntity): EnemyAiRuntime {
       attackDir: new THREE.Vector3(0, 0, 1),
       attackHitDone: false,
       movingSpeed: 0,
+      fogOutsideSec: 0,
     };
     gameRefs.enemyAiRuntime.set(enemy.id, rt);
   }
@@ -70,19 +73,22 @@ export function stepHostEnemyAi(
     if (enemy.respawnAt && now >= enemy.respawnAt) {
       if (store.mode === 'PVP') {
         if (store.pvpMatchEnded) return rt;
-        const mobCap = getPvpMobCapForElapsedSec(
-          store.pvpFog.elapsedSec,
+        const maxFogR = Math.round(getActiveWorldHalfSize() * 1.32);
+        const mobCap = getPvpMobCapForFog(
+          store.pvpFog.radius,
+          maxFogR,
           Math.max(1, store.roomPlayers.length)
         );
+        if (mobCap <= 0) return rt;
         const livingCount = store.enemies.reduce(
-          (acc, item) => acc + (item.state !== 'DEAD' ? 1 : 0),
+          (acc, item) => acc + (item.state !== 'DEAD' && !item.isMinion ? 1 : 0),
           0
         );
         const distFromFogCenter = Math.hypot(
           enemy.spawnPos[0] - store.pvpFog.centerX,
           enemy.spawnPos[2] - store.pvpFog.centerZ
         );
-        if (livingCount >= mobCap || distFromFogCenter > Math.max(0, store.pvpFog.radius - 2)) {
+        if (livingCount >= mobCap || distFromFogCenter > Math.max(0, store.pvpFog.radius - 3)) {
           return rt;
         }
         const nearest = getNearestLivingPlayer(
@@ -111,13 +117,19 @@ export function stepHostEnemyAi(
     return rt;
   }
 
-  // Dissolve mobs caught outside the shrinking Toxic Fog in PvP
-  if (store.mode === 'PVP') {
+  // Auto-despawn wild mobs inside the shrinking Toxic Fog after 2.0s (or at <= 24m endgame radius) — NO loot, NO EXP!
+  if (store.mode === 'PVP' && !enemy.isMinion) {
     const fog = store.pvpFog;
     const fogDist = Math.hypot(pos.x - fog.centerX, pos.z - fog.centerZ);
-    if (fog.radius <= 1.2 || fogDist > fog.radius + 4) {
-      store.killEnemyByFog(enemy.id);
-      return rt;
+    if (fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || fogDist > fog.radius) {
+      rt.fogOutsideSec += dt;
+      if (fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || rt.fogOutsideSec >= 2.0) {
+        rt.fogOutsideSec = 0;
+        store.killEnemyByFog(enemy.id);
+        return rt;
+      }
+    } else {
+      rt.fogOutsideSec = 0;
     }
   }
 

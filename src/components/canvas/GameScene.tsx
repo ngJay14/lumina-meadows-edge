@@ -57,9 +57,33 @@ function FrameRateDriver({ targetFps }: { targetFps: number }) {
   return null;
 }
 
+/**
+ * Pre-warms WebGL shader programs once after scene & VFX pools mount (Spec D.2)
+ * so the very first combat skill / Weapon Art / Boss slam never causes a 150-300ms shader hitch!
+ */
+function ShaderPrewarmer({ worldVersion }: { worldVersion: number }) {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => {
+      try {
+        gl.compile(scene, camera);
+      } catch {
+        // Ignore if context is lost
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [gl, scene, camera, worldVersion]);
+
+  return null;
+}
+
 export function GameScene() {
   const pvpMatchEnded = useGameStore((s) => s.pvpMatchEnded);
   const mapGenerating = useGameStore((s) => s.mapGenerating);
+  const worldVersion = useGameStore((s) => s.worldVersion);
   const mode = useGameStore((s) => s.mode);
   const pauseOpen = useGameStore((s) => s.pauseOpen);
   const hasPendingPerks = useGameStore((s) => s.pendingPerkChoices.length > 0);
@@ -75,7 +99,7 @@ export function GameScene() {
         frameloop={qualityConfig.targetFps > 0 ? 'demand' : 'always'}
         gl={{
           powerPreference: qualityConfig.powerPreference,
-          antialias: graphicsQuality !== 'ECO',
+          antialias: qualityConfig.antialias,
         }}
         camera={{ fov: 42, near: 0.5, far: 160, position: [14.5, 17.5, 43.5] }}
       >
@@ -85,6 +109,7 @@ export function GameScene() {
         <NetworkSync />
 
         <Suspense fallback={null}>
+          <ShaderPrewarmer worldVersion={worldVersion} />
           <Physics
             gravity={[0, -20, 0]}
             paused={

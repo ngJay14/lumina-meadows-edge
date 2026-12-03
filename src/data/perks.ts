@@ -1,4 +1,4 @@
-import { PerkId, TacticalItemKind, WeaponArtKind, WeaponData } from '../types/game';
+import { GameMode, PerkId, TacticalItemKind, WeaponArtKind, WeaponData } from '../types/game';
 
 export interface PerkDefinition {
   id: PerkId;
@@ -67,32 +67,58 @@ export interface WeaponArtDef {
   colorHex: string;
 }
 
+export const BASE_DODGE_COOLDOWN_MS = 1800;
+
+/**
+ * Scales Dodge & Weapon Art cooldowns by active player count in Co-op & PvP
+ * (prevents continuous rolling / skill spam & keeps big multiplayer battles tactical):
+ * - SOLO: 1.00×
+ * - 2p:   1.16× | 3p: 1.32× | 4p: 1.48× | 5p: 1.64×
+ */
+export function getMultiplayerCooldownScale(mode: GameMode, playerCount = 1): number {
+  if (mode === 'SOLO') return 1.0;
+  const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
+  return 1 + (clamped - 1) * 0.16;
+}
+
+export function getScaledDodgeCooldownMs(mode: GameMode, playerCount = 1): number {
+  return Math.round(BASE_DODGE_COOLDOWN_MS * getMultiplayerCooldownScale(mode, playerCount));
+}
+
+export function getScaledWeaponArtCooldownMs(
+  baseCooldownMs: number,
+  mode: GameMode,
+  playerCount = 1
+): number {
+  return Math.round(baseCooldownMs * getMultiplayerCooldownScale(mode, playerCount));
+}
+
 export const WEAPON_ART_DEFS: Record<WeaponArtKind, WeaponArtDef> = {
   DASH_SLASH: {
     kind: 'DASH_SLASH',
     name: 'Dash Slash',
-    cooldownMs: 8000,
+    cooldownMs: 10500,
     description: 'Lướt 4.5m xuyên mục tiêu, gây 1.6× sát thương cận chiến',
     colorHex: '#4ade80',
   },
   SOLAR_WHIRLWIND: {
     kind: 'SOLAR_WHIRLWIND',
     name: 'Solar Whirlwind',
-    cooldownMs: 10000,
+    cooldownMs: 13000,
     description: 'Xoay 360° (3.2m), gây 1.8× sát thương + Đẩy lùi + Cháy 6 HP/s (3s)',
     colorHex: '#f97316',
   },
   RADIANT_WAVE: {
     kind: 'RADIANT_WAVE',
     name: 'Radiant Wave',
-    cooldownMs: 10000,
+    cooldownMs: 13500,
     description: 'Phóng kiếm khí 12m xuyên vật cản, gây 1.7× sát thương',
     colorHex: '#fde047',
   },
   STARLIGHT_VOLLEY: {
     kind: 'STARLIGHT_VOLLEY',
     name: 'Starlight Volley',
-    cooldownMs: 9000,
+    cooldownMs: 10500,
     description: 'Bắn 3 mũi tên tinh thể hình quạt (0.85× mỗi tên, tốn 1 tên)',
     colorHex: '#a855f7',
   },

@@ -345,9 +345,29 @@ export function createPvpInitialEnemies(
   });
 }
 
+export const PVP_FOG_ZERO_MOB_RADIUS = 24;
+
 /**
- * Returns the maximum number of living mobs allowed in PvP mode as match time advances
- * (mob density decreases gradually over the 10-15 minute match).
+ * Returns the maximum number of living wild mobs allowed in PvP based on current Toxic Fog radius.
+ * Once the fog tightens to <= 24m (or <= 30% of max radius), returns 0 so remaining players fight 100% PvP!
+ */
+export function getPvpMobCapForFog(
+  fogRadius: number,
+  maxFogRadius: number,
+  playerCount = 2
+): number {
+  const startCap = getTargetMobCountForMode('PVP', playerCount);
+  const safeMax = Math.max(1, maxFogRadius || 66);
+  const ratio = fogRadius / safeMax;
+  if (fogRadius <= PVP_FOG_ZERO_MOB_RADIUS || ratio <= 0.3) return 0;
+  if (ratio <= 0.45) return Math.max(3, Math.round(startCap * 0.22));
+  if (ratio <= 0.65) return Math.max(6, Math.round(startCap * 0.45));
+  if (ratio <= 0.85) return Math.max(10, Math.round(startCap * 0.7));
+  return startCap;
+}
+
+/**
+ * Legacy helper kept for compatibility — prefers fog-radius scaling when available.
  */
 export function getPvpMobCapForElapsedSec(elapsedSec: number, playerCount = 2): number {
   const startCap = getTargetMobCountForMode('PVP', playerCount);

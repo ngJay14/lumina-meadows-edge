@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { GameScene } from './components/canvas/GameScene';
+import { FloatingDamageOverlay } from './components/ui/FloatingDamageOverlay';
 import { HUD } from './components/ui/HUD';
 import { ForgeModal } from './components/ui/ForgeModal';
 import { InventoryModal } from './components/ui/InventoryModal';
@@ -38,8 +39,17 @@ export function App() {
   }, [started, gameOver, inBossFight, shrineLit]);
 
   return (
-    <main className="relative w-screen h-[100dvh] overflow-hidden bg-stone-950">
+    <main
+      className="relative w-screen h-[100dvh] overflow-hidden bg-stone-950 select-none touch-none"
+      onContextMenu={(e) => {
+        const el = e.target as HTMLElement | null;
+        if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) {
+          e.preventDefault();
+        }
+      }}
+    >
       <GameScene />
+      <FloatingDamageOverlay />
       <HUD />
       <MobileControls />
       <InventoryModal />
