@@ -41,12 +41,15 @@ import {
 } from '../types/game';
 import {
   createLegendaryDrop,
+  getEffectiveWeaponDamageBonus,
   rollAirdropWeaponDrop,
   rollMobWeaponDrop,
   STARTER_BOW,
   STARTER_MELEE,
   WEAPON_POOL,
+  withLiveWeaponConfig,
 } from '../data/weapons';
+import { getLiveGameConfig } from '../data/gameConfig';
 import {
   FORGE_UPGRADE_COSTS,
   MAX_TORCHES,
@@ -187,26 +190,29 @@ export function calcExpToNextLevel(level: number): number {
 }
 
 function createInitialPlayerStats(): PlayerStats {
+  const pCfg = getLiveGameConfig().player;
+  const starterMelee = withLiveWeaponConfig(STARTER_MELEE);
+  const starterBow = withLiveWeaponConfig(STARTER_BOW);
   return {
     level: 1,
     exp: 0,
     expToNextLevel: calcExpToNextLevel(1),
-    maxHp: 100,
-    currentHp: 100,
-    baseAttack: 15,
-    defense: 2,
-    moveSpeed: 6.0,
-    critChance: 0.1,
-    critMultiplier: 1.5,
+    maxHp: pCfg.baseMaxHp,
+    currentHp: pCfg.baseMaxHp,
+    baseAttack: pCfg.baseAttack,
+    defense: pCfg.baseDefense,
+    moveSpeed: pCfg.baseMoveSpeed,
+    critChance: pCfg.baseCritChance,
+    critMultiplier: pCfg.baseCritMultiplier,
     embers: 0,
     potions: 2,
     arrows: 15,
     maxArrows: 15,
     torches: 0,
     maxTorches: MAX_TORCHES,
-    equippedMelee: STARTER_MELEE,
-    equippedBow: STARTER_BOW,
-    inventory: [STARTER_MELEE, STARTER_BOW],
+    equippedMelee: starterMelee,
+    equippedBow: starterBow,
+    inventory: [starterMelee, starterBow],
     tacticalItems: [],
     perks: [],
   };
@@ -2069,8 +2075,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     if (fogChanged && fogTuple) {
       const phase = fogTuple[2];
-      const damagePerSec =
+      const baseDps =
         phase <= 1 ? 5 : phase === 2 ? 7 : phase === 3 ? 10 : phase === 4 ? 14 : 18;
+      const damagePerSec = Math.max(
+        1,
+        Math.round(baseDps * getLiveGameConfig().worldTimers.pvpFogDamageScale)
+      );
       patch.pvpFog = {
         ...current.pvpFog,
         active: true,
@@ -3134,7 +3144,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   calculatePlayerDamage: (weapon, comboMultiplier, targetDefense) => {
     const state = get();
     const { player } = state;
-    const rawDamage = (player.baseAttack + weapon.damageBonus) * comboMultiplier;
+    const weaponDmg = getEffectiveWeaponDamageBonus(weapon);
+    const rawDamage = (player.baseAttack + weaponDmg) * comboMultiplier;
     // Perk: Bush Assassin -> 100% Crit on first strike launched from Stealth (bush or smoke cloud)
     const bushAssassinCrit =
       state.inStealthBush && player.perks.includes('BUSH_ASSASSIN');
@@ -4688,10 +4699,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }));
 
     const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    const trapDmg = getLiveGameConfig().skills.bearTrapDamage;
 
     if (victimKind === 'LOCAL') {
       state.applyLocalRoot(2000);
-      state.damagePlayer(20, undefined, 'Bẫy Gấu');
+      if (trapDmg > 0) state.damagePlayer(trapDmg, undefined, 'Bẫy Gấu');
       if (isMultiplayer) {
         multiplayerClient.sendGameEvent(
           'TRIGGER_BEAR_TRAP',
@@ -4701,7 +4713,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
     } else if (victimKind === 'ENEMY') {
       state.applyEnemyRoot(victimId, 2000);
-      state.applyAuthoritativeEnemyDamage(victimId, 20, true, undefined, 0, trap.ownerId);
+      if (trapDmg > 0) {
+        state.applyAuthoritativeEnemyDamage(victimId, trapDmg, true, undefined, 0, trap.ownerId);
+      }
       if (isMultiplayer) {
         multiplayerClient.sendGameEvent(
           'TRIGGER_BEAR_TRAP',
@@ -4713,7 +4727,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       // Guest notification: update visual jaw snap & root on enemy if Host triggered
       if (victimId === state.myPlayerId) {
         state.applyLocalRoot(2000);
-        state.damagePlayer(20, undefined, 'Bẫy Gấu');
+        if (trapDmg > 0) state.damagePlayer(trapDmg, undefined, 'Bẫy Gấu');
       }
     }
   },
@@ -4760,22 +4774,25 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     triggerCameraShake(0.42, 280);
 
     const isMultiplayer = state.mode === 'COOP' || state.mode === 'PVP';
+    const podDmg = getLiveGameConfig().skills.explosivePodDamage;
     if (isMultiplayer && state.isHost) {
       multiplayerClient.sendGameEvent('MESH_VFX', vfx, 'OTHERS');
-      multiplayerClient.sendGameEvent(
-        'DAMAGE_PLAYER_AOE',
-        { x: pod.x, z: pod.z, radius: 3.5, damage: 45, sourceLabel: 'Bình Blight Nổ' },
-        'OTHERS'
-      );
+      if (podDmg > 0) {
+        multiplayerClient.sendGameEvent(
+          'DAMAGE_PLAYER_AOE',
+          { x: pod.x, z: pod.z, radius: 3.5, damage: podDmg, sourceLabel: 'Bình Blight Nổ' },
+          'OTHERS'
+        );
+      }
     }
 
-    // 45 AoE damage + knockback to local player if within 3.5m
+    // AoE damage + knockback to local player if within 3.5m
     const lp = gameRefs.playerPosition;
-    if (Math.hypot(lp.x - pod.x, lp.z - pod.z) <= 3.5) {
-      state.damagePlayer(45, undefined, 'Bình Blight Nổ');
+    if (podDmg > 0 && Math.hypot(lp.x - pod.x, lp.z - pod.z) <= 3.5) {
+      state.damagePlayer(podDmg, undefined, 'Bình Blight Nổ');
     }
 
-    // 45 AoE damage + knockback to all mobs within 3.5m (Host/Solo authoritative)
+    // AoE damage + knockback to all mobs within 3.5m (Host/Solo authoritative)
     if (!isMultiplayer || state.isHost) {
       for (const enemy of state.enemies) {
         if (enemy.state === 'DEAD') continue;
@@ -4784,10 +4801,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const dx = ep.x - pod.x;
         const dz = ep.z - pod.z;
         const d = Math.hypot(dx, dz);
-        if (d <= 3.5) {
+        if (d <= 3.5 && podDmg > 0) {
           const nx = d > 0.01 ? dx / d : 0;
           const nz = d > 0.01 ? dz / d : 1;
-          state.applyAuthoritativeEnemyDamage(enemy.id, 45, true, [nx, nz], 9.5);
+          state.applyAuthoritativeEnemyDamage(enemy.id, podDmg, true, [nx, nz], 9.5);
         }
       }
 

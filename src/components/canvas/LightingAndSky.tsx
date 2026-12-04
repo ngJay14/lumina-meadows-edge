@@ -6,11 +6,7 @@ import { gameRefs } from '../../store/gameRefs';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { TORCH_FADE_MS } from '../../data/perks';
-
-// Day/Night cycle constants (shared across Solo, Co-op, and PvP)
-const DAY_DURATION_SEC = 180;
-const NIGHT_DURATION_SEC = 60;
-const CYCLE_TOTAL_SEC = DAY_DURATION_SEC + NIGHT_DURATION_SEC; // 240s
+import { getLiveGameConfig } from '../../data/gameConfig';
 
 // Module-level pre-allocated colors & vectors (zero allocations in useFrame)
 const SUN_OFFSET = new THREE.Vector3(24, 34, 18);
@@ -111,13 +107,17 @@ export function LightingAndSky() {
         if (!soloPaused) {
           cycleElapsedRef.current += dt;
         }
-        const phasePos = cycleElapsedRef.current % CYCLE_TOTAL_SEC;
-        if (phasePos < DAY_DURATION_SEC) {
+        const timers = getLiveGameConfig().worldTimers;
+        const daySec = Math.max(15, timers.dayDurationSec);
+        const nightSec = Math.max(15, timers.nightDurationSec);
+        const totalSec = daySec + nightSec;
+        const phasePos = cycleElapsedRef.current % totalSec;
+        if (phasePos < daySec) {
           targetNight = false;
-          remSec = DAY_DURATION_SEC - phasePos;
+          remSec = daySec - phasePos;
         } else {
           targetNight = true;
-          remSec = CYCLE_TOTAL_SEC - phasePos;
+          remSec = totalSec - phasePos;
         }
       }
 

@@ -8,14 +8,13 @@
  * - Ultra-compact 20Hz tuple packets with velocity (vx, vz) for 60-120 FPS client Dead-Reckoning!
  */
 
+import { getActiveGameConfig } from './gameConfig.mjs';
+
 const SIM_TICK_MS = 50; // 20 Hz fixed simulation tick
 const SHRINE_RADIUS = 12.0;
 const SHRINE_WALL_RADIUS = 15.2;
 const START_CLEARING_SAFE_CENTER = [0, 27.5];
 const START_CLEARING_SAFE_RADIUS = 11.2;
-const DAY_DURATION_SEC = 180;
-const NIGHT_DURATION_SEC = 60;
-const CYCLE_TOTAL_SEC = DAY_DURATION_SEC + NIGHT_DURATION_SEC;
 
 export const ENEMY_STATES = ['IDLE', 'PATROL', 'CHASE', 'TELEGRAPH', 'ATTACK', 'HURT', 'DEAD'];
 export const BOSS_SKILLS = ['NONE', 'GROUND_SLAM', 'BOULDER_THROW', 'RING_OF_BLIGHT', 'MIRE_SPIT'];
@@ -150,8 +149,24 @@ function r2(n) {
   return Math.round(n * 100) / 100;
 }
 
+function getWeaponDamageBonusFromConfig(weaponId, fallback) {
+  const w = getActiveGameConfig().weapons;
+  if (weaponId.startsWith('rusty-short-sword')) return w.rustyShortSword;
+  if (weaponId.startsWith('meadow-blade')) return w.meadowBlade;
+  if (weaponId.startsWith('sunfire-claymore')) return w.sunfireClaymore;
+  if (weaponId.startsWith('luminas-lightbringer')) return w.luminasLightbringer;
+  if (weaponId.startsWith('hunters-shortbow')) return w.huntersShortbow;
+  if (weaponId.startsWith('starlight-longbow')) return w.starlightLongbow;
+  return fallback;
+}
+
 function computeScaledEnemyStats(kind, totalLevel, diff) {
   const tpl = ENEMY_TEMPLATES[kind] || ENEMY_TEMPLATES.SLIME;
+  const eCfg = getActiveGameConfig().enemies;
+  const baseHp =
+    kind === 'SLIME' ? eCfg.slimeHp : kind === 'WISP' ? eCfg.wispHp : eCfg.wolfHp;
+  const baseAtk =
+    kind === 'SLIME' ? eCfg.slimeAtk : kind === 'WISP' ? eCfg.wispAtk : eCfg.wolfAtk;
   const level = Math.max(1, Math.round(totalLevel || 1));
   const lvDelta = Math.max(0, level - 1);
   const hpLevelMult = 1 + lvDelta * 0.14;
@@ -161,42 +176,47 @@ function computeScaledEnemyStats(kind, totalLevel, diff) {
 
   return {
     level,
-    maxHp: Math.max(10, Math.round(tpl.maxHp * hpLevelMult * (diff?.enemyHpMult ?? 1))),
-    attack: Math.max(2, Math.round(tpl.attack * atkLevelMult * (diff?.enemyAtkMult ?? 1))),
+    maxHp: Math.max(10, Math.round(baseHp * hpLevelMult * (diff?.enemyHpMult ?? 1))),
+    attack: Math.max(2, Math.round(baseAtk * atkLevelMult * (diff?.enemyAtkMult ?? 1))),
     defense: tpl.defense + defBonus,
     expReward: Math.max(5, Math.round(tpl.expReward * expLevelMult * (diff?.rewardMult ?? 1))),
   };
 }
 
 function computeScaledBossStats(partySize, diff, bossCount = 1) {
+  const eCfg = getActiveGameConfig().enemies;
   const clamped = Math.max(1, Math.min(5, partySize || 1));
-  const coopHpScale = 1 + (clamped - 1) * 0.42;
+  const baseHpTotal = eCfg.bossBaseHp + (clamped - 1) * eCfg.bossHpPerPlayer;
   const splitFactor = bossCount >= 3 ? 0.68 : bossCount === 2 ? 0.8 : 1.0;
   const maxHp = Math.max(
-    300,
-    Math.round(900 * coopHpScale * splitFactor * (diff?.bossHpMult ?? 1))
+    150,
+    Math.round(baseHpTotal * splitFactor * (diff?.bossHpMult ?? 1))
   );
-  const atkMult = Number((diff?.bossAtkMult ?? 1).toFixed(2));
+  const baseAtkTotal = eCfg.bossBaseAtk + (clamped - 1) * eCfg.bossAtkPerPlayer;
+  const atkMult = Number(((baseAtkTotal / 32) * (diff?.bossAtkMult ?? 1)).toFixed(2));
   const speedMult = Number((diff?.bossSpeedMult ?? 1).toFixed(2));
   return { maxHp, atkMult, speedMult };
 }
 
 function getTargetMobCount(mode, playerCount) {
+  const mCfg = getActiveGameConfig().mobs;
   const p = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
   if (mode === 'PVP') {
-    return Math.min(44, 20 + p * 6);
+    return Math.min(80, mCfg.pvpBaseCount + (p - 1) * mCfg.pvpPerPlayer);
   }
-  return Math.min(50, 15 + p * 7);
+  return Math.min(80, mCfg.coopBaseCount + (p - 1) * mCfg.coopPerPlayer);
 }
 
-const PVP_FOG_ZERO_MOB_RADIUS = 24;
+function getPvpFogZeroMobRadius() {
+  return getActiveGameConfig().mobs.pvpFogZeroMobRadius;
+}
 
 function getPvpMobCapForFog(radius, maxRadius, playerCount = 2) {
   const baseCap = getTargetMobCount('PVP', playerCount);
   const safeMax = Math.max(1, maxRadius || 66);
   const ratio = radius / safeMax;
-  // Once the safe circle tightens to <= 24m (or <= 30% of initial radius), ALL wild mobs vanish for pure PvP combat!
-  if (radius <= PVP_FOG_ZERO_MOB_RADIUS || ratio <= 0.3) return 0;
+  // Once the safe circle tightens to <= zeroRadius (or <= 30% of initial radius), ALL wild mobs vanish for pure PvP combat!
+  if (radius <= getPvpFogZeroMobRadius() || ratio <= 0.3) return 0;
   if (ratio <= 0.45) return Math.max(3, Math.round(baseCap * 0.22));
   if (ratio <= 0.65) return Math.max(6, Math.round(baseCap * 0.45));
   if (ratio <= 0.85) return Math.max(10, Math.round(baseCap * 0.7));
@@ -234,13 +254,19 @@ function rollMobWeaponDrop() {
   const targetRarity = roll < 0.65 ? 'COMMON' : roll < 0.9 ? 'RARE' : 'EPIC';
   const candidates = WEAPON_POOL.filter((w) => w.rarity === targetRarity);
   const chosen = candidates[Math.floor(Math.random() * candidates.length)] || WEAPON_POOL[0];
-  return { ...chosen, id: `${chosen.id}-${Date.now()}-${Math.floor(Math.random() * 10000)}` };
+  return {
+    ...chosen,
+    damageBonus: getWeaponDamageBonusFromConfig(chosen.id, chosen.damageBonus),
+    id: `${chosen.id}-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+  };
 }
 
 function createLegendaryDrop() {
+  const base = WEAPON_POOL[3];
   return {
-    ...WEAPON_POOL[3],
-    id: `${WEAPON_POOL[3].id}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    ...base,
+    damageBonus: getWeaponDamageBonusFromConfig(base.id, base.damageBonus),
+    id: `${base.id}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
   };
 }
 
@@ -265,11 +291,12 @@ export class RoomSimulation {
     this.shrineLit = false;
     this.chestOpened = false;
 
-    // Authoritative Day/Night clock (180s Day <-> 60s Night)
+    const timers = getActiveGameConfig().worldTimers;
+    // Authoritative Day/Night clock (configurable via Admin Portal)
     this.cycleElapsedSec = 0;
     this.isNight = false;
     this.nightFactor = 0;
-    this.dayNightRemainingSec = DAY_DURATION_SEC;
+    this.dayNightRemainingSec = timers.dayDurationSec;
 
     // Authoritative PvP Toxic Fog state
     const fogCenter = Array.isArray(room.fogCenter) ? room.fogCenter : [0, 0];
@@ -283,7 +310,7 @@ export class RoomSimulation {
       nextRadius: Math.round(this.halfSize * 0.68),
       phase: 1,
       shrinking: false,
-      phaseRemainingSec: 45,
+      phaseRemainingSec: timers.pvpFogInitialWaitSec,
       elapsedSec: 0,
     };
 
@@ -598,19 +625,24 @@ export class RoomSimulation {
       }
     }
 
+    const timers = getActiveGameConfig().worldTimers;
+    const dayDurationSec = Math.max(15, timers.dayDurationSec);
+    const nightDurationSec = Math.max(15, timers.nightDurationSec);
+    const cycleTotalSec = dayDurationSec + nightDurationSec;
+
     // 1. Authoritative Day/Night Cycle
     if (this.mode !== 'PVP' && this.shrineLit) {
       this.isNight = false;
       this.dayNightRemainingSec = 0;
     } else {
       this.cycleElapsedSec += dt;
-      const phasePos = this.cycleElapsedSec % CYCLE_TOTAL_SEC;
-      if (phasePos < DAY_DURATION_SEC) {
+      const phasePos = this.cycleElapsedSec % cycleTotalSec;
+      if (phasePos < dayDurationSec) {
         this.isNight = false;
-        this.dayNightRemainingSec = DAY_DURATION_SEC - phasePos;
+        this.dayNightRemainingSec = dayDurationSec - phasePos;
       } else {
         this.isNight = true;
-        this.dayNightRemainingSec = CYCLE_TOTAL_SEC - phasePos;
+        this.dayNightRemainingSec = cycleTotalSec - phasePos;
       }
     }
     this.nightFactor = damp(this.nightFactor, this.isNight ? 1 : 0, 0.85, dt);
@@ -626,12 +658,14 @@ export class RoomSimulation {
           this.fog.radius = this.fog.nextRadius;
           this.fog.shrinking = false;
           this.fog.phase += 1;
-          this.fog.phaseRemainingSec = this.fog.phase <= 3 ? 35 : 20;
+          this.fog.phaseRemainingSec =
+            this.fog.phase <= 3 ? timers.pvpFogWaitSec : timers.pvpFogLateWaitSec;
           this.fog.nextRadius = this.fog.phase >= 5 ? 0 : Math.max(0, Math.round(this.fog.radius * 0.52));
         }
       } else if (this.fog.phaseRemainingSec <= 0.05) {
         this.fog.shrinking = true;
-        this.fog.phaseRemainingSec = this.fog.phase <= 3 ? 30 : 22;
+        this.fog.phaseRemainingSec =
+          this.fog.phase <= 3 ? timers.pvpFogShrinkSec : timers.pvpFogLateShrinkSec;
       }
     }
 
@@ -733,9 +767,10 @@ export class RoomSimulation {
     // PvP Toxic Fog: any mob inside the toxic fog for > 2.0s auto-despawns cleanly (NO loot, NO EXP!)
     if (this.mode === 'PVP' && this.fog.active && !e.isMinion) {
       const fogDist = Math.hypot(e.x - this.fog.centerX, e.z - this.fog.centerZ);
-      if (this.fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || fogDist > this.fog.radius) {
+      const fogZeroR = getPvpFogZeroMobRadius();
+      if (this.fog.radius <= fogZeroR || fogDist > this.fog.radius) {
         e.fogOutsideSec = (e.fogOutsideSec || 0) + dt;
-        if (this.fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || e.fogOutsideSec >= 2.0) {
+        if (this.fog.radius <= fogZeroR || e.fogOutsideSec >= 2.0) {
           e.hp = 0;
           e.state = 'DEAD';
           e.vx = 0;

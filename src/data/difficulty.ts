@@ -1,5 +1,6 @@
 import { DifficultyConfig, DifficultyPreset } from '../types/game';
 import { Language } from '../i18n/translations';
+import { getLiveGameConfig } from './gameConfig';
 
 const STORAGE_KEY = 'lumina_difficulty_v1';
 
@@ -181,9 +182,10 @@ export function computeScaledBossStats(
   partySize: number,
   difficulty: DifficultyConfig
 ): ScaledBossStats {
+  const eCfg = getLiveGameConfig().enemies;
   const n = Math.max(1, Math.min(5, Math.round(partySize || 1)));
-  const baseHp = n === 1 ? 900 : 900 + (n - 1) * 350;
-  const baseAtk = n === 1 ? 32 : 32 + (n - 1) * 4;
+  const baseHp = n === 1 ? eCfg.bossBaseHp : eCfg.bossBaseHp + (n - 1) * eCfg.bossHpPerPlayer;
+  const baseAtk = n === 1 ? eCfg.bossBaseAtk : eCfg.bossBaseAtk + (n - 1) * eCfg.bossAtkPerPlayer;
   const baseDef = n === 1 ? 8 : 8 + Math.floor(n / 2) * 2;
 
   const maxHp = Math.max(200, Math.round(baseHp * difficulty.bossHpMult));

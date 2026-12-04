@@ -15,7 +15,8 @@ import { sanitizeDifficultyConfig } from '../data/difficulty';
 import { gameRefs } from '../store/gameRefs';
 import { useGameStore } from '../store/useGameStore';
 import { isPointInBossArena, isPointInSpecificBossArena, PLAYER_SPAWN } from '../data/worldLayout';
-import { getOrCreateProfileId, getStoredAuthToken } from './dbClient';
+import { clearLocalAuthSession, getOrCreateProfileId, getStoredAuthToken } from './dbClient';
+import { applyLiveGameConfig } from '../data/gameConfig';
 import { soundEngine } from '../utils/audio';
 
 export const CLOAK_PRESETS = [
@@ -421,10 +422,49 @@ class MultiplayerClient {
       }
 
       case 'WELCOME': {
+        if (msg.gameConfig) {
+          applyLiveGameConfig(msg.gameConfig);
+        }
         store.setMultiplayerPatch({
           myPlayerId: String(msg.playerId ?? ''),
           publicRooms: (msg.rooms as typeof store.publicRooms) ?? [],
         });
+        // Bind our authenticated profileId immediately so Admin Force-Logout / Lock reaches us in real time
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(
+            JSON.stringify({
+              type: 'AUTH_BIND',
+              profileId: getOrCreateProfileId(),
+              authToken: getStoredAuthToken(),
+            })
+          );
+        }
+        break;
+      }
+
+      case 'GAME_CONFIG_UPDATED': {
+        if (msg.config) {
+          applyLiveGameConfig(msg.config);
+        }
+        break;
+      }
+
+      case 'FORCE_LOGOUT': {
+        const reason = String(
+          msg.reason ?? 'Phiên đăng nhập của bạn đã bị Quản trị viên kết thúc.'
+        );
+        clearLocalAuthSession();
+        gameRefs.remotePlayers.clear();
+        store.leaveCoopRoom();
+        store.setMultiplayerPatch({
+          roomError: reason,
+          roomNotice: reason,
+        });
+        try {
+          window.alert(reason);
+        } catch {
+          // ignore if blocked
+        }
         break;
       }
 

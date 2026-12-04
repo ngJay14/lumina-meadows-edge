@@ -1,9 +1,14 @@
+import './loadEnv.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  adminForceLogoutUser,
+  adminListUsers,
+  adminResetUserPassword,
+  adminSetUserLock,
   closeDatabase,
   deleteClosedRoomFromDb,
   getDbStatus,
@@ -12,15 +17,20 @@ import {
   getRecentMatches,
   getUserBySessionToken,
   initDatabase,
+  isProfileLocked,
+  loginAdmin,
   loginUser,
   logoutSession,
   queueChatLog,
   recordCompletedMatch,
   registerUser,
+  resetPersistedGameConfig,
   sanitizeProfileId,
+  savePersistedGameConfig,
   upsertActiveRoom,
   upsertPlayerProfile,
 } from './db.mjs';
+import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -77,8 +87,9 @@ function randomMapSeed(previousSeed = 0) {
 }
 
 function getWorldHalfSizeForPlayers(playerCount) {
+  const cfg = getActiveGameConfig();
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  return 48 + (clamped - 1) * 8;
+  return cfg.map.baseHalfSize + (clamped - 1) * cfg.map.halfSizePerPlayer;
 }
 
 const DIFFICULTY_PRESETS = {
@@ -360,8 +371,85 @@ function allowRate(bucket, key, limit, windowMs, now) {
 export function startMultiplayerServer(port = PORT) {
   const startedAt = Date.now();
   const rooms = new Map();
+  const connectedClients = new Set();
   let playerSeq = 1;
   let onlineConnections = 0;
+
+  function getOnlineProfileIds() {
+    const ids = new Set();
+    for (const c of connectedClients) {
+      if (c.profileId) ids.add(c.profileId);
+    }
+    for (const room of rooms.values()) {
+      for (const p of room.players.values()) {
+        if (p.profileId) ids.add(p.profileId);
+      }
+    }
+    return ids;
+  }
+
+  function kickProfileConnections(profileId, reason = 'Tài khoản đã bị đăng xuất bởi Quản trị viên.') {
+    if (!profileId) return 0;
+    let kicked = 0;
+    for (const c of Array.from(connectedClients)) {
+      let match = c.profileId === profileId;
+      if (!match && c.roomCode) {
+        const rm = rooms.get(c.roomCode);
+        const member = rm?.players.get(c.id);
+        if (member && member.profileId === profileId) match = true;
+      }
+      if (!match) continue;
+      kicked += 1;
+      try {
+        sendJson(c.ws, {
+          type: 'FORCE_LOGOUT',
+          reason,
+        });
+      } catch {
+        // ignore
+      }
+      removePlayerFromRoom(c, 'DISCONNECT');
+      setTimeout(() => {
+        try {
+          c.ws.close(4003, 'FORCE_LOGOUT');
+        } catch {
+          // ignore
+        }
+      }, 60);
+    }
+    return kicked;
+  }
+
+  function broadcastGameConfigToAll(config) {
+    const raw = JSON.stringify({ type: 'GAME_CONFIG_UPDATED', config });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  async function requireAdmin(req, res) {
+    const token = extractBearerToken(req);
+    if (!token) {
+      sendHttpJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Cần đăng nhập tài khoản Admin.' });
+      return null;
+    }
+    const user = await getUserBySessionToken(token);
+    if (!user) {
+      sendHttpJson(res, 401, { ok: false, code: 'SESSION_EXPIRED', error: 'Phiên đăng nhập Admin đã hết hạn.' });
+      return null;
+    }
+    if (user.role !== 'ADMIN' || user.isLocked) {
+      sendHttpJson(res, 403, { ok: false, code: 'FORBIDDEN', error: 'Bạn không có quyền truy cập trang Quản trị.' });
+      return null;
+    }
+    return user;
+  }
 
   // Cached public room list — rebuilt ONLY when rooms change (O(1) under high lobby load)
   let publicRoomListDirty = true;
@@ -716,6 +804,207 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    // 0b. Public Live Game Balance Config
+    if (pathname === '/api/game-config' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        config: getActiveGameConfig(),
+      });
+      return;
+    }
+
+    // 0c. Admin Portal Authentication & Management APIs (/api/admin/*)
+    if (pathname === '/api/admin/login' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const result = await loginAdmin({
+          username: body.username,
+          password: body.password,
+        });
+        const status = result.ok ? 200 : result.code === 'FORBIDDEN' || result.code === 'ACCOUNT_LOCKED' ? 403 : 401;
+        sendHttpJson(res, status, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/me' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      sendHttpJson(res, 200, { ok: true, user: admin });
+      return;
+    }
+
+    if (pathname === '/api/admin/overview' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const mem = process.memoryUsage();
+      const onlineIds = getOnlineProfileIds();
+      const activeRoomDetails = Array.from(rooms.values()).map((r) => ({
+        code: r.code,
+        roomMode: r.roomMode,
+        started: r.started,
+        matchEnded: r.matchEnded,
+        worldHalfSize: r.worldHalfSize ?? getWorldHalfSizeForPlayers(r.players.size),
+        difficultyPreset: r.difficultyConfig?.preset ?? 'NORMAL',
+        playerCount: r.players.size,
+        players: Array.from(r.players.values()).map((p) => ({
+          id: p.id,
+          profileId: p.profileId,
+          name: p.name,
+          level: p.level,
+          hp: p.hp,
+          maxHp: p.maxHp,
+          alive: p.alive,
+          isHost: p.id === r.hostId,
+        })),
+      }));
+      sendHttpJson(res, 200, {
+        ok: true,
+        activeRooms: rooms.size,
+        maxRooms: MAX_ACTIVE_ROOMS,
+        onlinePlayers: onlineConnections,
+        onlineProfilesCount: onlineIds.size,
+        uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+        memoryMb: Math.round(mem.rss / (1024 * 1024)),
+        db: getDbStatus(),
+        rooms: activeRoomDetails,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/users' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const search = urlObj.searchParams.get('q') || '';
+      const filter = urlObj.searchParams.get('filter') || 'ALL';
+      const limit = Number(urlObj.searchParams.get('limit') || 100);
+      const offset = Number(urlObj.searchParams.get('offset') || 0);
+      const onlineIds = getOnlineProfileIds();
+      const data = await adminListUsers({ search, filter, limit, offset });
+      const users = data.users.map((u) => ({
+        ...u,
+        online: onlineIds.has(u.profileId),
+      }));
+      sendHttpJson(res, 200, {
+        ok: true,
+        dbConnected: getDbStatus().connected,
+        ...data,
+        users,
+      });
+      return;
+    }
+
+    const adminUserActionMatch = pathname.match(
+      /^\/api\/admin\/users\/([^/]+)\/(reset-password|force-logout|lock)$/
+    );
+    if (adminUserActionMatch && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const targetProfileId = decodeURIComponent(adminUserActionMatch[1]);
+      const action = adminUserActionMatch[2];
+
+      try {
+        const body = await readJsonBody(req);
+        if (action === 'reset-password') {
+          const result = await adminResetUserPassword(targetProfileId, body.newPassword);
+          if (result.ok) {
+            const kicked = kickProfileConnections(
+              targetProfileId,
+              'Mật khẩu của bạn đã được Quản trị viên đặt lại. Vui lòng đăng nhập lại bằng mật khẩu mới.'
+            );
+            sendHttpJson(res, 200, { ...result, kickedConnections: kicked });
+          } else {
+            sendHttpJson(res, 400, result);
+          }
+          return;
+        }
+
+        if (action === 'force-logout') {
+          if (targetProfileId === admin.profileId) {
+            sendHttpJson(res, 400, { ok: false, error: 'Không thể tự Force Logout chính mình.' });
+            return;
+          }
+          const result = await adminForceLogoutUser(targetProfileId);
+          if (result.ok) {
+            const kicked = kickProfileConnections(
+              targetProfileId,
+              'Bạn đã bị Quản trị viên buộc đăng xuất khỏi hệ thống.'
+            );
+            sendHttpJson(res, 200, { ...result, kickedConnections: kicked });
+          } else {
+            sendHttpJson(res, 400, result);
+          }
+          return;
+        }
+
+        if (action === 'lock') {
+          if (targetProfileId === admin.profileId && body.locked) {
+            sendHttpJson(res, 400, { ok: false, error: 'Không thể tự khóa tài khoản Admin đang đăng nhập.' });
+            return;
+          }
+          const locked = Boolean(body.locked);
+          const reason = typeof body.reason === 'string' ? body.reason : '';
+          const result = await adminSetUserLock(targetProfileId, locked, reason);
+          if (result.ok) {
+            const kicked = locked
+              ? kickProfileConnections(
+                  targetProfileId,
+                  result.user?.lockedReason
+                    ? `Tài khoản của bạn đã bị khóa: ${result.user.lockedReason}`
+                    : 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.'
+                )
+              : 0;
+            sendHttpJson(res, 200, { ...result, kickedConnections: kicked });
+          } else {
+            sendHttpJson(res, 400, result);
+          }
+          return;
+        }
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/game-config' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      sendHttpJson(res, 200, {
+        ok: true,
+        config: getActiveGameConfig(),
+        defaults: DEFAULT_GAME_CONFIG,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/game-config' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await savePersistedGameConfig(
+          body.config ?? body,
+          admin.username || admin.displayName || 'admin'
+        );
+        broadcastGameConfigToAll(result.config);
+        sendHttpJson(res, result.ok ? 200 : 500, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/game-config/reset' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await resetPersistedGameConfig(admin.username || admin.displayName || 'admin');
+      broadcastGameConfigToAll(result.config);
+      sendHttpJson(res, result.ok ? 200 : 500, result);
+      return;
+    }
+
     // 1. Live Server & DB Health Telemetry
     if (pathname === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) {
       const mem = process.memoryUsage();
@@ -915,12 +1204,14 @@ export function startMultiplayerServer(port = PORT) {
       roomCode: null,
       rate: {},
     };
+    connectedClients.add(client);
 
     sendJson(ws, {
       type: 'WELCOME',
       playerId: client.id,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       rooms: getPublicRoomList(),
+      gameConfig: getActiveGameConfig(),
       serverStats: {
         activeRooms: rooms.size,
         onlinePlayers: onlineConnections,
@@ -954,6 +1245,35 @@ export function startMultiplayerServer(port = PORT) {
       switch (msg.type) {
         case 'PING': {
           sendJson(ws, { type: 'PONG', clientTime: msg.clientTime });
+          break;
+        }
+
+        case 'AUTH_BIND': {
+          const rawPid = sanitizeProfileId(msg.profileId);
+          if (rawPid) client.profileId = rawPid;
+          if (msg.authToken && typeof msg.authToken === 'string') {
+            void getUserBySessionToken(msg.authToken).then((authUser) => {
+              if (!authUser) {
+                sendJson(ws, {
+                  type: 'FORCE_LOGOUT',
+                  reason: 'Phiên đăng nhập đã hết hạn hoặc bị Quản trị viên thu hồi.',
+                });
+                return;
+              }
+              client.profileId = authUser.profileId;
+            });
+          } else if (rawPid) {
+            void isProfileLocked(rawPid).then(({ locked, reason }) => {
+              if (locked) {
+                sendJson(ws, {
+                  type: 'FORCE_LOGOUT',
+                  reason: reason
+                    ? `Tài khoản của bạn đã bị khóa: ${reason}`
+                    : 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.',
+                });
+              }
+            });
+          }
           break;
         }
 
@@ -1037,14 +1357,15 @@ export function startMultiplayerServer(port = PORT) {
             lastActivityAt: now,
             players: new Map(),
           };
+          const initBaseHp = getActiveGameConfig().player.baseMaxHp;
           room.players.set(client.id, {
             id: client.id,
             profileId,
             name,
             cloakColor,
             level: 1,
-            hp: 100,
-            maxHp: 100,
+            hp: initBaseHp,
+            maxHp: initBaseHp,
             alive: true,
             kills: 0,
             deaths: 0,
@@ -1065,13 +1386,30 @@ export function startMultiplayerServer(port = PORT) {
 
           if (msg.authToken && typeof msg.authToken === 'string') {
             void getUserBySessionToken(msg.authToken).then((authUser) => {
-              if (!authUser) return;
+              if (!authUser) {
+                kickProfileConnections(
+                  profileId,
+                  'Phiên đăng nhập đã hết hạn hoặc tài khoản đã bị khóa.'
+                );
+                return;
+              }
               client.profileId = authUser.profileId;
               const m = room.players.get(client.id);
               if (m) m.profileId = authUser.profileId;
             });
           } else if (profileId) {
-            void upsertPlayerProfile({ profileId, displayName: name, cloakColor });
+            void isProfileLocked(profileId).then(({ locked, reason }) => {
+              if (locked) {
+                kickProfileConnections(
+                  profileId,
+                  reason
+                    ? `Tài khoản của bạn đã bị khóa: ${reason}`
+                    : 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.'
+                );
+              } else {
+                void upsertPlayerProfile({ profileId, displayName: name, cloakColor });
+              }
+            });
           }
 
           sendJson(ws, {
@@ -1117,14 +1455,15 @@ export function startMultiplayerServer(port = PORT) {
           const profileId = sanitizeProfileId(msg.profileId);
           client.profileId = profileId;
 
+          const joinBaseHp = getActiveGameConfig().player.baseMaxHp;
           room.players.set(client.id, {
             id: client.id,
             profileId,
             name,
             cloakColor,
             level: 1,
-            hp: 100,
-            maxHp: 100,
+            hp: joinBaseHp,
+            maxHp: joinBaseHp,
             alive: true,
             kills: 0,
             deaths: 0,
@@ -1145,13 +1484,30 @@ export function startMultiplayerServer(port = PORT) {
 
           if (msg.authToken && typeof msg.authToken === 'string') {
             void getUserBySessionToken(msg.authToken).then((authUser) => {
-              if (!authUser) return;
+              if (!authUser) {
+                kickProfileConnections(
+                  profileId,
+                  'Phiên đăng nhập đã hết hạn hoặc tài khoản đã bị khóa.'
+                );
+                return;
+              }
               client.profileId = authUser.profileId;
               const m = room.players.get(client.id);
               if (m) m.profileId = authUser.profileId;
             });
           } else if (profileId) {
-            void upsertPlayerProfile({ profileId, displayName: name, cloakColor });
+            void isProfileLocked(profileId).then(({ locked, reason }) => {
+              if (locked) {
+                kickProfileConnections(
+                  profileId,
+                  reason
+                    ? `Tài khoản của bạn đã bị khóa: ${reason}`
+                    : 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.'
+                );
+              } else {
+                void upsertPlayerProfile({ profileId, displayName: name, cloakColor });
+              }
+            });
           }
 
           const serialized = serializeRoom(room);
@@ -1611,6 +1967,7 @@ export function startMultiplayerServer(port = PORT) {
     });
 
     ws.on('close', () => {
+      connectedClients.delete(client);
       onlineConnections = Math.max(0, onlineConnections - 1);
       removePlayerFromRoom(client, 'DISCONNECT');
     });

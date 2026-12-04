@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { EnemyEntity, EnemyState } from '../types/game';
 import {
   ENEMY_TEMPLATES,
+  getPvpFogZeroMobRadius,
   getPvpMobCapForFog,
-  PVP_FOG_ZERO_MOB_RADIUS,
   START_CLEARING_SAFE_CENTER,
   START_CLEARING_SAFE_RADIUS,
 } from '../data/enemies';
@@ -117,13 +117,14 @@ export function stepHostEnemyAi(
     return rt;
   }
 
-  // Auto-despawn wild mobs inside the shrinking Toxic Fog after 2.0s (or at <= 24m endgame radius) — NO loot, NO EXP!
+  // Auto-despawn wild mobs inside the shrinking Toxic Fog after 2.0s (or at <= configured endgame radius) — NO loot, NO EXP!
   if (store.mode === 'PVP' && !enemy.isMinion) {
     const fog = store.pvpFog;
     const fogDist = Math.hypot(pos.x - fog.centerX, pos.z - fog.centerZ);
-    if (fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || fogDist > fog.radius) {
+    const zeroR = getPvpFogZeroMobRadius();
+    if (fog.radius <= zeroR || fogDist > fog.radius) {
       rt.fogOutsideSec += dt;
-      if (fog.radius <= PVP_FOG_ZERO_MOB_RADIUS || rt.fogOutsideSec >= 2.0) {
+      if (fog.radius <= zeroR || rt.fogOutsideSec >= 2.0) {
         rt.fogOutsideSec = 0;
         store.killEnemyByFog(enemy.id);
         return rt;

@@ -8,6 +8,7 @@ import { getActiveWorldHalfSize } from '../../data/worldLayout';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { ToxicFogState } from '../../types/game';
+import { getLiveGameConfig } from '../../data/gameConfig';
 
 const TOXIC_CLOUD_GLB = '/models/toxic_fog_cloud.glb';
 
@@ -26,16 +27,53 @@ interface FogStage {
   damagePerSec: number;
 }
 
-const FOG_STAGES: FogStage[] = [
-  { startSec: 0, endSec: 90, startFrac: 1.0, endFrac: 1.0, nextFrac: 0.65, phase: 1, shrinking: false, damagePerSec: 4 },
-  { startSec: 90, endSec: 240, startFrac: 1.0, endFrac: 0.65, nextFrac: 0.65, phase: 1, shrinking: true, damagePerSec: 5 },
-  { startSec: 240, endSec: 300, startFrac: 0.65, endFrac: 0.65, nextFrac: 0.38, phase: 2, shrinking: false, damagePerSec: 6 },
-  { startSec: 300, endSec: 450, startFrac: 0.65, endFrac: 0.38, nextFrac: 0.38, phase: 2, shrinking: true, damagePerSec: 7 },
-  { startSec: 450, endSec: 510, startFrac: 0.38, endFrac: 0.38, nextFrac: 0.17, phase: 3, shrinking: false, damagePerSec: 8 },
-  { startSec: 510, endSec: 660, startFrac: 0.38, endFrac: 0.17, nextFrac: 0.17, phase: 3, shrinking: true, damagePerSec: 10 },
-  { startSec: 660, endSec: 720, startFrac: 0.17, endFrac: 0.17, nextFrac: 0.0, phase: 4, shrinking: false, damagePerSec: 12 },
-  { startSec: 720, endSec: 870, startFrac: 0.17, endFrac: 0.0, nextFrac: 0.0, phase: 4, shrinking: true, damagePerSec: 15 },
-];
+function buildLiveFogStages(): FogStage[] {
+  const t = getLiveGameConfig().worldTimers;
+  const dmgScale = Math.max(0.2, t.pvpFogDamageScale);
+  const w1 = Math.max(5, t.pvpFogInitialWaitSec);
+  const s1 = Math.max(5, t.pvpFogShrinkSec);
+  const w2 = Math.max(5, t.pvpFogWaitSec);
+  const s2 = Math.max(5, t.pvpFogShrinkSec);
+  const w3 = Math.max(5, t.pvpFogWaitSec);
+  const s3 = Math.max(5, t.pvpFogShrinkSec);
+  const w4 = Math.max(5, t.pvpFogLateWaitSec);
+  const s4 = Math.max(5, t.pvpFogLateShrinkSec);
+
+  let cur = 0;
+  const mk = (
+    dur: number,
+    startFrac: number,
+    endFrac: number,
+    nextFrac: number,
+    phase: number,
+    shrinking: boolean,
+    baseDps: number
+  ): FogStage => {
+    const stage: FogStage = {
+      startSec: cur,
+      endSec: cur + dur,
+      startFrac,
+      endFrac,
+      nextFrac,
+      phase,
+      shrinking,
+      damagePerSec: Math.max(1, Math.round(baseDps * dmgScale)),
+    };
+    cur += dur;
+    return stage;
+  };
+
+  return [
+    mk(w1, 1.0, 1.0, 0.65, 1, false, 4),
+    mk(s1, 1.0, 0.65, 0.65, 1, true, 5),
+    mk(w2, 0.65, 0.65, 0.38, 2, false, 6),
+    mk(s2, 0.65, 0.38, 0.38, 2, true, 7),
+    mk(w3, 0.38, 0.38, 0.17, 3, false, 8),
+    mk(s3, 0.38, 0.17, 0.17, 3, true, 10),
+    mk(w4, 0.17, 0.17, 0.0, 4, false, 12),
+    mk(s4, 0.17, 0.0, 0.0, 4, true, 15),
+  ];
+}
 
 function getFogTimeScaleForPlayers(livingCount: number): number {
   const c = Math.max(2, Math.min(5, livingCount));
@@ -51,7 +89,9 @@ function computeFogForElapsed(
   centerZ: number,
   maxRadius: number
 ): ToxicFogState {
-  for (const stage of FOG_STAGES) {
+  const stages = buildLiveFogStages();
+  const dmgScale = Math.max(0.2, getLiveGameConfig().worldTimers.pvpFogDamageScale);
+  for (const stage of stages) {
     if (elapsedSec < stage.endSec) {
       const span = Math.max(1, stage.endSec - stage.startSec);
       const alpha = Math.max(0, Math.min(1, (elapsedSec - stage.startSec) / span));
@@ -79,7 +119,7 @@ function computeFogForElapsed(
     phase: 5,
     shrinking: true,
     elapsedSec: Number(elapsedSec.toFixed(1)),
-    damagePerSec: 18,
+    damagePerSec: Math.max(1, Math.round(18 * dmgScale)),
   };
 }
 

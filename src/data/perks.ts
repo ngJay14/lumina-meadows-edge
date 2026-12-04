@@ -1,4 +1,5 @@
 import { GameMode, PerkId, TacticalItemKind, WeaponArtKind, WeaponData } from '../types/game';
+import { getLiveGameConfig } from './gameConfig';
 
 export interface PerkDefinition {
   id: PerkId;
@@ -78,11 +79,13 @@ export const BASE_DODGE_COOLDOWN_MS = 1800;
 export function getMultiplayerCooldownScale(mode: GameMode, playerCount = 1): number {
   if (mode === 'SOLO') return 1.0;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  return 1 + (clamped - 1) * 0.16;
+  return 1 + (clamped - 1) * getLiveGameConfig().cooldowns.multiplayerScaleStep;
 }
 
 export function getScaledDodgeCooldownMs(mode: GameMode, playerCount = 1): number {
-  return Math.round(BASE_DODGE_COOLDOWN_MS * getMultiplayerCooldownScale(mode, playerCount));
+  return Math.round(
+    getLiveGameConfig().cooldowns.dodgeBaseMs * getMultiplayerCooldownScale(mode, playerCount)
+  );
 }
 
 export function getScaledWeaponArtCooldownMs(
@@ -127,10 +130,19 @@ export const WEAPON_ART_DEFS: Record<WeaponArtKind, WeaponArtDef> = {
 export function getWeaponArtForWeapon(weapon: WeaponData): WeaponArtDef | null {
   if (weapon.rarity === 'COMMON') return null;
   const id = weapon.id.toLowerCase();
-  if (id.startsWith('meadow-blade')) return WEAPON_ART_DEFS.DASH_SLASH;
-  if (id.startsWith('sunfire-claymore')) return WEAPON_ART_DEFS.SOLAR_WHIRLWIND;
-  if (id.startsWith('luminas-lightbringer')) return WEAPON_ART_DEFS.RADIANT_WAVE;
-  if (id.startsWith('starlight-longbow')) return WEAPON_ART_DEFS.STARLIGHT_VOLLEY;
+  const cd = getLiveGameConfig().cooldowns;
+  if (id.startsWith('meadow-blade')) {
+    return { ...WEAPON_ART_DEFS.DASH_SLASH, cooldownMs: cd.dashSlashMs };
+  }
+  if (id.startsWith('sunfire-claymore')) {
+    return { ...WEAPON_ART_DEFS.SOLAR_WHIRLWIND, cooldownMs: cd.solarWhirlwindMs };
+  }
+  if (id.startsWith('luminas-lightbringer')) {
+    return { ...WEAPON_ART_DEFS.RADIANT_WAVE, cooldownMs: cd.radiantWaveMs };
+  }
+  if (id.startsWith('starlight-longbow')) {
+    return { ...WEAPON_ART_DEFS.STARLIGHT_VOLLEY, cooldownMs: cd.starlightVolleyMs };
+  }
   return null;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { GameScene } from './components/canvas/GameScene';
 import { FloatingDamageOverlay } from './components/ui/FloatingDamageOverlay';
 import { HUD } from './components/ui/HUD';
@@ -11,16 +11,29 @@ import { PauseModal } from './components/ui/PauseModal';
 import { TutorialOverlay } from './components/ui/TutorialOverlay';
 import { useGameStore } from './store/useGameStore';
 import { soundEngine } from './utils/audio';
+import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
 
-export function App() {
+const AdminPage = lazy(() =>
+  import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+
+function isAdminPath(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.toLowerCase();
+  const h = window.location.hash.toLowerCase();
+  return p === '/admin' || p.startsWith('/admin/') || h === '#/admin' || h.startsWith('#/admin/');
+}
+
+function GameApp() {
   const started = useGameStore((s) => s.started);
   const gameOver = useGameStore((s) => s.gameOver);
   const inBossFight = useGameStore((s) => s.localInActiveBossFight);
   const shrineLit = useGameStore((s) => s.shrineLit);
 
-  // Bind global pointerdown/keydown/touchstart AudioContext unlock for Chrome & Safari
+  // Load persisted live GameConfig from server on boot + unlock audio on user gesture
   useEffect(() => {
     soundEngine.bindGlobalUnlock();
+    void fetchAndApplyLiveGameConfig();
   }, []);
 
   // Dynamically switch procedural background music & meadow wind ambience
@@ -60,6 +73,36 @@ export function App() {
       <LandscapeGate />
     </main>
   );
+}
+
+export function App() {
+  const [adminRoute, setAdminRoute] = useState<boolean>(() => isAdminPath());
+
+  useEffect(() => {
+    const onNav = () => setAdminRoute(isAdminPath());
+    window.addEventListener('popstate', onNav);
+    window.addEventListener('hashchange', onNav);
+    return () => {
+      window.removeEventListener('popstate', onNav);
+      window.removeEventListener('hashchange', onNav);
+    };
+  }, []);
+
+  if (adminRoute) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-[100dvh] w-screen bg-stone-950 text-amber-200 flex items-center justify-center text-sm font-semibold">
+            Đang tải trang Quản trị...
+          </div>
+        }
+      >
+        <AdminPage />
+      </Suspense>
+    );
+  }
+
+  return <GameApp />;
 }
 
 export default App;

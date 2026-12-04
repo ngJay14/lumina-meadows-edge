@@ -27,6 +27,7 @@ import {
   getScaledWeaponArtCooldownMs,
   TORCH_FADE_MS,
 } from '../../data/perks';
+import { getLiveGameConfig } from '../../data/gameConfig';
 import { soundEngine } from '../../utils/audio';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
@@ -445,9 +446,12 @@ export function Player() {
       ? store.bosses.find((entry) => entry.id === gameRefs.lockedBossArenaId)
       : undefined;
 
+    const skillCfg = getLiveGameConfig().skills;
+
     if (art.kind === 'DASH_SLASH') {
-      // Dash forward up to 4.5m stopping cleanly before solid obstacles; 1.6x melee dmg along path
+      // Dash forward up to 4.5m stopping cleanly before solid obstacles; configured melee dmg along path
       if (now < gameRefs.rootedUntil) return;
+      const dashMult = skillCfg.dashSlashMult;
       store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playSwordSwing(3);
 
@@ -510,14 +514,14 @@ export function Player() {
         if (!ep) continue;
         if (getDomain(ep.x, ep.z) !== localDomain) continue;
         if (pointToSegDist(ep.x, ep.z) <= 1.55) {
-          store.damageEnemy(enemy.id, weapon, 1.6, [dirX, dirZ]);
+          store.damageEnemy(enemy.id, weapon, dashMult, [dirX, dirZ]);
         }
       }
       if (store.mode === 'PVP') {
         for (const rp of gameRefs.remotePlayers.values()) {
           if (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD') continue;
           if (pointToSegDist(rp.currentPos.x, rp.currentPos.z) <= 1.5) {
-            store.damageRemotePlayer(rp.id, weapon, 1.6, [dirX, dirZ]);
+            store.damageRemotePlayer(rp.id, weapon, dashMult, [dirX, dirZ]);
           }
         }
       }
@@ -527,14 +531,16 @@ export function Player() {
         const bx = bp ? bp.x : b.position[0];
         const bz = bp ? bp.z : b.position[2];
         if (pointToSegDist(bx, bz) <= 2.3) {
-          store.damageBoss(weapon, 1.6, [dirX, dirZ], b.id);
+          store.damageBoss(weapon, dashMult, [dirX, dirZ], b.id);
         }
       }
       return;
     }
 
     if (art.kind === 'SOLAR_WHIRLWIND') {
-      // 360-deg AoE radius 3.2m, 1.8x melee dmg, strong knockback + Burn (6 HP/s for 3s)
+      // 360-deg AoE radius 3.2m, configured melee dmg, strong knockback + Burn
+      const whirlMult = skillCfg.solarWhirlwindMult;
+      const burnDps = skillCfg.solarWhirlwindBurnDps;
       store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playBossSlam();
       const vfx = {
@@ -563,8 +569,8 @@ export function Player() {
         if (d <= 3.4) {
           const nx = d > 0.01 ? dx / d : dirX;
           const nz = d > 0.01 ? dz / d : dirZ;
-          store.damageEnemy(enemy.id, weapon, 1.8, [nx * 1.45, nz * 1.45]);
-          store.applyEnemyBurn(enemy.id, 3000, 6);
+          store.damageEnemy(enemy.id, weapon, whirlMult, [nx * 1.45, nz * 1.45]);
+          if (burnDps > 0) store.applyEnemyBurn(enemy.id, 3000, burnDps);
         }
       }
       if (store.mode === 'PVP') {
@@ -576,13 +582,15 @@ export function Player() {
           if (d <= 3.35) {
             const nx = d > 0.01 ? dx / d : dirX;
             const nz = d > 0.01 ? dz / d : dirZ;
-            store.damageRemotePlayer(rp.id, weapon, 1.8, [nx * 1.45, nz * 1.45]);
-            multiplayerClient.sendGameEvent(
-              'WEAPON_ART_BURN',
-              { targetKind: 'PLAYER', durationMs: 3000, dps: 6 },
-              'PLAYER',
-              rp.id
-            );
+            store.damageRemotePlayer(rp.id, weapon, whirlMult, [nx * 1.45, nz * 1.45]);
+            if (burnDps > 0) {
+              multiplayerClient.sendGameEvent(
+                'WEAPON_ART_BURN',
+                { targetKind: 'PLAYER', durationMs: 3000, dps: burnDps },
+                'PLAYER',
+                rp.id
+              );
+            }
           }
         }
       }
@@ -595,19 +603,20 @@ export function Player() {
         const dz = bz - p.z;
         const d = Math.hypot(dx, dz);
         if (d <= 4.1) {
-          store.damageBoss(weapon, 1.8, [dx / (d || 1), dz / (d || 1)], b.id);
-          store.applyBossBurn(3000, 6, b.id);
+          store.damageBoss(weapon, whirlMult, [dx / (d || 1), dz / (d || 1)], b.id);
+          if (burnDps > 0) store.applyBossBurn(3000, burnDps, b.id);
         }
       }
       return;
     }
 
     if (art.kind === 'RADIANT_WAVE') {
-      // Fires piercing 3D crescent wave 12m (passes through solid obstacles!), 1.7x melee dmg
+      // Fires piercing 3D crescent wave 12m (passes through solid obstacles!), configured melee dmg
+      const waveMult = skillCfg.radiantWaveMult;
       store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playSwordSwing(3);
       const speed = 18;
-      const { damage, isCrit } = store.calculatePlayerDamage(weapon, 1.7, 0);
+      const { damage, isCrit } = store.calculatePlayerDamage(weapon, waveMult, 0);
       store.breakLocalStealth();
       const wave = {
         owner: 'PLAYER' as const,
@@ -621,7 +630,7 @@ export function Player() {
         maxLifeMs: Math.round((12 / speed) * 1000),
         pierceObstacles: true,
         pierceTargets: true,
-        damageMultiplier: 1.7,
+        damageMultiplier: waveMult,
       };
       store.spawnProjectile(wave);
       if (isMultiplayer) {
@@ -635,13 +644,14 @@ export function Player() {
     }
 
     if (art.kind === 'STARLIGHT_VOLLEY') {
-      // Fires 3 crystal arrows (-15 / 0 / +15 deg), 0.85x bow dmg each, costs only 1 arrow!
+      // Fires 3 crystal arrows (-15 / 0 / +15 deg), configured bow dmg each, costs only 1 arrow!
       if (!store.consumeArrow()) return;
+      const volleyMult = skillCfg.starlightVolleyMult;
       store.setWeaponArtCooldown(now + scaledArtCdMs, scaledArtCdMs);
       soundEngine.playBowRelease();
       bowVisualUntilRef.current = now + 320;
       const arrowSpeed = store.player.perks.includes('BOW_MASTER') ? 25 * 1.15 : 25;
-      const { damage, isCrit } = store.calculatePlayerDamage(weapon, 0.85, 0);
+      const { damage, isCrit } = store.calculatePlayerDamage(weapon, volleyMult, 0);
       store.breakLocalStealth();
 
       for (const deg of [-15, 0, 15]) {

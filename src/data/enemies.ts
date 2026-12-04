@@ -1,5 +1,6 @@
 import { DifficultyConfig, EnemyEntity, EnemyKind, GameMode } from '../types/game';
 import { DIFFICULTY_PRESETS } from './difficulty';
+import { getLiveGameConfig } from './gameConfig';
 import {
   createRng,
   getActiveObstacles,
@@ -104,6 +105,11 @@ export function computeScaledEnemyStats(
   difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NORMAL
 ): ScaledEnemyStats {
   const tpl = ENEMY_TEMPLATES[kind];
+  const eCfg = getLiveGameConfig().enemies;
+  const baseHp =
+    kind === 'SLIME' ? eCfg.slimeHp : kind === 'WISP' ? eCfg.wispHp : eCfg.wolfHp;
+  const baseAtk =
+    kind === 'SLIME' ? eCfg.slimeAtk : kind === 'WISP' ? eCfg.wispAtk : eCfg.wolfAtk;
   const level = Math.max(1, Math.round(totalPlayerLevel || 1));
   const lvDelta = Math.max(0, level - 1);
 
@@ -115,8 +121,8 @@ export function computeScaledEnemyStats(
 
   return {
     level,
-    maxHp: Math.max(10, Math.round(tpl.maxHp * hpLevelMult * difficulty.enemyHpMult)),
-    attack: Math.max(2, Math.round(tpl.attack * atkLevelMult * difficulty.enemyAtkMult)),
+    maxHp: Math.max(10, Math.round(baseHp * hpLevelMult * difficulty.enemyHpMult)),
+    attack: Math.max(2, Math.round(baseAtk * atkLevelMult * difficulty.enemyAtkMult)),
     defense: tpl.defense + defBonus,
     expReward: Math.max(5, Math.round(tpl.expReward * expLevelMult * difficulty.rewardMult)),
   };
@@ -159,10 +165,11 @@ export function createEnemyFromSpawn(
  * - PVP:  2p (112m) -> 26 | 3p (128m) -> 32 | 4p (144m) -> 38 | 5p (160m) -> 44
  */
 export function getTargetMobCountForMode(mode: GameMode, playerCount = 1): number {
+  const mCfg = getLiveGameConfig().mobs;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  if (mode === 'SOLO') return 22;
-  if (mode === 'COOP') return 22 + (clamped - 1) * 7;
-  return 20 + (clamped - 1) * 6;
+  if (mode === 'SOLO') return mCfg.soloCount;
+  if (mode === 'COOP') return Math.min(80, mCfg.coopBaseCount + (clamped - 1) * mCfg.coopPerPlayer);
+  return Math.min(80, mCfg.pvpBaseCount + (clamped - 1) * mCfg.pvpPerPlayer);
 }
 
 export interface DistributedEnemyOptions {
@@ -347,9 +354,13 @@ export function createPvpInitialEnemies(
 
 export const PVP_FOG_ZERO_MOB_RADIUS = 24;
 
+export function getPvpFogZeroMobRadius(): number {
+  return getLiveGameConfig().mobs.pvpFogZeroMobRadius;
+}
+
 /**
  * Returns the maximum number of living wild mobs allowed in PvP based on current Toxic Fog radius.
- * Once the fog tightens to <= 24m (or <= 30% of max radius), returns 0 so remaining players fight 100% PvP!
+ * Once the fog tightens to <= configured zeroRadius (or <= 30% of max radius), returns 0 so remaining players fight 100% PvP!
  */
 export function getPvpMobCapForFog(
   fogRadius: number,
@@ -359,7 +370,7 @@ export function getPvpMobCapForFog(
   const startCap = getTargetMobCountForMode('PVP', playerCount);
   const safeMax = Math.max(1, maxFogRadius || 66);
   const ratio = fogRadius / safeMax;
-  if (fogRadius <= PVP_FOG_ZERO_MOB_RADIUS || ratio <= 0.3) return 0;
+  if (fogRadius <= getPvpFogZeroMobRadius() || ratio <= 0.3) return 0;
   if (ratio <= 0.45) return Math.max(3, Math.round(startCap * 0.22));
   if (ratio <= 0.65) return Math.max(6, Math.round(startCap * 0.45));
   if (ratio <= 0.85) return Math.max(10, Math.round(startCap * 0.7));

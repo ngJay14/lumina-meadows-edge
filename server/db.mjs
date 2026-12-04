@@ -1,11 +1,23 @@
+import './loadEnv.mjs';
 import crypto from 'node:crypto';
 import pg from 'pg';
+import {
+  cloneDefaultGameConfig,
+  getActiveGameConfig,
+  sanitizeGameConfig,
+  setActiveGameConfig,
+} from './gameConfig.mjs';
 
 const { Pool, Client } = pg;
 
 const SESSION_TTL_DAYS = 30;
 const SESSION_CACHE_TTL_MS = 10000;
 const sessionCache = new Map();
+const fallbackAdminSessions = new Map();
+
+const ADMIN_SEED_USERNAME = normalizeUsername(process.env.ADMIN_USERNAME || 'admin') || 'admin';
+const ADMIN_SEED_PASSWORD = String(process.env.ADMIN_PASSWORD || 'Admin@123456');
+const ADMIN_FALLBACK_PROFILE_ID = 'admin_system_root';
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -171,6 +183,18 @@ CREATE TABLE IF NOT EXISTS players (
 ALTER TABLE players ADD COLUMN IF NOT EXISTS username TEXT UNIQUE;
 ALTER TABLE players ADD COLUMN IF NOT EXISTS password_hash TEXT;
 ALTER TABLE players ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'USER';
+ALTER TABLE players ADD COLUMN IF NOT EXISTS is_locked BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS locked_reason TEXT;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS force_logout_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS game_config (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
@@ -284,6 +308,9 @@ export async function initDatabase() {
     dbReady = true;
     dbLastError = null;
 
+    await ensureAdminAccount();
+    await loadPersistedGameConfig();
+
     if (!chatFlushTimer) {
       chatFlushTimer = setInterval(() => {
         void flushChatWriteQueue();
@@ -364,6 +391,11 @@ function formatPlayerRow(r) {
     profileId: r.profile_id,
     username: r.username || null,
     isRegistered: Boolean(r.username),
+    role: r.role === 'ADMIN' ? 'ADMIN' : 'USER',
+    isLocked: Boolean(r.is_locked),
+    lockedReason: r.locked_reason || null,
+    lockedAt: r.locked_at || null,
+    forceLogoutAt: r.force_logout_at || null,
     displayName: r.display_name,
     cloakColor: r.cloak_color,
     language: r.language,
@@ -381,6 +413,7 @@ function formatPlayerRow(r) {
     highestLevel: Number(r.highest_level || 1),
     bestScore: Number(r.best_score || 0),
     lastLoginAt: r.last_login_at || null,
+    createdAt: r.created_at || null,
     updatedAt: r.updated_at,
   };
 }
@@ -543,6 +576,15 @@ export async function loginUser({ username, password }) {
       };
     }
     const row = res.rows[0];
+    if (row.is_locked) {
+      return {
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        error: row.locked_reason
+          ? `Tài khoản đã bị khóa: ${row.locked_reason}`
+          : 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.',
+      };
+    }
     await pool.query('UPDATE players SET last_login_at = NOW() WHERE profile_id = $1', [
       row.profile_id,
     ]);
@@ -558,11 +600,116 @@ export async function loginUser({ username, password }) {
   }
 }
 
+export async function loginAdmin({ username, password }) {
+  const normUser = normalizeUsername(username);
+  const rawPass = String(password || '');
+  if (!normUser || !rawPass) {
+    return {
+      ok: false,
+      code: 'INVALID_CREDENTIALS',
+      error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu quản trị.',
+    };
+  }
+
+  // Fallback in-memory admin auth if PostgreSQL is offline during local dev
+  if (!dbReady || !pool) {
+    if (normUser === ADMIN_SEED_USERNAME && rawPass === ADMIN_SEED_PASSWORD) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const tokenHash = hashSessionToken(token);
+      const adminUser = {
+        profileId: ADMIN_FALLBACK_PROFILE_ID,
+        username: ADMIN_SEED_USERNAME,
+        isRegistered: true,
+        role: 'ADMIN',
+        isLocked: false,
+        lockedReason: null,
+        lockedAt: null,
+        forceLogoutAt: null,
+        displayName: 'Administrator',
+        cloakColor: '#d97706',
+        language: 'vi',
+        matchesPlayed: 0,
+        pvpWins: 0,
+        coopWins: 0,
+        soloWins: 0,
+        totalKills: 0,
+        totalDeaths: 0,
+        totalAssists: 0,
+        totalMobKills: 0,
+        totalDamageDealt: 0,
+        totalDamageTaken: 0,
+        totalHealingDone: 0,
+        highestLevel: 1,
+        bestScore: 0,
+        lastLoginAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      fallbackAdminSessions.set(tokenHash, {
+        user: adminUser,
+        expiresAt: Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
+      });
+      return { ok: true, token, user: adminUser };
+    }
+    return {
+      ok: false,
+      code: 'INVALID_CREDENTIALS',
+      error: 'Sai tài khoản hoặc mật khẩu Admin!',
+    };
+  }
+
+  try {
+    const res = await pool.query('SELECT * FROM players WHERE username = $1', [normUser]);
+    if (res.rowCount === 0 || !verifyPassword(rawPass, res.rows[0].password_hash)) {
+      return {
+        ok: false,
+        code: 'INVALID_CREDENTIALS',
+        error: 'Sai tên đăng nhập hoặc mật khẩu Admin!',
+      };
+    }
+    const row = res.rows[0];
+    if (row.role !== 'ADMIN') {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: 'Tài khoản này không có quyền Quản trị viên (ADMIN).',
+      };
+    }
+    if (row.is_locked) {
+      return {
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        error: 'Tài khoản quản trị này đang bị khóa.',
+      };
+    }
+    await pool.query('UPDATE players SET last_login_at = NOW() WHERE profile_id = $1', [
+      row.profile_id,
+    ]);
+    const token = await createSessionForProfile(pool, row.profile_id);
+    return {
+      ok: true,
+      token,
+      user: formatPlayerRow({ ...row, last_login_at: new Date().toISOString() }),
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] loginAdmin failed:', err.message);
+    return { ok: false, code: 'SERVER_ERROR', error: 'Không thể đăng nhập quản trị lúc này.' };
+  }
+}
+
 export async function getUserBySessionToken(rawToken) {
-  if (!dbReady || !pool || !rawToken || typeof rawToken !== 'string') return null;
+  if (!rawToken || typeof rawToken !== 'string') return null;
   const clean = rawToken.trim();
   if (clean.length < 32 || clean.length > 128) return null;
   const tokenHash = hashSessionToken(clean);
+
+  const fallback = fallbackAdminSessions.get(tokenHash);
+  if (fallback) {
+    if (Date.now() < fallback.expiresAt) return fallback.user;
+    fallbackAdminSessions.delete(tokenHash);
+  }
+
+  if (!dbReady || !pool) return null;
 
   const cached = sessionCache.get(tokenHash);
   if (cached && Date.now() < cached.expiresAt) {
@@ -574,7 +721,10 @@ export async function getUserBySessionToken(rawToken) {
       `SELECT p.*
        FROM user_sessions s
        JOIN players p ON p.profile_id = s.profile_id
-       WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
+       WHERE s.token_hash = $1
+         AND s.expires_at > NOW()
+         AND p.is_locked = FALSE
+         AND (p.force_logout_at IS NULL OR s.created_at >= p.force_logout_at)`,
       [tokenHash]
     );
     if (res.rowCount === 0) {
@@ -593,6 +743,7 @@ export async function logoutSession(rawToken) {
   if (!rawToken || typeof rawToken !== 'string') return;
   const tokenHash = hashSessionToken(rawToken.trim());
   sessionCache.delete(tokenHash);
+  fallbackAdminSessions.delete(tokenHash);
   if (!dbReady || !pool) return;
   try {
     await pool.query('DELETE FROM user_sessions WHERE token_hash = $1', [tokenHash]);
@@ -998,6 +1149,287 @@ export async function deleteClosedRoomFromDb(roomCode) {
   } catch (err) {
     console.warn('[Lumina DB] deleteClosedRoomFromDb failed:', err.message);
   }
+}
+
+export async function ensureAdminAccount() {
+  if (!dbReady || !pool) return;
+  try {
+    const existing = await pool.query(
+      'SELECT profile_id, role FROM players WHERE username = $1',
+      [ADMIN_SEED_USERNAME]
+    );
+    if (existing.rowCount === 0) {
+      const passHash = hashPassword(ADMIN_SEED_PASSWORD);
+      const adminPid = `adm_${crypto.randomBytes(8).toString('hex')}`;
+      await pool.query(
+        `INSERT INTO players (
+           profile_id, username, password_hash, display_name, cloak_color, language, role, updated_at
+         )
+         VALUES ($1, $2, $3, $4, '#d97706', 'vi', 'ADMIN', NOW())`,
+        [adminPid, ADMIN_SEED_USERNAME, passHash, 'Administrator']
+      );
+      console.log(`[Lumina DB] Seeded default ADMIN account "${ADMIN_SEED_USERNAME}"`);
+    } else if (existing.rows[0].role !== 'ADMIN') {
+      await pool.query(
+        `UPDATE players SET role = 'ADMIN', is_locked = FALSE, updated_at = NOW() WHERE profile_id = $1`,
+        [existing.rows[0].profile_id]
+      );
+      console.log(`[Lumina DB] Ensured ADMIN role on account "${ADMIN_SEED_USERNAME}"`);
+    }
+  } catch (err) {
+    console.warn('[Lumina DB] ensureAdminAccount failed:', err.message);
+  }
+}
+
+export async function isProfileLocked(profileId) {
+  const pid = sanitizeProfileId(profileId);
+  if (!dbReady || !pool || !pid) return { locked: false, reason: null };
+  try {
+    const res = await pool.query(
+      'SELECT is_locked, locked_reason FROM players WHERE profile_id = $1',
+      [pid]
+    );
+    if (res.rowCount === 0) return { locked: false, reason: null };
+    return {
+      locked: Boolean(res.rows[0].is_locked),
+      reason: res.rows[0].locked_reason || null,
+    };
+  } catch {
+    return { locked: false, reason: null };
+  }
+}
+
+export async function adminListUsers({ search = '', filter = 'ALL', limit = 100, offset = 0 } = {}) {
+  if (!dbReady || !pool) {
+    return { users: [], total: 0, lockedCount: 0, registeredCount: 0 };
+  }
+  const safeLimit = Math.max(1, Math.min(200, Number(limit || 100)));
+  const safeOffset = Math.max(0, Number(offset || 0));
+  const cleanSearch = String(search || '').trim();
+  const whereParts = [];
+  const params = [];
+
+  if (cleanSearch) {
+    params.push(`%${cleanSearch}%`);
+    const idx = params.length;
+    whereParts.push(
+      `(p.username ILIKE $${idx} OR p.display_name ILIKE $${idx} OR p.profile_id ILIKE $${idx})`
+    );
+  }
+
+  const f = String(filter || 'ALL').toUpperCase();
+  if (f === 'REGISTERED') {
+    whereParts.push('p.username IS NOT NULL');
+  } else if (f === 'LOCKED') {
+    whereParts.push('p.is_locked = TRUE');
+  } else if (f === 'ADMINS') {
+    whereParts.push(`p.role = 'ADMIN'`);
+  }
+
+  const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+
+  try {
+    const summaryRes = await pool.query(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE is_locked = TRUE)::int AS locked_count,
+        COUNT(*) FILTER (WHERE username IS NOT NULL)::int AS registered_count
+      FROM players
+    `);
+
+    const listParams = [...params, safeLimit, safeOffset];
+    const limitIdx = params.length + 1;
+    const offsetIdx = params.length + 2;
+
+    const rowsRes = await pool.query(
+      `SELECT
+         p.*,
+         COALESCE(sc.active_sessions, 0)::int AS active_sessions
+       FROM players p
+       LEFT JOIN (
+         SELECT profile_id, COUNT(*)::int AS active_sessions
+         FROM user_sessions
+         WHERE expires_at > NOW()
+         GROUP BY profile_id
+       ) sc ON sc.profile_id = p.profile_id
+       ${whereSql}
+       ORDER BY (p.role = 'ADMIN') DESC, p.is_locked DESC, p.last_login_at DESC NULLS LAST, p.updated_at DESC
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      listParams
+    );
+
+    const s = summaryRes.rows[0] || { total: 0, locked_count: 0, registered_count: 0 };
+    return {
+      users: rowsRes.rows.map((r) => ({
+        ...formatPlayerRow(r),
+        activeSessions: Number(r.active_sessions || 0),
+      })),
+      total: Number(s.total || 0),
+      lockedCount: Number(s.locked_count || 0),
+      registeredCount: Number(s.registered_count || 0),
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] adminListUsers failed:', err.message);
+    return { users: [], total: 0, lockedCount: 0, registeredCount: 0 };
+  }
+}
+
+export async function adminResetUserPassword(profileId, newPassword) {
+  if (!dbReady || !pool) {
+    return { ok: false, error: 'PostgreSQL chưa sẵn sàng.' };
+  }
+  const pid = sanitizeProfileId(profileId);
+  if (!pid) return { ok: false, error: 'Profile ID không hợp lệ.' };
+  const rawPass = String(newPassword || '');
+  if (rawPass.length < 6 || rawPass.length > 72) {
+    return { ok: false, error: 'Mật khẩu mới phải từ 6 đến 72 ký tự.' };
+  }
+
+  try {
+    const check = await pool.query(
+      'SELECT profile_id, username FROM players WHERE profile_id = $1',
+      [pid]
+    );
+    if (check.rowCount === 0) {
+      return { ok: false, error: 'Không tìm thấy người dùng.' };
+    }
+    if (!check.rows[0].username) {
+      return { ok: false, error: 'Tài khoản khách (Guest) chưa có tên đăng nhập nên không thể đặt mật khẩu.' };
+    }
+    const passHash = hashPassword(rawPass);
+    await pool.query(
+      `UPDATE players
+       SET password_hash = $2,
+           force_logout_at = NOW(),
+           updated_at = NOW()
+       WHERE profile_id = $1`,
+      [pid, passHash]
+    );
+    await pool.query('DELETE FROM user_sessions WHERE profile_id = $1', [pid]);
+    invalidateSessionCacheForProfile(pid);
+    invalidateDbReadCache();
+    return { ok: true, profileId: pid, username: check.rows[0].username };
+  } catch (err) {
+    console.warn('[Lumina DB] adminResetUserPassword failed:', err.message);
+    return { ok: false, error: 'Không thể đặt lại mật khẩu lúc này.' };
+  }
+}
+
+export async function adminForceLogoutUser(profileId) {
+  if (!dbReady || !pool) {
+    return { ok: false, error: 'PostgreSQL chưa sẵn sàng.' };
+  }
+  const pid = sanitizeProfileId(profileId);
+  if (!pid) return { ok: false, error: 'Profile ID không hợp lệ.' };
+  try {
+    const delRes = await pool.query('DELETE FROM user_sessions WHERE profile_id = $1', [pid]);
+    const upRes = await pool.query(
+      `UPDATE players
+       SET force_logout_at = NOW(),
+           updated_at = NOW()
+       WHERE profile_id = $1
+       RETURNING *`,
+      [pid]
+    );
+    if (upRes.rowCount === 0) {
+      return { ok: false, error: 'Không tìm thấy người dùng.' };
+    }
+    invalidateSessionCacheForProfile(pid);
+    invalidateDbReadCache();
+    return {
+      ok: true,
+      revokedSessions: delRes.rowCount || 0,
+      user: formatPlayerRow(upRes.rows[0]),
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] adminForceLogoutUser failed:', err.message);
+    return { ok: false, error: 'Không thể force logout người dùng lúc này.' };
+  }
+}
+
+export async function adminSetUserLock(profileId, locked, reason = '') {
+  if (!dbReady || !pool) {
+    return { ok: false, error: 'PostgreSQL chưa sẵn sàng.' };
+  }
+  const pid = sanitizeProfileId(profileId);
+  if (!pid) return { ok: false, error: 'Profile ID không hợp lệ.' };
+  const isLocked = Boolean(locked);
+  const cleanReason = isLocked ? String(reason || '').trim().slice(0, 180) || 'Vi phạm quy định' : null;
+
+  try {
+    const upRes = await pool.query(
+      `UPDATE players
+       SET is_locked = $2,
+           locked_reason = $3,
+           locked_at = CASE WHEN $2 THEN NOW() ELSE NULL END,
+           force_logout_at = CASE WHEN $2 THEN NOW() ELSE force_logout_at END,
+           updated_at = NOW()
+       WHERE profile_id = $1
+       RETURNING *`,
+      [pid, isLocked, cleanReason]
+    );
+    if (upRes.rowCount === 0) {
+      return { ok: false, error: 'Không tìm thấy người dùng.' };
+    }
+    if (isLocked) {
+      await pool.query('DELETE FROM user_sessions WHERE profile_id = $1', [pid]);
+    }
+    invalidateSessionCacheForProfile(pid);
+    invalidateDbReadCache();
+    return { ok: true, user: formatPlayerRow(upRes.rows[0]) };
+  } catch (err) {
+    console.warn('[Lumina DB] adminSetUserLock failed:', err.message);
+    return { ok: false, error: 'Không thể cập nhật trạng thái khóa tài khoản.' };
+  }
+}
+
+export async function loadPersistedGameConfig() {
+  if (!dbReady || !pool) {
+    return getActiveGameConfig();
+  }
+  try {
+    const res = await pool.query(`SELECT config FROM game_config WHERE id = 'default'`);
+    if (res.rowCount > 0 && res.rows[0].config) {
+      return setActiveGameConfig(res.rows[0].config);
+    }
+    const defaults = cloneDefaultGameConfig();
+    await pool.query(
+      `INSERT INTO game_config (id, config, updated_by, updated_at)
+       VALUES ('default', $1::jsonb, 'system', NOW())
+       ON CONFLICT (id) DO NOTHING`,
+      [JSON.stringify(defaults)]
+    );
+    return setActiveGameConfig(defaults);
+  } catch (err) {
+    console.warn('[Lumina DB] loadPersistedGameConfig failed:', err.message);
+    return getActiveGameConfig();
+  }
+}
+
+export async function savePersistedGameConfig(rawConfig, updatedBy = 'admin') {
+  const sanitized = setActiveGameConfig(rawConfig);
+  if (!dbReady || !pool) {
+    return { ok: true, persisted: false, config: sanitized };
+  }
+  try {
+    await pool.query(
+      `INSERT INTO game_config (id, config, updated_by, updated_at)
+       VALUES ('default', $1::jsonb, $2, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         config = EXCLUDED.config,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()`,
+      [JSON.stringify(sanitized), String(updatedBy || 'admin').slice(0, 40)]
+    );
+    return { ok: true, persisted: true, config: sanitized };
+  } catch (err) {
+    console.warn('[Lumina DB] savePersistedGameConfig failed:', err.message);
+    return { ok: false, persisted: false, config: sanitized, error: 'Lưu DB thất bại (chỉ áp dụng RAM).' };
+  }
+}
+
+export async function resetPersistedGameConfig(updatedBy = 'admin') {
+  return savePersistedGameConfig(cloneDefaultGameConfig(), updatedBy);
 }
 
 export async function closeDatabase() {

@@ -7,6 +7,7 @@ import {
   ZoneId,
 } from '../types/game';
 import { getBossArenaCountForMode } from './difficulty';
+import { getLiveGameConfig } from './gameConfig';
 
 /** Legacy default constant; use getActiveWorldHalfSize() for dynamic player-scaled map width */
 export const WORLD_HALF_SIZE = 40;
@@ -39,8 +40,9 @@ export const MUD_SPAWN_SAFE_RADIUS = 6.0;
  * 4p -> 72m (144x144m), 5p -> 80m (160x160m).
  */
 export function getWorldHalfSizeForPlayers(playerCount: number): number {
+  const cfg = getLiveGameConfig().map;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  return 48 + (clamped - 1) * 8;
+  return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
 }
 
 export function getRoadCenterX(z: number): number {

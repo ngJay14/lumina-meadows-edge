@@ -5,6 +5,9 @@ export interface PersistentPlayerProfile {
   profileId: string;
   username: string | null;
   isRegistered: boolean;
+  role?: 'USER' | 'ADMIN';
+  isLocked?: boolean;
+  lockedReason?: string | null;
   displayName: string;
   cloakColor: string;
   language: string;
@@ -102,6 +105,11 @@ function setActiveAuthUser(user: PersistentPlayerProfile | null): void {
 
 export function getActiveAuthUser(): PersistentPlayerProfile | null {
   return activeAuthUser;
+}
+
+export function clearLocalAuthSession(): void {
+  storeAuthToken(null);
+  setActiveAuthUser(null);
 }
 
 export function getStoredAuthToken(): string | null {
