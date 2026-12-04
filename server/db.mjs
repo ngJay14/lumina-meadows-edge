@@ -16,7 +16,10 @@ const sessionCache = new Map();
 const fallbackAdminSessions = new Map();
 
 const ADMIN_SEED_USERNAME = normalizeUsername(process.env.ADMIN_USERNAME || 'admin') || 'admin';
-const ADMIN_SEED_PASSWORD = String(process.env.ADMIN_PASSWORD || 'Admin@123456');
+const HAS_EXPLICIT_ADMIN_PASSWORD = Boolean(
+  process.env.ADMIN_PASSWORD && String(process.env.ADMIN_PASSWORD).trim().length > 0
+);
+const ADMIN_SEED_PASSWORD = String(process.env.ADMIN_PASSWORD || 'Admin@123456').trim();
 const ADMIN_FALLBACK_PROFILE_ID = 'admin_system_root';
 
 function hashPassword(password) {
@@ -1155,7 +1158,7 @@ export async function ensureAdminAccount() {
   if (!dbReady || !pool) return;
   try {
     const existing = await pool.query(
-      'SELECT profile_id, role FROM players WHERE username = $1',
+      'SELECT profile_id, role, password_hash, is_locked FROM players WHERE username = $1',
       [ADMIN_SEED_USERNAME]
     );
     if (existing.rowCount === 0) {
@@ -1169,12 +1172,31 @@ export async function ensureAdminAccount() {
         [adminPid, ADMIN_SEED_USERNAME, passHash, 'Administrator']
       );
       console.log(`[Lumina DB] Seeded default ADMIN account "${ADMIN_SEED_USERNAME}"`);
-    } else if (existing.rows[0].role !== 'ADMIN') {
+      return;
+    }
+
+    const row = existing.rows[0];
+    const needsRoleFix = row.role !== 'ADMIN' || Boolean(row.is_locked);
+    const needsPasswordSync =
+      HAS_EXPLICIT_ADMIN_PASSWORD && !verifyPassword(ADMIN_SEED_PASSWORD, row.password_hash);
+
+    if (needsRoleFix || needsPasswordSync) {
+      const nextHash = needsPasswordSync ? hashPassword(ADMIN_SEED_PASSWORD) : row.password_hash;
       await pool.query(
-        `UPDATE players SET role = 'ADMIN', is_locked = FALSE, updated_at = NOW() WHERE profile_id = $1`,
-        [existing.rows[0].profile_id]
+        `UPDATE players
+         SET role = 'ADMIN',
+             is_locked = FALSE,
+             locked_reason = NULL,
+             locked_at = NULL,
+             password_hash = $2,
+             updated_at = NOW()
+         WHERE profile_id = $1`,
+        [row.profile_id, nextHash]
       );
-      console.log(`[Lumina DB] Ensured ADMIN role on account "${ADMIN_SEED_USERNAME}"`);
+      invalidateSessionCacheForProfile(row.profile_id);
+      console.log(
+        `[Lumina DB] Synced ADMIN account "${ADMIN_SEED_USERNAME}" (role=${needsRoleFix}, password=${needsPasswordSync})`
+      );
     }
   } catch (err) {
     console.warn('[Lumina DB] ensureAdminAccount failed:', err.message);
