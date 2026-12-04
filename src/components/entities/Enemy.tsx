@@ -6,6 +6,8 @@ import { EnemyEntity, EnemyKind, EnemyState } from '../../types/game';
 import { ENEMY_TEMPLATES } from '../../data/enemies';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
+import { AssetKey } from '../../data/assetCatalog';
 import { canObserverSeeTarget } from '../../data/worldLayout';
 import { AnimStateName, CrossfadeAnimator, slerpYaw } from '../../utils/animationMixer';
 import { getOrCreateEnemyRuntime, stepHostEnemyAi } from '../../utils/enemyAi';
@@ -30,8 +32,14 @@ const ENEMY_GLB_PATHS: Record<EnemyKind, string> = {
   WOLF: '/models/enemy_wolf.glb',
 };
 
+const ENEMY_ASSET_KEYS: Record<EnemyKind, AssetKey> = {
+  SLIME: 'enemy_slime',
+  WISP: 'enemy_wisp',
+  WOLF: 'enemy_wolf',
+};
+
 const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity }) {
-  const { scene } = useGLTF(ENEMY_GLB_PATHS[enemy.kind]);
+  const scene = useResolvedAssetScene(ENEMY_ASSET_KEYS[enemy.kind]);
 
   const groupRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);

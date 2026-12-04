@@ -17,6 +17,8 @@ import { useGameStore } from '../store/useGameStore';
 import { isPointInBossArena, isPointInSpecificBossArena, PLAYER_SPAWN } from '../data/worldLayout';
 import { clearLocalAuthSession, getOrCreateProfileId, getStoredAuthToken } from './dbClient';
 import { applyLiveGameConfig } from '../data/gameConfig';
+import { applyAssetManifest } from '../store/useAssetStore';
+import { AssetOverrideEntry } from '../data/assetCatalog';
 import { soundEngine } from '../utils/audio';
 
 export const CLOAK_PRESETS = [
@@ -425,6 +427,9 @@ class MultiplayerClient {
         if (msg.gameConfig) {
           applyLiveGameConfig(msg.gameConfig);
         }
+        if (msg.assetManifest && typeof msg.assetManifest === 'object') {
+          applyAssetManifest(msg.assetManifest as Record<string, AssetOverrideEntry>);
+        }
         store.setMultiplayerPatch({
           myPlayerId: String(msg.playerId ?? ''),
           publicRooms: (msg.rooms as typeof store.publicRooms) ?? [],
@@ -445,6 +450,13 @@ class MultiplayerClient {
       case 'GAME_CONFIG_UPDATED': {
         if (msg.config) {
           applyLiveGameConfig(msg.config);
+        }
+        break;
+      }
+
+      case 'ASSET_MANIFEST_UPDATED': {
+        if (msg.overrides && typeof msg.overrides === 'object') {
+          applyAssetManifest(msg.overrides as Record<string, AssetOverrideEntry>);
         }
         break;
       }

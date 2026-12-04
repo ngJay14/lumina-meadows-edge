@@ -9,6 +9,7 @@ import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { ToxicFogState } from '../../types/game';
 import { getLiveGameConfig } from '../../data/gameConfig';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 
 const TOXIC_CLOUD_GLB = '/models/toxic_fog_cloud.glb';
 
@@ -131,7 +132,7 @@ interface CloudMeshPart {
 }
 
 export function ToxicFogZone() {
-  const { scene: cloudScene } = useGLTF(TOXIC_CLOUD_GLB);
+  const cloudScene = useResolvedAssetScene('toxic_fog_cloud');
   const mode = useGameStore((s) => s.mode);
   const started = useGameStore((s) => s.started);
   const resetCounter = useGameStore((s) => s.resetCounter);

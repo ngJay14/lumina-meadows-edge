@@ -23,6 +23,7 @@ import {
 import { BossArena, MudPuddle } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { InteractiveGrass } from './InteractiveGrass';
@@ -258,7 +259,7 @@ function RoadLanternVisual({
 }
 
 function StarterChest() {
-  const { scene } = useGLTF(CHEST_GLB);
+  const scene = useResolvedAssetScene('prop_chest');
   const chestOpened = useGameStore((s) => s.chestOpened);
   const nearbyChest = useGameStore((s) => s.nearbyChest);
   const language = useGameStore((s) => s.language);
@@ -366,7 +367,7 @@ function GuideSignpost() {
 }
 
 function SpiritShrineArena({ arena }: { arena: BossArena }) {
-  const { scene: shrineScene } = useGLTF(SHRINE_GLB);
+  const shrineScene = useResolvedAssetScene('prop_shrine');
   const bossEntry = useGameStore((s) =>
     s.bosses.find((b) => b.id === arena.arenaId)
   );
@@ -983,30 +984,30 @@ export function WorldEnvironment() {
   const propCastShadow = qualityConfig.propCastShadow;
 
   const roadGeometry = useMemo(() => buildDirtRoadGeometry(), []);
-  const pineGltf = useGLTF(PINE_TREE_GLB);
-  const rockGltf = useGLTF(ROCK_GLB);
-  const fenceGltf = useGLTF(FENCE_GLB);
-  const pillarGltf = useGLTF(PILLAR_GLB);
-  const bushGltf = useGLTF(STEALTH_BUSH_GLB);
-  const mudGltf = useGLTF(MUD_PUDDLE_GLB);
+  const pineScene = useResolvedAssetScene('prop_pine_tree');
+  const rockScene = useResolvedAssetScene('prop_rock');
+  const fenceScene = useResolvedAssetScene('prop_fence');
+  const pillarScene = useResolvedAssetScene('prop_pillar');
+  const bushScene = useResolvedAssetScene('stealth_bush');
+  const mudScene = useResolvedAssetScene('mud_puddle');
 
   // Extract shared instanced parts once so streamed chunks never re-clone materials
   const useLightMats = qualityConfig.useLightMaterials;
   const pineParts = useMemo(
-    () => extractGltfMeshParts(pineGltf.scene, useLightMats),
-    [pineGltf.scene, useLightMats]
+    () => extractGltfMeshParts(pineScene, useLightMats),
+    [pineScene, useLightMats]
   );
   const rockParts = useMemo(
-    () => extractGltfMeshParts(rockGltf.scene, useLightMats),
-    [rockGltf.scene, useLightMats]
+    () => extractGltfMeshParts(rockScene, useLightMats),
+    [rockScene, useLightMats]
   );
   const fenceParts = useMemo(
-    () => extractGltfMeshParts(fenceGltf.scene, useLightMats),
-    [fenceGltf.scene, useLightMats]
+    () => extractGltfMeshParts(fenceScene, useLightMats),
+    [fenceScene, useLightMats]
   );
   const pillarParts = useMemo(
-    () => extractGltfMeshParts(pillarGltf.scene, useLightMats),
-    [pillarGltf.scene, useLightMats]
+    () => extractGltfMeshParts(pillarScene, useLightMats),
+    [pillarScene, useLightMats]
   );
 
   useEffect(() => {
@@ -1109,8 +1110,8 @@ export function WorldEnvironment() {
           rockParts={rockParts}
           fenceParts={fenceParts}
           pillarParts={pillarParts}
-          bushScene={bushGltf.scene}
-          mudScene={mudGltf.scene}
+          bushScene={bushScene}
+          mudScene={mudScene}
           propCastShadow={propCastShadow}
           shadowsEnabled={qualityConfig.shadows}
         />

@@ -7,6 +7,12 @@ import {
   sanitizeGameConfig,
   setActiveGameConfig,
 } from './gameConfig.mjs';
+import {
+  ASSET_CATALOG,
+  isValidAssetKey,
+  sanitizeSkinTransform,
+  validateGlbBuffer,
+} from './assetCatalog.mjs';
 
 const { Pool, Client } = pg;
 
@@ -199,6 +205,29 @@ CREATE TABLE IF NOT EXISTS game_config (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS asset_skin_versions (
+  id BIGSERIAL PRIMARY KEY,
+  asset_key TEXT NOT NULL,
+  version_num INT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  filename TEXT NOT NULL,
+  size_bytes INT NOT NULL,
+  sha256 TEXT NOT NULL,
+  scale REAL NOT NULL DEFAULT 1.0,
+  offset_y REAL NOT NULL DEFAULT 0.0,
+  rotation_y REAL NOT NULL DEFAULT 0.0,
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  data BYTEA NOT NULL,
+  uploaded_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (asset_key, version_num)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_skins_key
+  ON asset_skin_versions (asset_key, version_num DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_skins_active
+  ON asset_skin_versions (asset_key) WHERE is_active = TRUE;
+
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES players(profile_id) ON DELETE CASCADE,
@@ -313,6 +342,7 @@ export async function initDatabase() {
 
     await ensureAdminAccount();
     await loadPersistedGameConfig();
+    await loadActiveAssetManifest();
 
     if (!chatFlushTimer) {
       chatFlushTimer = setInterval(() => {
@@ -1452,6 +1482,565 @@ export async function savePersistedGameConfig(rawConfig, updatedBy = 'admin') {
 
 export async function resetPersistedGameConfig(updatedBy = 'admin') {
   return savePersistedGameConfig(cloneDefaultGameConfig(), updatedBy);
+}
+
+// ============================================================================
+// 3D Asset Skin Version Management (PostgreSQL BYTEA + Bounded 24MB RAM Cache)
+// ============================================================================
+const MAX_BINARY_CACHE_BYTES = 24 * 1024 * 1024;
+const assetBinaryCache = new Map(); // versionId -> { data: Buffer, filename, sha256, sizeBytes }
+let assetBinaryCacheBytes = 0;
+let activeAssetManifest = {}; // { [assetKey]: AssetOverrideEntry }
+
+// In-memory fallback store when PostgreSQL is offline during local dev
+let fallbackSkinSeq = 1;
+const fallbackSkinVersions = new Map(); // id -> full record including Buffer
+
+function cacheSkinBinary(versionId, entry) {
+  const id = Number(versionId);
+  if (!Number.isFinite(id) || !entry?.data) return;
+  if (assetBinaryCache.has(id)) {
+    const prev = assetBinaryCache.get(id);
+    assetBinaryCacheBytes -= prev.sizeBytes || 0;
+    assetBinaryCache.delete(id);
+  }
+  while (
+    assetBinaryCacheBytes + entry.sizeBytes > MAX_BINARY_CACHE_BYTES &&
+    assetBinaryCache.size > 0
+  ) {
+    const oldestKey = assetBinaryCache.keys().next().value;
+    const oldest = assetBinaryCache.get(oldestKey);
+    assetBinaryCacheBytes -= oldest?.sizeBytes || 0;
+    assetBinaryCache.delete(oldestKey);
+  }
+  assetBinaryCache.set(id, entry);
+  assetBinaryCacheBytes += entry.sizeBytes;
+}
+
+function evictSkinBinary(versionId) {
+  const id = Number(versionId);
+  const prev = assetBinaryCache.get(id);
+  if (prev) {
+    assetBinaryCacheBytes = Math.max(0, assetBinaryCacheBytes - (prev.sizeBytes || 0));
+    assetBinaryCache.delete(id);
+  }
+}
+
+function formatSkinMetaRow(r) {
+  const id = Number(r.id);
+  const versionNum = Number(r.version_num || 1);
+  return {
+    versionId: id,
+    assetKey: r.asset_key,
+    versionNum,
+    label: r.label || `v${versionNum}`,
+    filename: r.filename,
+    sizeBytes: Number(r.size_bytes || 0),
+    sha256: r.sha256,
+    scale: Number(r.scale ?? 1.0),
+    offsetY: Number(r.offset_y ?? 0.0),
+    rotationY: Number(r.rotation_y ?? 0.0),
+    isActive: Boolean(r.is_active),
+    uploadedBy: r.uploaded_by || 'admin',
+    createdAt: r.created_at,
+    url: `/api/assets/v/${id}.glb`,
+  };
+}
+
+function toManifestEntry(meta) {
+  return {
+    assetKey: meta.assetKey,
+    versionId: meta.versionId,
+    versionNum: meta.versionNum,
+    label: meta.label,
+    filename: meta.filename,
+    sizeBytes: meta.sizeBytes,
+    url: meta.url,
+    scale: meta.scale,
+    offsetY: meta.offsetY,
+    rotationY: meta.rotationY,
+    updatedAt: meta.createdAt,
+  };
+}
+
+function rebuildFallbackManifest() {
+  const next = {};
+  for (const rec of fallbackSkinVersions.values()) {
+    if (rec.is_active) {
+      const meta = formatSkinMetaRow(rec);
+      next[meta.assetKey] = toManifestEntry(meta);
+    }
+  }
+  activeAssetManifest = next;
+  return activeAssetManifest;
+}
+
+export function getActiveAssetManifest() {
+  return activeAssetManifest;
+}
+
+export async function loadActiveAssetManifest() {
+  if (!dbReady || !pool) {
+    return rebuildFallbackManifest();
+  }
+  try {
+    const res = await pool.query(
+      `SELECT id, asset_key, version_num, label, filename, size_bytes, sha256,
+              scale, offset_y, rotation_y, is_active, uploaded_by, created_at
+       FROM asset_skin_versions
+       WHERE is_active = TRUE`
+    );
+    const next = {};
+    for (const row of res.rows) {
+      const meta = formatSkinMetaRow(row);
+      next[meta.assetKey] = toManifestEntry(meta);
+    }
+    activeAssetManifest = next;
+    return activeAssetManifest;
+  } catch (err) {
+    console.warn('[Lumina DB] loadActiveAssetManifest failed:', err.message);
+    return activeAssetManifest;
+  }
+}
+
+export async function getAssetSkinBinary(versionId) {
+  const id = Number(versionId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+
+  const cached = assetBinaryCache.get(id);
+  if (cached) {
+    // Refresh LRU order
+    assetBinaryCache.delete(id);
+    assetBinaryCache.set(id, cached);
+    return cached;
+  }
+
+  if (!dbReady || !pool) {
+    const fb = fallbackSkinVersions.get(id);
+    if (!fb) return null;
+    const entry = {
+      data: fb.data,
+      filename: fb.filename,
+      sha256: fb.sha256,
+      sizeBytes: fb.size_bytes,
+    };
+    cacheSkinBinary(id, entry);
+    return entry;
+  }
+
+  try {
+    const res = await pool.query(
+      `SELECT data, filename, sha256, size_bytes
+       FROM asset_skin_versions
+       WHERE id = $1`,
+      [id]
+    );
+    if (res.rowCount === 0) return null;
+    const row = res.rows[0];
+    const data = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
+    const entry = {
+      data,
+      filename: row.filename,
+      sha256: row.sha256,
+      sizeBytes: Number(row.size_bytes || data.length),
+    };
+    cacheSkinBinary(id, entry);
+    return entry;
+  } catch (err) {
+    console.warn('[Lumina DB] getAssetSkinBinary failed:', err.message);
+    return null;
+  }
+}
+
+export async function adminListAssetSkins() {
+  let rows = [];
+  if (!dbReady || !pool) {
+    rows = Array.from(fallbackSkinVersions.values()).sort(
+      (a, b) => b.version_num - a.version_num
+    );
+  } else {
+    try {
+      const res = await pool.query(
+        `SELECT id, asset_key, version_num, label, filename, size_bytes, sha256,
+                scale, offset_y, rotation_y, is_active, uploaded_by, created_at
+         FROM asset_skin_versions
+         ORDER BY asset_key ASC, version_num DESC`
+      );
+      rows = res.rows;
+    } catch (err) {
+      console.warn('[Lumina DB] adminListAssetSkins failed:', err.message);
+      rows = [];
+    }
+  }
+
+  const versionsByAsset = {};
+  let totalBytes = 0;
+  let activeBytes = 0;
+  let activeCount = 0;
+
+  for (const r of rows) {
+    const meta = formatSkinMetaRow(r);
+    if (!versionsByAsset[meta.assetKey]) versionsByAsset[meta.assetKey] = [];
+    versionsByAsset[meta.assetKey].push(meta);
+    totalBytes += meta.sizeBytes;
+    if (meta.isActive) {
+      activeBytes += meta.sizeBytes;
+      activeCount += 1;
+    }
+  }
+
+  return {
+    ok: true,
+    dbConnected: dbReady,
+    catalog: ASSET_CATALOG,
+    versionsByAsset,
+    activeOverrides: getActiveAssetManifest(),
+    stats: {
+      totalBytes,
+      activeBytes,
+      inactiveBytes: Math.max(0, totalBytes - activeBytes),
+      totalVersions: rows.length,
+      activeCount,
+    },
+  };
+}
+
+export async function adminUploadAssetSkin({
+  assetKey,
+  filename = 'skin.glb',
+  label = '',
+  buffer,
+  scale = 1.0,
+  offsetY = 0.0,
+  rotationY = 0.0,
+  activate = true,
+  uploadedBy = 'admin',
+}) {
+  if (!isValidAssetKey(assetKey)) {
+    return { ok: false, error: `Asset key "${assetKey}" không tồn tại trong danh mục game.` };
+  }
+  const check = validateGlbBuffer(buffer);
+  if (!check.ok) return { ok: false, error: check.error };
+
+  const safeFilename =
+    String(filename || `${assetKey}.glb`)
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 80) || `${assetKey}.glb`;
+  const cleanLabel = String(label || '').trim().slice(0, 60);
+  const tr = sanitizeSkinTransform({ scale, offsetY, rotationY });
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const sizeBytes = buffer.length;
+  const uploader = String(uploadedBy || 'admin').slice(0, 40);
+
+  if (!dbReady || !pool) {
+    let maxV = 0;
+    for (const rec of fallbackSkinVersions.values()) {
+      if (rec.asset_key === assetKey) {
+        if (rec.version_num > maxV) maxV = rec.version_num;
+        if (activate) rec.is_active = false;
+      }
+    }
+    const id = fallbackSkinSeq++;
+    const versionNum = maxV + 1;
+    const rec = {
+      id,
+      asset_key: assetKey,
+      version_num: versionNum,
+      label: cleanLabel || `v${versionNum}`,
+      filename: safeFilename,
+      size_bytes: sizeBytes,
+      sha256,
+      scale: tr.scale,
+      offset_y: tr.offsetY,
+      rotation_y: tr.rotationY,
+      is_active: Boolean(activate),
+      data: Buffer.from(buffer),
+      uploaded_by: uploader,
+      created_at: new Date().toISOString(),
+    };
+    fallbackSkinVersions.set(id, rec);
+    cacheSkinBinary(id, { data: rec.data, filename: safeFilename, sha256, sizeBytes });
+    rebuildFallbackManifest();
+    return {
+      ok: true,
+      persisted: false,
+      version: formatSkinMetaRow(rec),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const maxRes = await client.query(
+      'SELECT COALESCE(MAX(version_num), 0)::int AS max_v FROM asset_skin_versions WHERE asset_key = $1',
+      [assetKey]
+    );
+    const nextVersion = Number(maxRes.rows[0]?.max_v || 0) + 1;
+    if (activate) {
+      await client.query(
+        'UPDATE asset_skin_versions SET is_active = FALSE WHERE asset_key = $1 AND is_active = TRUE',
+        [assetKey]
+      );
+    }
+    const ins = await client.query(
+      `INSERT INTO asset_skin_versions (
+         asset_key, version_num, label, filename, size_bytes, sha256,
+         scale, offset_y, rotation_y, is_active, data, uploaded_by
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING id, asset_key, version_num, label, filename, size_bytes, sha256,
+                 scale, offset_y, rotation_y, is_active, uploaded_by, created_at`,
+      [
+        assetKey,
+        nextVersion,
+        cleanLabel || `v${nextVersion}`,
+        safeFilename,
+        sizeBytes,
+        sha256,
+        tr.scale,
+        tr.offsetY,
+        tr.rotationY,
+        Boolean(activate),
+        buffer,
+        uploader,
+      ]
+    );
+    await client.query('COMMIT');
+    const meta = formatSkinMetaRow(ins.rows[0]);
+    cacheSkinBinary(meta.versionId, {
+      data: Buffer.from(buffer),
+      filename: safeFilename,
+      sha256,
+      sizeBytes,
+    });
+    await loadActiveAssetManifest();
+    return {
+      ok: true,
+      persisted: true,
+      version: meta,
+      activeOverrides: getActiveAssetManifest(),
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn('[Lumina DB] adminUploadAssetSkin failed:', err.message);
+    return { ok: false, error: 'Không thể lưu file skin .glb vào database.' };
+  } finally {
+    client.release();
+  }
+}
+
+export async function adminActivateAssetSkinVersion(versionId) {
+  const id = Number(versionId);
+  if (!Number.isInteger(id) || id <= 0) return { ok: false, error: 'Version ID không hợp lệ.' };
+
+  if (!dbReady || !pool) {
+    const target = fallbackSkinVersions.get(id);
+    if (!target) return { ok: false, error: 'Không tìm thấy phiên bản skin.' };
+    for (const rec of fallbackSkinVersions.values()) {
+      if (rec.asset_key === target.asset_key) rec.is_active = rec.id === id;
+    }
+    rebuildFallbackManifest();
+    return {
+      ok: true,
+      version: formatSkinMetaRow(target),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const check = await client.query(
+      'SELECT id, asset_key FROM asset_skin_versions WHERE id = $1',
+      [id]
+    );
+    if (check.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return { ok: false, error: 'Không tìm thấy phiên bản skin.' };
+    }
+    const assetKey = check.rows[0].asset_key;
+    await client.query(
+      'UPDATE asset_skin_versions SET is_active = FALSE WHERE asset_key = $1 AND is_active = TRUE',
+      [assetKey]
+    );
+    const up = await client.query(
+      `UPDATE asset_skin_versions
+       SET is_active = TRUE
+       WHERE id = $1
+       RETURNING id, asset_key, version_num, label, filename, size_bytes, sha256,
+                 scale, offset_y, rotation_y, is_active, uploaded_by, created_at`,
+      [id]
+    );
+    await client.query('COMMIT');
+    await loadActiveAssetManifest();
+    return {
+      ok: true,
+      version: formatSkinMetaRow(up.rows[0]),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn('[Lumina DB] adminActivateAssetSkinVersion failed:', err.message);
+    return { ok: false, error: 'Không thể kích hoạt phiên bản skin.' };
+  } finally {
+    client.release();
+  }
+}
+
+export async function adminUpdateAssetSkinTransform(versionId, raw = {}) {
+  const id = Number(versionId);
+  if (!Number.isInteger(id) || id <= 0) return { ok: false, error: 'Version ID không hợp lệ.' };
+  const tr = sanitizeSkinTransform(raw);
+  const hasLabel = typeof raw.label === 'string' && raw.label.trim().length > 0;
+  const cleanLabel = hasLabel ? raw.label.trim().slice(0, 60) : null;
+
+  if (!dbReady || !pool) {
+    const target = fallbackSkinVersions.get(id);
+    if (!target) return { ok: false, error: 'Không tìm thấy phiên bản skin.' };
+    target.scale = tr.scale;
+    target.offset_y = tr.offsetY;
+    target.rotation_y = tr.rotationY;
+    if (cleanLabel) target.label = cleanLabel;
+    rebuildFallbackManifest();
+    return {
+      ok: true,
+      version: formatSkinMetaRow(target),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  }
+
+  try {
+    const up = await pool.query(
+      `UPDATE asset_skin_versions
+       SET scale = $2,
+           offset_y = $3,
+           rotation_y = $4,
+           label = COALESCE($5, label)
+       WHERE id = $1
+       RETURNING id, asset_key, version_num, label, filename, size_bytes, sha256,
+                 scale, offset_y, rotation_y, is_active, uploaded_by, created_at`,
+      [id, tr.scale, tr.offsetY, tr.rotationY, cleanLabel]
+    );
+    if (up.rowCount === 0) return { ok: false, error: 'Không tìm thấy phiên bản skin.' };
+    await loadActiveAssetManifest();
+    return {
+      ok: true,
+      version: formatSkinMetaRow(up.rows[0]),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] adminUpdateAssetSkinTransform failed:', err.message);
+    return { ok: false, error: 'Không thể cập nhật thông số hiển thị skin.' };
+  }
+}
+
+export async function adminResetAssetSkin(assetKey) {
+  if (!isValidAssetKey(assetKey)) {
+    return { ok: false, error: 'Asset key không hợp lệ.' };
+  }
+  if (!dbReady || !pool) {
+    for (const rec of fallbackSkinVersions.values()) {
+      if (rec.asset_key === assetKey) rec.is_active = false;
+    }
+    rebuildFallbackManifest();
+    return { ok: true, activeOverrides: getActiveAssetManifest() };
+  }
+  try {
+    await pool.query(
+      'UPDATE asset_skin_versions SET is_active = FALSE WHERE asset_key = $1 AND is_active = TRUE',
+      [assetKey]
+    );
+    await loadActiveAssetManifest();
+    return { ok: true, activeOverrides: getActiveAssetManifest() };
+  } catch (err) {
+    console.warn('[Lumina DB] adminResetAssetSkin failed:', err.message);
+    return { ok: false, error: 'Không thể khôi phục skin mặc định.' };
+  }
+}
+
+export async function adminDeleteAssetSkinVersion(versionId) {
+  const id = Number(versionId);
+  if (!Number.isInteger(id) || id <= 0) return { ok: false, error: 'Version ID không hợp lệ.' };
+
+  if (!dbReady || !pool) {
+    const rec = fallbackSkinVersions.get(id);
+    if (!rec) return { ok: false, error: 'Không tìm thấy phiên bản skin.' };
+    fallbackSkinVersions.delete(id);
+    evictSkinBinary(id);
+    rebuildFallbackManifest();
+    return {
+      ok: true,
+      freedBytes: rec.size_bytes,
+      wasActive: Boolean(rec.is_active),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  }
+
+  try {
+    const del = await pool.query(
+      `DELETE FROM asset_skin_versions
+       WHERE id = $1
+       RETURNING id, asset_key, size_bytes, is_active`,
+      [id]
+    );
+    if (del.rowCount === 0) return { ok: false, error: 'Không tìm thấy phiên bản skin.' };
+    evictSkinBinary(id);
+    await loadActiveAssetManifest();
+    return {
+      ok: true,
+      freedBytes: Number(del.rows[0].size_bytes || 0),
+      wasActive: Boolean(del.rows[0].is_active),
+      activeOverrides: getActiveAssetManifest(),
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] adminDeleteAssetSkinVersion failed:', err.message);
+    return { ok: false, error: 'Không thể xóa phiên bản skin.' };
+  }
+}
+
+export async function adminPruneInactiveAssetSkins(assetKey = null) {
+  if (assetKey && !isValidAssetKey(assetKey)) {
+    return { ok: false, error: 'Asset key không hợp lệ.' };
+  }
+
+  if (!dbReady || !pool) {
+    let deletedCount = 0;
+    let freedBytes = 0;
+    for (const [id, rec] of Array.from(fallbackSkinVersions.entries())) {
+      if (!rec.is_active && (!assetKey || rec.asset_key === assetKey)) {
+        fallbackSkinVersions.delete(id);
+        evictSkinBinary(id);
+        deletedCount += 1;
+        freedBytes += rec.size_bytes || 0;
+      }
+    }
+    return { ok: true, deletedCount, freedBytes };
+  }
+
+  try {
+    const res = assetKey
+      ? await pool.query(
+          `DELETE FROM asset_skin_versions
+           WHERE is_active = FALSE AND asset_key = $1
+           RETURNING id, size_bytes`,
+          [assetKey]
+        )
+      : await pool.query(
+          `DELETE FROM asset_skin_versions
+           WHERE is_active = FALSE
+           RETURNING id, size_bytes`
+        );
+    let freedBytes = 0;
+    for (const r of res.rows) {
+      evictSkinBinary(r.id);
+      freedBytes += Number(r.size_bytes || 0);
+    }
+    return { ok: true, deletedCount: res.rowCount || 0, freedBytes };
+  } catch (err) {
+    console.warn('[Lumina DB] adminPruneInactiveAssetSkins failed:', err.message);
+    return { ok: false, error: 'Không thể dọn dẹp các phiên bản skin cũ.' };
+  }
 }
 
 export async function closeDatabase() {

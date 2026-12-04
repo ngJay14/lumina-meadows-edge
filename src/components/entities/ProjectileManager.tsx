@@ -4,6 +4,7 @@ import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { PROJECTILE_POOL_SIZE, vfxPool } from '../../store/vfxPool';
 import {
   checkProjectileBlocked,
@@ -133,8 +134,8 @@ function cloneProjectileGlb(scene: THREE.Object3D): ClonedGlbSlot {
  * setState calls, ZERO geometry/material allocations when firing arrows, Wisps, or Boss skills!
  */
 export const ProjectileManager = memo(function ProjectileManager() {
-  const waveGltf = useGLTF(RADIANT_WAVE_GLB);
-  const starGltf = useGLTF(STARLIGHT_ARROW_GLB);
+  const waveScene = useResolvedAssetScene('vfx_radiant_wave');
+  const starScene = useResolvedAssetScene('vfx_starlight_arrow');
 
   const rootRefs = useRef<(THREE.Group | null)[]>([]);
   const arrowRefs = useRef<(THREE.Group | null)[]>([]);
@@ -150,10 +151,10 @@ export const ProjectileManager = memo(function ProjectileManager() {
 
   const { waveClones, starClones } = useMemo(() => {
     return {
-      waveClones: Array.from({ length: GLB_WAVE_POOL_COUNT }, () => cloneProjectileGlb(waveGltf.scene)),
-      starClones: Array.from({ length: GLB_STAR_POOL_COUNT }, () => cloneProjectileGlb(starGltf.scene)),
+      waveClones: Array.from({ length: GLB_WAVE_POOL_COUNT }, () => cloneProjectileGlb(waveScene)),
+      starClones: Array.from({ length: GLB_STAR_POOL_COUNT }, () => cloneProjectileGlb(starScene)),
     };
-  }, [waveGltf.scene, starGltf.scene]);
+  }, [waveScene, starScene]);
 
   useEffect(() => {
     return () => {

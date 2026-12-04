@@ -1,7 +1,40 @@
 import { GameBalanceConfig } from '../data/gameConfig';
+import { AssetCatalogItem, AssetKey, AssetOverrideEntry } from '../data/assetCatalog';
 import { PersistentPlayerProfile } from './dbClient';
 
 const ADMIN_TOKEN_KEY = 'lumina_admin_token_v1';
+
+export interface AdminSkinVersionMeta {
+  versionId: number;
+  assetKey: AssetKey;
+  versionNum: number;
+  label: string;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+  scale: number;
+  offsetY: number;
+  rotationY: number;
+  isActive: boolean;
+  uploadedBy: string;
+  createdAt: string;
+  url: string;
+}
+
+export interface AdminAssetsListResponse {
+  ok: boolean;
+  dbConnected: boolean;
+  catalog: AssetCatalogItem[];
+  versionsByAsset: Record<string, AdminSkinVersionMeta[]>;
+  activeOverrides: Record<string, AssetOverrideEntry>;
+  stats: {
+    totalBytes: number;
+    activeBytes: number;
+    inactiveBytes: number;
+    totalVersions: number;
+    activeCount: number;
+  };
+}
 
 export interface AdminUserRecord extends PersistentPlayerProfile {
   role: 'USER' | 'ADMIN';
@@ -272,5 +305,146 @@ export async function resetAdminGameConfig(): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Lỗi kết nối khi đặt lại mặc định.' };
+  }
+}
+
+export async function fetchAdminAssets(): Promise<AdminAssetsListResponse | null> {
+  try {
+    const res = await fetch('/api/admin/assets', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadAdminAssetSkin(params: {
+  assetKey: AssetKey;
+  file: File;
+  label: string;
+  scale: number;
+  offsetY: number;
+  rotationY: number;
+  activate: boolean;
+}): Promise<{
+  ok: boolean;
+  persisted?: boolean;
+  version?: AdminSkinVersionMeta;
+  activeOverrides?: Record<string, AssetOverrideEntry>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/assets/${encodeURIComponent(params.assetKey)}/upload`, {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-Skin-Filename': encodeURIComponent(params.file.name || `${params.assetKey}.glb`),
+        'X-Skin-Label': encodeURIComponent(params.label || ''),
+        'X-Skin-Scale': String(params.scale),
+        'X-Skin-Offset-Y': String(params.offsetY),
+        'X-Skin-Rotation-Y': String(params.rotationY),
+        'X-Skin-Activate': params.activate ? 'true' : 'false',
+      }),
+      body: params.file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải lên file .glb lúc này.' };
+  }
+}
+
+export async function activateAdminSkinVersion(versionId: number): Promise<{
+  ok: boolean;
+  version?: AdminSkinVersionMeta;
+  activeOverrides?: Record<string, AssetOverrideEntry>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/assets/version/${versionId}/activate`, {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể kích hoạt phiên bản skin.' };
+  }
+}
+
+export async function updateAdminSkinTransform(
+  versionId: number,
+  payload: { label?: string; scale: number; offsetY: number; rotationY: number }
+): Promise<{
+  ok: boolean;
+  version?: AdminSkinVersionMeta;
+  activeOverrides?: Record<string, AssetOverrideEntry>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/assets/version/${versionId}/transform`, {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu thông số hiển thị.' };
+  }
+}
+
+export async function resetAdminAssetSkin(assetKey: AssetKey): Promise<{
+  ok: boolean;
+  activeOverrides?: Record<string, AssetOverrideEntry>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/assets/${encodeURIComponent(assetKey)}/reset`, {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể khôi phục skin mặc định.' };
+  }
+}
+
+export async function deleteAdminSkinVersion(versionId: number): Promise<{
+  ok: boolean;
+  freedBytes?: number;
+  wasActive?: boolean;
+  activeOverrides?: Record<string, AssetOverrideEntry>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/assets/version/${versionId}/delete`, {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa phiên bản skin.' };
+  }
+}
+
+export async function pruneAdminInactiveSkins(assetKey?: AssetKey): Promise<{
+  ok: boolean;
+  deletedCount?: number;
+  freedBytes?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/assets/prune-inactive', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ assetKey: assetKey ?? null }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể dọn dẹp phiên bản cũ.' };
   }
 }

@@ -12,6 +12,7 @@ import {
 } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 import {
   getActiveForgeAltars,
   getActiveWorldHalfSize,
@@ -870,15 +871,15 @@ export function InteractiveWorldEntities() {
   const bearTraps = useGameStore((s) => s.bearTraps);
   const airdropChests = useGameStore((s) => s.airdropChests);
 
-  const forgeGltf = useGLTF(FORGE_ALTAR_GLB);
-  const airdropGltf = useGLTF(AIRDROP_CHEST_GLB);
-  const podGltf = useGLTF(EXPLOSIVE_POD_GLB);
-  const windGltf = useGLTF(WIND_SHRINE_GLB);
-  const trapGltf = useGLTF(BEAR_TRAP_GLB);
-  const smokeGltf = useGLTF(VFX_SMOKE_GLB);
-  const rootGltf = useGLTF(VFX_TRAP_ROOT_GLB);
-  const beamGltf = useGLTF(VFX_AIRDROP_BEAM_GLB);
-  const windBuffGltf = useGLTF(VFX_WIND_BUFF_GLB);
+  const forgeScene = useResolvedAssetScene('forge_altar');
+  const airdropScene = useResolvedAssetScene('airdrop_chest');
+  const podScene = useResolvedAssetScene('explosive_pod');
+  const windScene = useResolvedAssetScene('wind_shrine');
+  const trapScene = useResolvedAssetScene('bear_trap');
+  const smokeScene = useResolvedAssetScene('vfx_smoke_cloud');
+  const rootScene = useResolvedAssetScene('vfx_trap_root');
+  const beamScene = useResolvedAssetScene('vfx_airdrop_beam');
+  const windBuffScene = useResolvedAssetScene('vfx_wind_buff');
 
   const forgeAltars = useMemo(() => getActiveForgeAltars(), [worldVersion, mapSeed]);
 
@@ -891,7 +892,7 @@ export function InteractiveWorldEntities() {
         <ForgeAltarInstance
           key={altar.id}
           altar={altar}
-          sourceScene={forgeGltf.scene}
+          sourceScene={forgeScene}
           isNear={nearbyForge}
         />
       ))}
@@ -901,24 +902,24 @@ export function InteractiveWorldEntities() {
         <WindShrineInstance
           key={shrine.id}
           shrine={shrine}
-          shrineScene={windGltf.scene}
-          buffScene={windBuffGltf.scene}
+          shrineScene={windScene}
+          buffScene={windBuffScene}
         />
       ))}
 
       {/* 5-8 Explosive Blight Pods */}
       {explosivePods.map((pod) => (
-        <ExplosivePodInstance key={pod.id} pod={pod} sourceScene={podGltf.scene} />
+        <ExplosivePodInstance key={pod.id} pod={pod} sourceScene={podScene} />
       ))}
 
       {/* Active Smoke Clouds (5s stealth cover) */}
       {smokeClouds.map((cloud) => (
-        <SmokeCloudInstance key={cloud.id} cloud={cloud} sourceScene={smokeGltf.scene} />
+        <SmokeCloudInstance key={cloud.id} cloud={cloud} sourceScene={smokeScene} />
       ))}
 
       {/* Active Bear Traps (90 deg jaw snap + 2s Root) */}
       {bearTraps.map((trap) => (
-        <BearTrapInstance key={trap.id} trap={trap} sourceScene={trapGltf.scene} />
+        <BearTrapInstance key={trap.id} trap={trap} sourceScene={trapScene} />
       ))}
 
       {/* PvP Meteor Airdrop Chests + 25m Light Beams */}
@@ -926,14 +927,14 @@ export function InteractiveWorldEntities() {
         <AirdropChestInstance
           key={chest.id}
           chest={chest}
-          chestScene={airdropGltf.scene}
-          beamScene={beamGltf.scene}
+          chestScene={airdropScene}
+          beamScene={beamScene}
           isNear={nearbyAirdropId === chest.id}
         />
       ))}
 
       {/* Active Wind Foot Rings + Trap Root Shackles */}
-      <ActiveStatusMeshes windScene={windBuffGltf.scene} rootScene={rootGltf.scene} />
+      <ActiveStatusMeshes windScene={windBuffScene} rootScene={rootScene} />
     </group>
   );
 }

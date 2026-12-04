@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { useGameStore } from '../../store/useGameStore';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 import {
   DAMAGE_TEXT_POOL_SIZE,
   MESH_VFX_PER_KIND,
@@ -393,20 +394,20 @@ const RingPoolLayer = memo(function RingPoolLayer() {
  * Cloned ONCE at startup — ZERO clone/dispose/shader-compile hitch when spamming skills!
  */
 const MeshVfxPoolLayer = memo(function MeshVfxPoolLayer() {
-  const forgeGltf = useGLTF(MESH_VFX_PATHS.FORGE_UPGRADE);
-  const dashGltf = useGLTF(MESH_VFX_PATHS.DASH_SLASH);
-  const whirlGltf = useGLTF(MESH_VFX_PATHS.SOLAR_WHIRLWIND);
-  const blightGltf = useGLTF(MESH_VFX_PATHS.BLIGHT_EXPLOSION);
+  const forgeScene = useResolvedAssetScene('vfx_forge_upgrade');
+  const dashScene = useResolvedAssetScene('vfx_dash_slash');
+  const whirlScene = useResolvedAssetScene('vfx_solar_whirlwind');
+  const blightScene = useResolvedAssetScene('vfx_blight_explosion');
 
   const groupRefs = useRef<(THREE.Group | null)[]>([]);
   const lastStartedAtRef = useRef<number[]>(new Array(MESH_VFX_KINDS.length * MESH_VFX_PER_KIND).fill(0));
 
   const visuals = useMemo<PooledMeshVfxVisual[]>(() => {
     const scenes: Record<MeshVfxKind, THREE.Object3D> = {
-      FORGE_UPGRADE: forgeGltf.scene,
-      DASH_SLASH: dashGltf.scene,
-      SOLAR_WHIRLWIND: whirlGltf.scene,
-      BLIGHT_EXPLOSION: blightGltf.scene,
+      FORGE_UPGRADE: forgeScene,
+      DASH_SLASH: dashScene,
+      SOLAR_WHIRLWIND: whirlScene,
+      BLIGHT_EXPLOSION: blightScene,
     };
     const out: PooledMeshVfxVisual[] = [];
     for (let k = 0; k < MESH_VFX_KINDS.length; k++) {
@@ -416,7 +417,7 @@ const MeshVfxPoolLayer = memo(function MeshVfxPoolLayer() {
       }
     }
     return out;
-  }, [forgeGltf.scene, dashGltf.scene, whirlGltf.scene, blightGltf.scene]);
+  }, [forgeScene, dashScene, whirlScene, blightScene]);
 
   useEffect(() => {
     return () => {

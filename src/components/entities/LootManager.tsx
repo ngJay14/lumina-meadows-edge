@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { Html, useGLTF } from '@react-three/drei';
+import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { DroppedItem, WeaponData } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { RARITY_COLORS } from '../../data/weapons';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 
 function DroppedWeaponGlb({ weapon, beamColor }: { weapon: WeaponData; beamColor: string }) {
-  const path = weapon.type === 'BOW' ? '/models/weapon_bow.glb' : '/models/weapon_sword.glb';
-  const { scene } = useGLTF(path);
+  const scene = useResolvedAssetScene(weapon.type === 'BOW' ? 'weapon_bow' : 'weapon_sword');
 
   const { cloned, ownedMats } = useMemo(() => {
     const c = scene.clone(true);

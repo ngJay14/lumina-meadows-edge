@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { Rarity, WeaponType } from '../../types/game';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { useGameStore } from '../../store/useGameStore';
 
 const PLAYER_GLB_PATH = '/models/player.glb';
@@ -95,9 +96,9 @@ export function WardenModel({
   bowRarity = 'COMMON',
   animInputRef,
 }: WardenModelProps) {
-  const playerGltf = useGLTF(PLAYER_GLB_PATH);
-  const bowGltf = useGLTF(BOW_GLB_PATH);
-  const torchGltf = useGLTF(TORCH_GLB_PATH);
+  const playerScene = useResolvedAssetScene('player');
+  const bowScene = useResolvedAssetScene('weapon_bow');
+  const torchScene = useResolvedAssetScene('torch');
 
   const runPhaseRef = useRef(0);
   const wasDodgingRef = useRef(false);
@@ -110,9 +111,9 @@ export function WardenModel({
   // Clone articulated player.glb + bow + torch, locate exact joint nodes:
   // PlayerRoot -> Body (Head, Arm_L -> Torch, Arm_R -> Weapon/Bow), Leg_L, Leg_R
   const rig = useMemo(() => {
-    const p = cloneSceneWithMaterials(playerGltf.scene);
-    const b = cloneSceneWithMaterials(bowGltf.scene);
-    const tc = cloneSceneWithMaterials(torchGltf.scene);
+    const p = cloneSceneWithMaterials(playerScene);
+    const b = cloneSceneWithMaterials(bowScene);
+    const tc = cloneSceneWithMaterials(torchScene);
 
     // Disable castShadow & receiveShadow on Torch Flame node for crisp glowing low-poly flame
     const torchFlame = tc.clone.getObjectByName('Flame') ?? null;
@@ -212,7 +213,7 @@ export function WardenModel({
       allStdMats,
       ownedMats: [...p.materials, ...b.materials, ...tc.materials],
     };
-  }, [playerGltf.scene, bowGltf.scene, torchGltf.scene]);
+  }, [playerScene, bowScene, torchScene]);
 
   // Apply chosen Co-op / Solo cloak color
   useEffect(() => {

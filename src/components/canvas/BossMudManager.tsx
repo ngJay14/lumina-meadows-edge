@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { BossMudPuddle } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 
 const BOSS_MUD_GLB = '/models/boss_mud_puddle.glb';
 
@@ -275,7 +276,7 @@ function MudSplatterParticles() {
 }
 
 export function BossMudManager() {
-  const { scene } = useGLTF(BOSS_MUD_GLB);
+  const scene = useResolvedAssetScene('boss_mud_puddle');
   const bossMudPuddles = useGameStore((s) => s.bossMudPuddles);
 
   return (

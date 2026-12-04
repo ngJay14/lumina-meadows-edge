@@ -1,9 +1,10 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
   Ban,
+  Box,
   CheckCircle2,
   Clock,
   Cpu,
@@ -54,7 +55,11 @@ import {
 } from '../../data/gameConfig';
 import { PersistentPlayerProfile } from '../../net/dbClient';
 
-type AdminTab = 'USERS' | 'CONFIG' | 'ROOMS';
+const AdminSkinsTab = lazy(() =>
+  import('./AdminSkinsTab').then((m) => ({ default: m.AdminSkinsTab }))
+);
+
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -758,6 +763,19 @@ export function AdminPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab('SKINS')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'SKINS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Box className="w-4 h-4" />
+            Quản lý Skin 3D (.glb)
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('ROOMS')}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
               activeTab === 'ROOMS'
@@ -1288,7 +1306,20 @@ export function AdminPage() {
           </section>
         )}
 
-        {/* ================= TAB 3: LIVE ROOMS MONITOR ================= */}
+        {/* ================= TAB 3: 3D SKINS & GLB VERSION MANAGER ================= */}
+        {activeTab === 'SKINS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải trình quản lý Skin 3D...
+              </div>
+            }
+          >
+            <AdminSkinsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 4: LIVE ROOMS MONITOR ================= */}
         {activeTab === 'ROOMS' && (
           <section className="space-y-3">
             {!overview || overview.rooms.length === 0 ? (

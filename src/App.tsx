@@ -12,6 +12,7 @@ import { TutorialOverlay } from './components/ui/TutorialOverlay';
 import { useGameStore } from './store/useGameStore';
 import { soundEngine } from './utils/audio';
 import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
+import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 
 const AdminPage = lazy(() =>
   import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
@@ -30,10 +31,11 @@ function GameApp() {
   const inBossFight = useGameStore((s) => s.localInActiveBossFight);
   const shrineLit = useGameStore((s) => s.shrineLit);
 
-  // Load persisted live GameConfig from server on boot + unlock audio on user gesture
+  // Load persisted live GameConfig & 3D Asset Skin Manifest from server on boot + unlock audio on user gesture
   useEffect(() => {
     soundEngine.bindGlobalUnlock();
     void fetchAndApplyLiveGameConfig();
+    void fetchAndApplyAssetManifest();
   }, []);
 
   // Dynamically switch procedural background music & meadow wind ambience

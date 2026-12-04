@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { BossSkill } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs, getNearestLivingPlayer, triggerCameraShake } from '../../store/gameRefs';
+import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { multiplayerClient } from '../../net/multiplayerClient';
 import { isPointInSpecificBossArena, SHRINE_CENTER, SHRINE_RADIUS } from '../../data/worldLayout';
 import { soundEngine } from '../../utils/audio';
@@ -24,7 +25,7 @@ const BOSS_COLOR_NORMAL_CORE = new THREE.Color('#ff6b6b');
 const SHARED_BOSS_SHADOW_GEO = new THREE.CircleGeometry(2.1, 18);
 
 const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
-  const { scene } = useGLTF(BOSS_GLB_PATH);
+  const scene = useResolvedAssetScene('boss_guardian');
   // Targeted primitive/telegraph selectors so Boss HP ticks NEVER trigger React re-renders of the 3D Boss mesh!
   const bossActive = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.active ?? false);
   const bossDefeated = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.defeated ?? true);

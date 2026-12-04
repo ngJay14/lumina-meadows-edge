@@ -5,12 +5,21 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  adminActivateAssetSkinVersion,
+  adminDeleteAssetSkinVersion,
   adminForceLogoutUser,
+  adminListAssetSkins,
   adminListUsers,
+  adminPruneInactiveAssetSkins,
+  adminResetAssetSkin,
   adminResetUserPassword,
   adminSetUserLock,
+  adminUpdateAssetSkinTransform,
+  adminUploadAssetSkin,
   closeDatabase,
   deleteClosedRoomFromDb,
+  getActiveAssetManifest,
+  getAssetSkinBinary,
   getDbStatus,
   getLeaderboard,
   getPlayerProfile,
@@ -31,6 +40,7 @@ import {
   upsertPlayerProfile,
 } from './db.mjs';
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
+import { MAX_GLB_UPLOAD_BYTES } from './assetCatalog.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -296,14 +306,33 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
   });
 }
 
+function readRawBody(req, maxBytes = MAX_GLB_UPLOAD_BYTES + 1024) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function sendHttpJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, X-Skin-Filename, X-Skin-Label, X-Skin-Scale, X-Skin-Offset-Y, X-Skin-Rotation-Y, X-Skin-Activate',
   });
   res.end(body);
 }
@@ -422,6 +451,19 @@ export function startMultiplayerServer(port = PORT) {
 
   function broadcastGameConfigToAll(config) {
     const raw = JSON.stringify({ type: 'GAME_CONFIG_UPDATED', config });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function broadcastAssetManifestToAll(overrides = getActiveAssetManifest()) {
+    const raw = JSON.stringify({ type: 'ASSET_MANIFEST_UPDATED', overrides });
     for (const c of connectedClients) {
       if (c.ws && c.ws.readyState === WebSocket.OPEN) {
         try {
@@ -745,8 +787,9 @@ export function startMultiplayerServer(port = PORT) {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers':
+          'Content-Type, Authorization, X-Skin-Filename, X-Skin-Label, X-Skin-Scale, X-Skin-Offset-Y, X-Skin-Rotation-Y, X-Skin-Activate',
       });
       res.end();
       return;
@@ -804,12 +847,54 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
-    // 0b. Public Live Game Balance Config
+    // 0b. Public Live Game Balance Config & 3D Asset Manifest / GLB Binary Stream
     if (pathname === '/api/game-config' && req.method === 'GET') {
       sendHttpJson(res, 200, {
         ok: true,
         config: getActiveGameConfig(),
       });
+      return;
+    }
+
+    if (pathname === '/api/assets/manifest' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        overrides: getActiveAssetManifest(),
+      });
+      return;
+    }
+
+    const assetBinaryMatch = pathname.match(/^\/api\/assets\/v\/(\d+)\.glb$/);
+    if (assetBinaryMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const versionId = Number(assetBinaryMatch[1]);
+      const bin = await getAssetSkinBinary(versionId);
+      if (!bin) {
+        sendHttpJson(res, 404, { ok: false, error: 'Asset skin version not found.' });
+        return;
+      }
+      const etag = `"${bin.sha256}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'model/gltf-binary',
+        'Content-Length': String(bin.data.length),
+        'Content-Disposition': `inline; filename="${bin.filename}"`,
+        ETag: etag,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(bin.data);
+      }
       return;
     }
 
@@ -1003,6 +1088,125 @@ export function startMultiplayerServer(port = PORT) {
       broadcastGameConfigToAll(result.config);
       sendHttpJson(res, result.ok ? 200 : 500, result);
       return;
+    }
+
+    // 0d. Admin 3D Skin & Asset Version Management (/api/admin/assets/*)
+    if (pathname === '/api/admin/assets' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const list = await adminListAssetSkins();
+      sendHttpJson(res, 200, list);
+      return;
+    }
+
+    if (pathname === '/api/admin/assets/prune-inactive' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await adminPruneInactiveAssetSkins(body.assetKey || null);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminAssetUploadMatch = pathname.match(/^\/api\/admin\/assets\/([^/]+)\/upload$/);
+    if (adminAssetUploadMatch && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const assetKey = decodeURIComponent(adminAssetUploadMatch[1]);
+      try {
+        const buffer = await readRawBody(req, MAX_GLB_UPLOAD_BYTES + 1024);
+        const decodeHeader = (val) => {
+          if (!val) return '';
+          try {
+            return decodeURIComponent(String(val));
+          } catch {
+            return String(val);
+          }
+        };
+        const filename = decodeHeader(req.headers['x-skin-filename']) || `${assetKey}.glb`;
+        const label = decodeHeader(req.headers['x-skin-label']);
+        const scale = Number(req.headers['x-skin-scale'] ?? 1);
+        const offsetY = Number(req.headers['x-skin-offset-y'] ?? 0);
+        const rotationY = Number(req.headers['x-skin-rotation-y'] ?? 0);
+        const activate = String(req.headers['x-skin-activate'] ?? 'true') !== 'false';
+
+        const result = await adminUploadAssetSkin({
+          assetKey,
+          filename,
+          label,
+          buffer,
+          scale,
+          offsetY,
+          rotationY,
+          activate,
+          uploadedBy: admin.username || admin.displayName || 'admin',
+        });
+        if (result.ok && activate) {
+          broadcastAssetManifestToAll(result.activeOverrides);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        const msg =
+          err.message === 'PAYLOAD_TOO_LARGE'
+            ? `File vượt quá giới hạn ${(MAX_GLB_UPLOAD_BYTES / (1024 * 1024)).toFixed(0)} MB.`
+            : err.message;
+        sendHttpJson(res, 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    const adminAssetResetMatch = pathname.match(/^\/api\/admin\/assets\/([^/]+)\/reset$/);
+    if (adminAssetResetMatch && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const assetKey = decodeURIComponent(adminAssetResetMatch[1]);
+      const result = await adminResetAssetSkin(assetKey);
+      if (result.ok) broadcastAssetManifestToAll(result.activeOverrides);
+      sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    const adminSkinVerActionMatch = pathname.match(
+      /^\/api\/admin\/assets\/version\/(\d+)(?:\/(activate|transform|delete))?$/
+    );
+    if (adminSkinVerActionMatch) {
+      const versionId = Number(adminSkinVerActionMatch[1]);
+      const action = adminSkinVerActionMatch[2] || (req.method === 'DELETE' ? 'delete' : '');
+      if (action === 'activate' && req.method === 'POST') {
+        const admin = await requireAdmin(req, res);
+        if (!admin) return;
+        const result = await adminActivateAssetSkinVersion(versionId);
+        if (result.ok) broadcastAssetManifestToAll(result.activeOverrides);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (action === 'transform' && req.method === 'POST') {
+        const admin = await requireAdmin(req, res);
+        if (!admin) return;
+        try {
+          const body = await readJsonBody(req);
+          const result = await adminUpdateAssetSkinTransform(versionId, body);
+          if (result.ok) broadcastAssetManifestToAll(result.activeOverrides);
+          sendHttpJson(res, result.ok ? 200 : 400, result);
+        } catch (err) {
+          sendHttpJson(res, 400, { ok: false, error: err.message });
+        }
+        return;
+      }
+      if (action === 'delete' && (req.method === 'DELETE' || req.method === 'POST')) {
+        const admin = await requireAdmin(req, res);
+        if (!admin) return;
+        const result = await adminDeleteAssetSkinVersion(versionId);
+        if (result.ok && result.wasActive) {
+          broadcastAssetManifestToAll(result.activeOverrides);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
     }
 
     // 1. Live Server & DB Health Telemetry
@@ -1212,6 +1416,7 @@ export function startMultiplayerServer(port = PORT) {
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       rooms: getPublicRoomList(),
       gameConfig: getActiveGameConfig(),
+      assetManifest: getActiveAssetManifest(),
       serverStats: {
         activeRooms: rooms.size,
         onlinePlayers: onlineConnections,
