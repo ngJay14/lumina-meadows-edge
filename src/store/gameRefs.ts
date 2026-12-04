@@ -99,6 +99,8 @@ export const gameRefs = {
   /** Smoothed visual position decoupled from Rapier fixed-step physics */
   playerVisualPosition: new THREE.Vector3(...PLAYER_SPAWN),
   localSpawnPosition: [...PLAYER_SPAWN] as [number, number, number],
+  /** One-shot warp target set by Open World Boss Teleport Portals / Save Resume */
+  pendingTeleportPos: null as [number, number, number] | null,
   playerVelocity: new THREE.Vector3(),
   playerYaw: Math.PI,
   mouseWorldPos: new THREE.Vector3(0, 0, 24),

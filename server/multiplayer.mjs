@@ -18,10 +18,12 @@ import {
   adminUploadAssetSkin,
   closeDatabase,
   deleteClosedRoomFromDb,
+  deletePlayerOpenWorldSave,
   getActiveAssetManifest,
   getAssetSkinBinary,
   getDbStatus,
   getLeaderboard,
+  getPlayerOpenWorldSave,
   getPlayerProfile,
   getRecentMatches,
   getUserBySessionToken,
@@ -37,6 +39,7 @@ import {
   sanitizeProfileId,
   savePersistedGameConfig,
   upsertActiveRoom,
+  upsertPlayerOpenWorldSave,
   upsertPlayerProfile,
 } from './db.mjs';
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
@@ -96,10 +99,14 @@ function randomMapSeed(previousSeed = 0) {
   return next;
 }
 
-function getWorldHalfSizeForPlayers(playerCount) {
+function getWorldHalfSizeForPlayers(playerCount, roomMode = 'COOP') {
   const cfg = getActiveGameConfig();
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  return cfg.map.baseHalfSize + (clamped - 1) * cfg.map.halfSizePerPlayer;
+  if (roomMode === 'PVP') {
+    return cfg.map.baseHalfSize + (clamped - 1) * cfg.map.halfSizePerPlayer;
+  }
+  // Open World mode exclusively for Co-op (108m..140m halfSize = 216x216m..280x280m)
+  return Math.max(108, cfg.map.baseHalfSize * 2 + (clamped - 1) * cfg.map.halfSizePerPlayer);
 }
 
 const DIFFICULTY_PRESETS = {
@@ -346,6 +353,15 @@ function extractBearerToken(req) {
 }
 
 function tryServeStaticDist(req, res, pathname) {
+  if (
+    pathname === '/models-preview.html' ||
+    pathname === '/models-preview' ||
+    pathname === '/__models.json'
+  ) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return true;
+  }
   if (!fs.existsSync(DIST_DIR)) return false;
   let relPath = pathname === '/' ? '/index.html' : pathname;
   try {
@@ -603,7 +619,7 @@ export function startMultiplayerServer(port = PORT) {
       hostId: room.hostId,
       roomMode: room.roomMode,
       mapSeed: room.mapSeed,
-      worldHalfSize: room.worldHalfSize ?? getWorldHalfSizeForPlayers(room.players.size),
+      worldHalfSize: room.worldHalfSize ?? getWorldHalfSizeForPlayers(room.players.size, room.roomMode),
       started: room.started,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       difficultyConfig: room.difficultyConfig,
@@ -931,7 +947,7 @@ export function startMultiplayerServer(port = PORT) {
         roomMode: r.roomMode,
         started: r.started,
         matchEnded: r.matchEnded,
-        worldHalfSize: r.worldHalfSize ?? getWorldHalfSizeForPlayers(r.players.size),
+        worldHalfSize: r.worldHalfSize ?? getWorldHalfSizeForPlayers(r.players.size, r.roomMode),
         difficultyPreset: r.difficultyConfig?.preset ?? 'NORMAL',
         playerCount: r.players.size,
         players: Array.from(r.players.values()).map((p) => ({
@@ -1316,6 +1332,57 @@ export function startMultiplayerServer(port = PORT) {
       } catch (err) {
         sendHttpJson(res, 400, { ok: false, error: err.message });
       }
+      return;
+    }
+
+    // 5b. Registered Player Open World Progress Save / Load / Reset (Solo & Co-op)
+    if (pathname === '/api/progress' && req.method === 'GET') {
+      const token = extractBearerToken(req);
+      const authUser = token ? await getUserBySessionToken(token) : null;
+      if (!authUser || !authUser.isRegistered) {
+        sendHttpJson(res, 401, {
+          ok: false,
+          error: 'Cần đăng nhập tài khoản đã đăng ký để tải tiến trình.',
+        });
+        return;
+      }
+      const save = await getPlayerOpenWorldSave(authUser.profileId);
+      sendHttpJson(res, 200, { ok: true, save });
+      return;
+    }
+
+    if (pathname === '/api/progress' && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      const authUser = token ? await getUserBySessionToken(token) : null;
+      if (!authUser || !authUser.isRegistered) {
+        sendHttpJson(res, 401, {
+          ok: false,
+          error: 'Chỉ tài khoản đã đăng ký mới lưu được tiến trình chơi.',
+        });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req, 48 * 1024);
+        const result = await upsertPlayerOpenWorldSave(authUser.profileId, body.save ?? body);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (
+      (pathname === '/api/progress' && req.method === 'DELETE') ||
+      (pathname === '/api/progress/reset' && req.method === 'POST')
+    ) {
+      const token = extractBearerToken(req);
+      const authUser = token ? await getUserBySessionToken(token) : null;
+      if (!authUser || !authUser.isRegistered) {
+        sendHttpJson(res, 401, { ok: false, error: 'Chưa đăng nhập tài khoản.' });
+        return;
+      }
+      const result = await deletePlayerOpenWorldSave(authUser.profileId);
+      sendHttpJson(res, result.ok ? 200 : 400, result);
       return;
     }
 
@@ -1779,7 +1846,7 @@ export function startMultiplayerServer(port = PORT) {
           room.matchStartedAt = now;
           room.lastActivityAt = now;
           room.initialPlayerCount = room.players.size;
-          room.worldHalfSize = getWorldHalfSizeForPlayers(room.players.size);
+          room.worldHalfSize = getWorldHalfSizeForPlayers(room.players.size, room.roomMode);
           room.mapSeed = randomMapSeed(room.mapSeed);
           markRoomListDirty();
           syncActiveRoomToDb(room);

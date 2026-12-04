@@ -22,6 +22,7 @@ import { multiplayerClient } from '../../net/multiplayerClient';
 import { tr } from '../../i18n/translations';
 import { getStreamConfig, isWithinStreamRadius } from '../../utils/mapStreamer';
 import { detectTouchDevice } from '../../utils/mobile';
+import { buildOpenWorldPortals, TeleportPortalNode } from '../../data/portals';
 
 const IS_MOBILE_TOUCH = detectTouchDevice();
 
@@ -30,6 +31,7 @@ const AIRDROP_CHEST_GLB = '/models/airdrop_chest.glb';
 const EXPLOSIVE_POD_GLB = '/models/explosive_pod.glb';
 const WIND_SHRINE_GLB = '/models/wind_shrine.glb';
 const BEAR_TRAP_GLB = '/models/bear_trap.glb';
+const TELEPORT_PORTAL_GLB = '/models/teleport_portal.glb';
 const VFX_SMOKE_GLB = '/models/vfx/vfx_smoke_cloud.glb';
 const VFX_TRAP_ROOT_GLB = '/models/vfx/vfx_trap_root.glb';
 const VFX_AIRDROP_BEAM_GLB = '/models/vfx/vfx_airdrop_beam.glb';
@@ -49,7 +51,7 @@ function prepareVfxMaterials(
         const copy = mat.clone();
         owned.push(copy);
         if (copy instanceof THREE.MeshStandardMaterial) {
-          copy.flatShading = true;
+          copy.flatShading = false;
           if (opts.doubleSide) copy.side = THREE.DoubleSide;
           if (opts.transparent) {
             copy.transparent = true;
@@ -91,7 +93,7 @@ function ForgeAltarInstance({
           const copy = m.clone();
           allMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             if (copy.name.includes('Coal')) coals.push(copy);
           }
           return copy;
@@ -208,7 +210,7 @@ function WindShrineInstance({
         const cloneOne = (m: THREE.Material) => {
           const copy = m.clone();
           mats.push(copy);
-          if (copy instanceof THREE.MeshStandardMaterial) copy.flatShading = true;
+          if (copy instanceof THREE.MeshStandardMaterial) copy.flatShading = false;
           return copy;
         };
         mesh.material = Array.isArray(mesh.material)
@@ -316,7 +318,7 @@ function ExplosivePodInstance({
           const copy = m.clone();
           mats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             if (copy.name.includes('Vein')) veins.push(copy);
           }
           return copy;
@@ -403,7 +405,7 @@ function SmokeCloudInstance({
             const isRing = n.includes('Ring');
             const isCrest = n.includes('Crest');
             const isCanister = n.includes('Canister');
-            copy.flatShading = true;
+            copy.flatShading = false;
             copy.transparent = true;
             // FrontSide + depthWrite eliminates muddy back-face overdraw for razor-sharp low-poly smoke!
             copy.side = isRing ? THREE.DoubleSide : THREE.FrontSide;
@@ -525,7 +527,7 @@ function BearTrapInstance({
           const copy = m.clone();
           mats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             copy.transparent = true;
           }
           return copy;
@@ -632,7 +634,7 @@ function AirdropChestInstance({
         const cloneOne = (mat: THREE.Material) => {
           const copy = mat.clone();
           mats.push(copy);
-          if (copy instanceof THREE.MeshStandardMaterial) copy.flatShading = true;
+          if (copy instanceof THREE.MeshStandardMaterial) copy.flatShading = false;
           return copy;
         };
         m.material = Array.isArray(m.material) ? m.material.map(cloneOne) : cloneOne(m.material);
@@ -860,10 +862,113 @@ function PvpAirdropScheduler() {
   return null;
 }
 
+function TeleportPortalInstance({
+  portal,
+  sourceScene,
+  isNear,
+}: {
+  portal: TeleportPortalNode;
+  sourceScene: THREE.Object3D;
+  isNear: boolean;
+}) {
+  const language = useGameStore((s) => s.language);
+  const groupRef = useRef<THREE.Group>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
+
+  const { cloned, ringObj, vortexObj, ownedMats } = useMemo(() => {
+    const c = sourceScene.clone(true);
+    const mats: THREE.Material[] = [];
+    c.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        const cloneOne = (m: THREE.Material) => {
+          const copy = m.clone();
+          mats.push(copy);
+          if (copy instanceof THREE.MeshStandardMaterial) {
+            copy.flatShading = false;
+            if (copy.name.includes('Rune') || copy.name.includes('Vortex')) {
+              copy.color.set(portal.accentColor);
+              copy.emissive.set(portal.accentColor);
+              copy.emissiveIntensity = copy.name.includes('Vortex') ? 1.85 : 2.1;
+            }
+          }
+          return copy;
+        };
+        mesh.material = Array.isArray(mesh.material)
+          ? mesh.material.map(cloneOne)
+          : cloneOne(mesh.material);
+      }
+    });
+    return {
+      cloned: c,
+      ringObj: c.getObjectByName('Portal_Ring') ?? null,
+      vortexObj: c.getObjectByName('Portal_Vortex') ?? null,
+      ownedMats: mats,
+    };
+  }, [sourceScene, portal.accentColor]);
+
+  useEffect(() => {
+    return () => {
+      for (const m of ownedMats) m.dispose();
+    };
+  }, [ownedMats]);
+
+  useFrame((state, rawDelta) => {
+    const store = useGameStore.getState();
+    const cullR = getStreamConfig(store.graphicsQuality, IS_MOBILE_TOUCH).entityCullRadius;
+    const inRange = isWithinStreamRadius(portal.x, portal.z, cullR);
+    if (groupRef.current) groupRef.current.visible = inRange;
+    if (lightRef.current) {
+      lightRef.current.visible = inRange && !IS_MOBILE_TOUCH && isWithinStreamRadius(portal.x, portal.z, 20);
+    }
+    if (!inRange) return;
+    const dt = Math.min(rawDelta, 0.08);
+    const t = state.clock.elapsedTime;
+    if (ringObj) ringObj.rotation.z += dt * 1.15;
+    if (vortexObj) {
+      vortexObj.rotation.z -= dt * 1.9;
+      const pulse = 0.94 + Math.sin(t * 3.4) * 0.08;
+      vortexObj.scale.set(pulse, pulse, 1);
+    }
+  });
+
+  return (
+    <group ref={groupRef} position={[portal.x, 0, portal.z]}>
+      <primitive object={cloned} />
+      <pointLight
+        ref={lightRef}
+        position={[0, 1.9, 0.35]}
+        color={portal.accentColor}
+        intensity={4.5}
+        distance={9}
+        decay={1.8}
+      />
+      {isNear && (
+        <Html position={[0, 3.85, 0]} center distanceFactor={14} zIndexRange={[12, 0]}>
+          <div className="px-2.5 py-1 rounded-lg bg-stone-950/92 border border-sky-400/80 text-sky-100 text-xs font-bold whitespace-nowrap shadow-xl pointer-events-none">
+            <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-sky-500/30 border border-sky-300 text-sky-100 font-extrabold">
+              F
+            </span>
+            {tr(language, 'Mở Cổng Dịch Chuyển', 'Open Teleport Portal')}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
+
 export function InteractiveWorldEntities() {
   const worldVersion = useGameStore((s) => s.worldVersion);
   const mapSeed = useGameStore((s) => s.mapSeed);
+  const mode = useGameStore((s) => s.mode);
+  const tutorialMode = useGameStore((s) => s.tutorialMode);
+  const bossArenas = useGameStore((s) => s.bossArenas);
+  const bosses = useGameStore((s) => s.bosses);
+  const unlockedPortals = useGameStore((s) => s.unlockedPortals);
   const nearbyForge = useGameStore((s) => s.nearbyForge);
+  const nearbyPortalId = useGameStore((s) => s.nearbyPortalId);
   const nearbyAirdropId = useGameStore((s) => s.nearbyAirdropId);
   const windShrines = useGameStore((s) => s.windShrines);
   const explosivePods = useGameStore((s) => s.explosivePods);
@@ -876,16 +981,34 @@ export function InteractiveWorldEntities() {
   const podScene = useResolvedAssetScene('explosive_pod');
   const windScene = useResolvedAssetScene('wind_shrine');
   const trapScene = useResolvedAssetScene('bear_trap');
+  const portalScene = useResolvedAssetScene('teleport_portal');
   const smokeScene = useResolvedAssetScene('vfx_smoke_cloud');
   const rootScene = useResolvedAssetScene('vfx_trap_root');
   const beamScene = useResolvedAssetScene('vfx_airdrop_beam');
   const windBuffScene = useResolvedAssetScene('vfx_wind_buff');
 
   const forgeAltars = useMemo(() => getActiveForgeAltars(), [worldVersion, mapSeed]);
+  const activePortals = useMemo(
+    () =>
+      buildOpenWorldPortals(mode, tutorialMode, bossArenas, bosses, unlockedPortals).filter(
+        (p) => p.visibleInWorld
+      ),
+    [mode, tutorialMode, bossArenas, bosses, unlockedPortals]
+  );
 
   return (
     <group>
       <PvpAirdropScheduler />
+
+      {/* Open World Boss Teleport Portals (appear after each Boss is defeated + Sanctuary Hub) */}
+      {activePortals.map((portal) => (
+        <TeleportPortalInstance
+          key={`portal-${portal.id}`}
+          portal={portal}
+          sourceScene={portalScene}
+          isNear={nearbyPortalId === portal.id}
+        />
+      ))}
 
       {/* 1-2 Ancient Forge Altars */}
       {forgeAltars.map((altar) => (
@@ -944,6 +1067,7 @@ useGLTF.preload(AIRDROP_CHEST_GLB);
 useGLTF.preload(EXPLOSIVE_POD_GLB);
 useGLTF.preload(WIND_SHRINE_GLB);
 useGLTF.preload(BEAR_TRAP_GLB);
+useGLTF.preload(TELEPORT_PORTAL_GLB);
 useGLTF.preload(VFX_SMOKE_GLB);
 useGLTF.preload(VFX_TRAP_ROOT_GLB);
 useGLTF.preload(VFX_AIRDROP_BEAM_GLB);

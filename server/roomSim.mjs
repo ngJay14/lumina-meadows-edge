@@ -125,10 +125,14 @@ const WEAPON_POOL = [
 ];
 
 const BOSS_NAMES = [
-  'Ancient Forest Guardian',
-  'Elder Root Warden',
-  'Blighted Grove Titan',
+  'Ancient Forest Guardian I',
+  'Elder Root Warden II',
+  'Blighted Grove Titan III',
+  'Mossbound Colossus IV',
+  'Shadowheart Sovereign V',
 ];
+const BOSS_HP_TIER_MULTS = [1.0, 1.18, 1.35, 1.55, 1.8];
+const BOSS_ATK_TIER_MULTS = [1.0, 1.1, 1.2, 1.3, 1.4];
 
 function createRng(seed) {
   let a = (seed >>> 0) || 1;
@@ -204,7 +208,7 @@ function getTargetMobCount(mode, playerCount) {
   if (mode === 'PVP') {
     return Math.min(80, mCfg.pvpBaseCount + (p - 1) * mCfg.pvpPerPlayer);
   }
-  return Math.min(80, mCfg.coopBaseCount + (p - 1) * mCfg.coopPerPlayer);
+  return Math.min(68, Math.round((mCfg.coopBaseCount + (p - 1) * mCfg.coopPerPlayer) * 1.45));
 }
 
 function getPvpFogZeroMobRadius() {
@@ -223,10 +227,10 @@ function getPvpMobCapForFog(radius, maxRadius, playerCount = 2) {
   return baseCap;
 }
 
-function getBossArenaCenters(playerCount, halfSize) {
+function getBossArenaCenters(playerCount, halfSize, mode = 'COOP') {
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  const arenaCount = clamped >= 5 ? 3 : clamped >= 3 ? 2 : 1;
-  const maxEdge = Math.max(20, halfSize - 16.5);
+  const arenaCount = mode === 'PVP' ? (clamped >= 5 ? 3 : clamped >= 3 ? 2 : 1) : 5;
+  const maxEdge = Math.max(20, halfSize - 18.5);
   if (arenaCount === 1) {
     const northZ = -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.6)));
     return [[0, Number(northZ.toFixed(1))]];
@@ -239,13 +243,27 @@ function getBossArenaCenters(playerCount, halfSize) {
       [cx, cz],
     ];
   }
-  const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
-  const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
-  const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
+  if (arenaCount === 3) {
+    const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
+    const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
+    const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
+    return [
+      [0, northZ],
+      [-sideX, southZ],
+      [sideX, southZ],
+    ];
+  }
+  const northZ = -Math.min(maxEdge - 2, Math.max(46, Math.round(halfSize * 0.48)));
+  const sideX = Math.min(maxEdge - 2, Math.max(60, Math.round(halfSize * 0.62)));
+  const sideZ = -Math.round(halfSize * 0.16);
+  const southX = Math.min(maxEdge - 4, Math.max(52, Math.round(halfSize * 0.54)));
+  const southZ = Math.min(maxEdge - 2, Math.max(54, Math.round(halfSize * 0.54)));
   return [
     [0, northZ],
-    [-sideX, southZ],
-    [sideX, southZ],
+    [-sideX, sideZ],
+    [sideX, sideZ],
+    [-southX, southZ],
+    [southX, southZ],
   ];
 }
 
@@ -314,7 +332,7 @@ export class RoomSimulation {
       elapsedSec: 0,
     };
 
-    this.arenaCenters = getBossArenaCenters(room.players.size, this.halfSize);
+    this.arenaCenters = getBossArenaCenters(room.players.size, this.halfSize, this.mode);
     this.bosses = this.createInitialBosses();
     this.enemies = this.createInitialEnemies();
     this.droppedItems = new Map();
@@ -331,33 +349,37 @@ export class RoomSimulation {
 
   createInitialBosses() {
     const count = this.arenaCenters.length;
-    const stats = computeScaledBossStats(this.room.players.size, this.diff, count);
-    return this.arenaCenters.map((center, idx) => ({
-      id: `boss-${idx + 1}`,
-      arenaId: `boss-${idx + 1}`,
-      arenaIndex: idx,
-      arenaCenter: [center[0], center[1]],
-      name: BOSS_NAMES[idx % BOSS_NAMES.length],
-      active: false,
-      defeated: false,
-      phase: 1,
-      hp: stats.maxHp,
-      maxHp: stats.maxHp,
-      atkMult: stats.atkMult,
-      speedMult: stats.speedMult,
-      x: center[0],
-      z: center[1] - 2.5,
-      vx: 0,
-      vz: 0,
-      kbX: 0,
-      kbZ: 0,
-      yaw: 0,
-      state: 'IDLE',
-      aiPhase: 'CHASE',
-      timer: 0,
-      skill: 'NONE',
-      skillIndex: 0,
-      slamTargetX: center[0],
+    const stats = computeScaledBossStats(this.room.players.size, this.diff, Math.min(3, count));
+    return this.arenaCenters.map((center, idx) => {
+      const hpTier = this.mode === 'PVP' ? 1.0 : BOSS_HP_TIER_MULTS[idx] ?? 1.0;
+      const atkTier = this.mode === 'PVP' ? 1.0 : BOSS_ATK_TIER_MULTS[idx] ?? 1.0;
+      const tierMaxHp = Math.max(250, Math.round(stats.maxHp * hpTier));
+      return {
+        id: `boss-${idx + 1}`,
+        arenaId: `boss-${idx + 1}`,
+        arenaIndex: idx,
+        arenaCenter: [center[0], center[1]],
+        name: BOSS_NAMES[idx % BOSS_NAMES.length],
+        active: false,
+        defeated: false,
+        phase: 1,
+        hp: tierMaxHp,
+        maxHp: tierMaxHp,
+        atkMult: Number((stats.atkMult * atkTier).toFixed(2)),
+        speedMult: stats.speedMult,
+        x: center[0],
+        z: center[1] - 2.5,
+        vx: 0,
+        vz: 0,
+        kbX: 0,
+        kbZ: 0,
+        yaw: 0,
+        state: 'IDLE',
+        aiPhase: 'CHASE',
+        timer: 0,
+        skill: 'NONE',
+        skillIndex: 0,
+        slamTargetX: center[0],
       slamTargetZ: center[1],
       mireTargets: [],
       mireSpitReadyAt: 0,
@@ -367,7 +389,8 @@ export class RoomSimulation {
       burnDps: 6,
       lastBurnTickAt: 0,
       summonedMinions: false,
-    }));
+      };
+    });
   }
 
   createInitialEnemies() {
@@ -815,6 +838,13 @@ export class RoomSimulation {
       arenaCenter: minionArenaCenter,
       respectBushStealth: true,
     });
+
+    // Server Open World CPU Optimization: hibernate wild mobs > 58m from ALL living players!
+    if (!e.isMinion && (!nearest.player || nearest.dist > 58) && e.state !== 'HURT') {
+      e.vx = 0;
+      e.vz = 0;
+      return;
+    }
 
     const hasTarget = Boolean(nearest);
     const distToPlayer = nearest ? Math.max(0.001, nearest.dist) : 999;

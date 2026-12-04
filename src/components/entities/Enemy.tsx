@@ -87,7 +87,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
           const copy = m.clone();
           allMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             const n = copy.name;
             if (n.includes('Wisp_Core')) {
               cores.push(copy);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Compass,
   Copy,
   Crown,
   Flame,
@@ -23,6 +24,7 @@ import {
   Sparkles,
   Sword,
   Swords,
+  Trash2,
   Trophy,
   User,
   Users,
@@ -31,8 +33,11 @@ import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { CLOAK_PRESETS, multiplayerClient } from '../../net/multiplayerClient';
 import {
+  clearOpenWorldSave,
   fetchAuthMe,
   fetchMyProfile,
+  fetchOpenWorldSave,
+  OpenWorldSaveData,
   PersistentPlayerProfile,
   subscribeAuthUser,
   syncPlayerProfileToDb,
@@ -352,6 +357,7 @@ export function Overlays() {
   const pvpLeaderboard = useGameStore((s) => s.pvpLeaderboard);
 
   const launchWithGeneratedMap = useGameStore((s) => s.launchWithGeneratedMap);
+  const resumeSavedOpenWorld = useGameStore((s) => s.resumeSavedOpenWorld);
   const resetGame = useGameStore((s) => s.resetGame);
   const continueAfterVictory = useGameStore((s) => s.continueAfterVictory);
   const setPlayerProfile = useGameStore((s) => s.setPlayerProfile);
@@ -376,6 +382,26 @@ export function Overlays() {
   const [leaderboardOnlyMine, setLeaderboardOnlyMine] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authUser, setAuthUser] = useState<PersistentPlayerProfile | null>(null);
+  const [savedOpenWorld, setSavedOpenWorld] = useState<OpenWorldSaveData | null>(null);
+  const [loadingSave, setLoadingSave] = useState(false);
+
+  // Fetch registered user's saved Open World progress when on Title Screen
+  useEffect(() => {
+    if (started || !authUser?.isRegistered) {
+      if (!authUser?.isRegistered) setSavedOpenWorld(null);
+      return;
+    }
+    let active = true;
+    setLoadingSave(true);
+    void fetchOpenWorldSave().then((save) => {
+      if (!active) return;
+      setSavedOpenWorld(save);
+      setLoadingSave(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authUser, started]);
 
   // Restore signed-in session (or guest PostgreSQL profile) once on mount
   useEffect(() => {
@@ -972,17 +998,17 @@ export function Overlays() {
                 <p className="mt-3.5 text-xs sm:text-sm text-amber-50/90 leading-relaxed drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                   {language === 'en' ? (
                     <>
-                      Explore <span className="text-amber-300 font-bold">Meadow Road</span> with
-                      procedurally scattered pines, mossy rocks, mud mires, and stealth bushes every
-                      run. Slay monsters, upgrade gear, and defeat the{' '}
-                      <span className="text-rose-300 font-bold">Ancient Forest Guardian</span>.
+                      Explore the expanded <span className="text-amber-300 font-bold">Open World</span>{' '}
+                      with 5 Boss Sanctums, ancient ruins, oak groves &amp; glowing mushrooms. Defeat each{' '}
+                      <span className="text-rose-300 font-bold">Boss</span> to unlock its{' '}
+                      <span className="text-sky-300 font-bold">Teleport Portal</span> and save progress automatically!
                     </>
                   ) : (
                     <>
-                      Khám phá <span className="text-amber-300 font-bold">Meadow Road</span> với bản đồ
-                      cây cối, đá rêu, vũng lầy và bụi rậm sinh ngẫu nhiên mỗi lượt chơi. Tiêu diệt quái để lên
-                      cấp &amp; nhặt vũ khí, rồi đánh bại{' '}
-                      <span className="text-rose-300 font-bold">Ancient Forest Guardian</span>.
+                      Khám phá <span className="text-amber-300 font-bold">Thế Giới Mở</span> rộng lớn với
+                      5 phòng Boss, cổng tàn tích cổ, rừng sồi &amp; nấm phát sáng. Đánh bại từng{' '}
+                      <span className="text-rose-300 font-bold">Boss</span> để mở{' '}
+                      <span className="text-sky-300 font-bold">Cổng Dịch Chuyển</span> và tự động lưu tiến trình!
                     </>
                   )}
                 </p>
@@ -1031,6 +1057,57 @@ export function Overlays() {
                   />
                 </div>
 
+                {authUser?.isRegistered && savedOpenWorld && !loadingSave && (
+                  <div className="mt-3 rounded-xl bg-gradient-to-r from-sky-950/90 via-cyan-950/85 to-stone-950/90 border border-sky-400/65 p-2.5 shadow-[0_0_24px_rgba(56,189,248,0.22)]">
+                    <div className="flex items-center justify-between gap-2 mb-2 text-left">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Compass className="w-4 h-4 text-sky-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] sm:text-xs font-extrabold text-sky-200 truncate">
+                            {tr(language, 'Tiến trình Thế Giới Mở đã lưu', 'Saved Open World Progress')}
+                          </div>
+                          <div className="text-[10px] text-sky-100/75 font-mono">
+                            Lv.{savedOpenWorld.level} • {savedOpenWorld.defeatedBossIds?.length ?? 0}/5 Boss •{' '}
+                            {savedOpenWorld.embers} Embers
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        title={tr(language, 'Xóa bản lưu', 'Delete Save')}
+                        onClick={async () => {
+                          const ok = await clearOpenWorldSave();
+                          if (ok) setSavedOpenWorld(null);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1 shrink-0 transition"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{tr(language, 'Xóa', 'Reset')}</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (detectTouchDevice()) {
+                          void requestFullscreenLandscape();
+                        }
+                        setMultiplayerPatch({ mode: 'SOLO' });
+                        void resumeSavedOpenWorld(savedOpenWorld);
+                      }}
+                      className="w-full py-2.5 px-5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:brightness-110 active:scale-[0.98] text-stone-950 font-display font-extrabold text-xs sm:text-sm tracking-[0.12em] flex items-center justify-center gap-2 shadow-lg transition"
+                    >
+                      <Play className="w-4 h-4 fill-stone-950" />
+                      <span>
+                        {tr(
+                          language,
+                          `TIẾP TỤC HÀNH TRÌNH (LV.${savedOpenWorld.level})`,
+                          `CONTINUE JOURNEY (LV.${savedOpenWorld.level})`
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1041,11 +1118,13 @@ export function Overlays() {
                     void launchWithGeneratedMap('SOLO', undefined, undefined, undefined, 1, undefined, difficultyConfig);
                   }}
                   className={`ui-btn-primary w-full px-8 text-amber-50 font-display font-extrabold tracking-[0.16em] flex items-center justify-center gap-2 hover:scale-[1.03] hover:brightness-110 active:scale-95 transition-all duration-150 ${
-                    isCompactLandscape ? 'mt-3 py-2.5 text-xs' : 'mt-4 py-3.5 sm:py-4 text-sm sm:text-base'
+                    isCompactLandscape ? 'mt-2.5 py-2.5 text-xs' : 'mt-3.5 py-3.5 sm:py-4 text-sm sm:text-base'
                   }`}
                 >
                   <Play className={isCompactLandscape ? 'w-4 h-4 fill-amber-50' : 'w-5 h-5 fill-amber-50'} />
-                  {tr(language, 'BẮT ĐẦU HÀNH TRÌNH', 'BEGIN JOURNEY')}
+                  {savedOpenWorld
+                    ? tr(language, 'BẮT ĐẦU HÀNH TRÌNH MỚI', 'START NEW JOURNEY')
+                    : tr(language, 'BẮT ĐẦU HÀNH TRÌNH', 'BEGIN JOURNEY')}
                 </button>
               </>
             ) : (

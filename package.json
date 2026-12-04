@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:client": "vite --host",
+    "dev:models": "vite --host 127.0.0.1 --open /models-preview.html",
     "dev:server": "node server/multiplayer.mjs",
     "start": "node server/multiplayer.mjs",
     "build": "tsc -b && vite build",

@@ -28,6 +28,7 @@ import {
   TORCH_FADE_MS,
 } from '../../data/perks';
 import { getLiveGameConfig } from '../../data/gameConfig';
+import { buildOpenWorldPortals } from '../../data/portals';
 import { soundEngine } from '../../utils/audio';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
@@ -230,6 +231,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
     ) {
@@ -299,6 +301,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
     ) {
@@ -386,6 +389,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
     ) {
@@ -691,6 +695,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
     ) {
@@ -969,6 +974,9 @@ export function Player() {
         if (storeNow.isSpectating || storeNow.pvpMatchEnded || storeNow.playerState === 'DOWNED') return;
         if (storeNow.nearbyLootId) {
           storeNow.pickupItem(storeNow.nearbyLootId);
+        } else if (storeNow.nearbyPortalId) {
+          resetAllInputs();
+          storeNow.togglePortalModal(true);
         } else if (storeNow.nearbyForge) {
           resetAllInputs();
           storeNow.toggleForge(true);
@@ -1008,6 +1016,9 @@ export function Player() {
       if (storeNow.isSpectating || storeNow.pvpMatchEnded || storeNow.playerState === 'DOWNED') return;
       if (storeNow.nearbyLootId) {
         storeNow.pickupItem(storeNow.nearbyLootId);
+      } else if (storeNow.nearbyPortalId) {
+        cancelPcAim();
+        storeNow.togglePortalModal(true);
       } else if (storeNow.nearbyForge) {
         cancelPcAim();
         storeNow.toggleForge(true);
@@ -1214,6 +1225,18 @@ export function Player() {
       gameRefs.lockedBossArenaId = null;
     }
 
+    // Apply one-shot Teleport Portal / Save Resume warp synchronously onto Rapier RigidBody
+    if (gameRefs.pendingTeleportPos) {
+      const tp = gameRefs.pendingTeleportPos;
+      gameRefs.pendingTeleportPos = null;
+      rb.setTranslation({ x: tp[0], y: tp[1], z: tp[2] }, true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      gameRefs.playerPosition.set(tp[0], tp[1], tp[2]);
+      gameRefs.playerVisualPosition.set(tp[0], tp[1], tp[2]);
+      gameRefs.isLockedInBossArena = false;
+      gameRefs.lockedBossArenaId = null;
+    }
+
     // Sync raw Rapier physics translation into mutable gameRefs
     const tr = rb.translation();
     gameRefs.playerPosition.set(tr.x, tr.y, tr.z);
@@ -1252,6 +1275,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      store.portalModalOpen ||
       store.pauseOpen ||
       store.pendingPerkChoices.length > 0
     ) {
@@ -1372,6 +1396,27 @@ export function Player() {
       }
     }
     store.setNearbyForge(!isDowned && nearForge);
+
+    // Proximity check for unlocked Open World Boss Teleport Portals (Solo & Co-op)
+    let nearPortalId: string | null = null;
+    if (!isDowned && store.mode !== 'PVP' && !store.tutorialMode) {
+      const portals = buildOpenWorldPortals(
+        store.mode,
+        store.tutorialMode,
+        store.bossArenas,
+        store.bosses,
+        store.unlockedPortals
+      );
+      for (let i = 0; i < portals.length; i++) {
+        const pt = portals[i];
+        if (!pt.visibleInWorld) continue;
+        if (Math.hypot(tr.x - pt.x, tr.z - pt.z) <= 3.4) {
+          nearPortalId = pt.id;
+          break;
+        }
+      }
+    }
+    store.setNearbyPortalId(nearPortalId);
 
     let nearAirdrop: string | null = null;
     for (let i = 0; i < store.airdropChests.length; i++) {

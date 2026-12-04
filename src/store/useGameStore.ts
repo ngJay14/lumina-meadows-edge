@@ -75,11 +75,18 @@ import {
   getActiveWindShrines,
   getBushIdAt,
   getWorldHalfSizeForPlayers,
+  OPEN_WORLD_BOSS_META,
   PLAYER_SPAWN,
   setActiveSmokeCloudsForStealth,
   SHRINE_CENTER,
   STEALTH_BREAK_DURATION_MS,
 } from '../data/worldLayout';
+import { buildOpenWorldPortals } from '../data/portals';
+import {
+  getActiveAuthUser,
+  OpenWorldSaveData,
+  saveOpenWorldProgress,
+} from '../net/dbClient';
 import {
   computeScaledBossStats,
   DIFFICULTY_PRESETS,
@@ -218,13 +225,50 @@ function createInitialPlayerStats(): PlayerStats {
   };
 }
 
+function sanitizeSavedWeapon(raw: unknown, fallback: WeaponData): WeaponData {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const r = raw as Record<string, unknown>;
+  const type = r.type === 'SWORD' || r.type === 'GREATSWORD' || r.type === 'BOW' ? r.type : fallback.type;
+  const rarity =
+    r.rarity === 'COMMON' || r.rarity === 'RARE' || r.rarity === 'EPIC' || r.rarity === 'LEGENDARY'
+      ? r.rarity
+      : fallback.rarity;
+  return {
+    id: typeof r.id === 'string' && r.id ? r.id : fallback.id,
+    name: typeof r.name === 'string' && r.name ? r.name : fallback.name,
+    type,
+    rarity,
+    damageBonus: Number.isFinite(Number(r.damageBonus)) ? Number(r.damageBonus) : fallback.damageBonus,
+    attackSpeedMultiplier: Number.isFinite(Number(r.attackSpeedMultiplier))
+      ? Number(r.attackSpeedMultiplier)
+      : fallback.attackSpeedMultiplier,
+    critChanceBonus: Number.isFinite(Number(r.critChanceBonus))
+      ? Number(r.critChanceBonus)
+      : fallback.critChanceBonus,
+    range: Number.isFinite(Number(r.range)) ? Number(r.range) : fallback.range,
+    colorHex: typeof r.colorHex === 'string' && r.colorHex ? r.colorHex : fallback.colorHex,
+    upgradeLevel: Number.isFinite(Number(r.upgradeLevel)) ? Number(r.upgradeLevel) : fallback.upgradeLevel ?? 0,
+    baseDamageBonus: Number.isFinite(Number(r.baseDamageBonus))
+      ? Number(r.baseDamageBonus)
+      : fallback.baseDamageBonus,
+  };
+}
+
 function createBossForArena(
   arena: BossArena,
   totalArenas: number,
   partySize: number,
-  difficulty: DifficultyConfig
+  difficulty: DifficultyConfig,
+  mode: GameMode = 'SOLO'
 ): BossEntity {
   const stats = computeScaledBossStats(partySize, difficulty);
+  const isOpenWorldTiered = totalArenas >= 4 && mode !== 'PVP';
+  const meta = isOpenWorldTiered ? OPEN_WORLD_BOSS_META[arena.index] : undefined;
+  const hpMult = meta?.hpTierMult ?? 1;
+  const atkMult = meta?.atkTierMult ?? 1;
+  const scaledHp = Math.round(stats.maxHp * hpMult);
+  const scaledAtk = Math.round(stats.attack * atkMult);
+  const scaledExp = Math.round(stats.expReward * (0.9 + 0.15 * hpMult));
   const spawnX = arena.center[0];
   const spawnZ = arena.center[1] - 2.5;
   return {
@@ -233,18 +277,19 @@ function createBossForArena(
     arenaIndex: arena.index,
     arenaCenter: [...arena.center] as [number, number],
     name:
-      totalArenas > 1
+      meta?.bossName ??
+      (totalArenas > 1
         ? `Ancient Forest Guardian ${arena.romanNumeral}`
-        : 'Ancient Forest Guardian',
+        : 'Ancient Forest Guardian'),
     active: false,
     defeated: false,
     phase: 1,
     phase2Threshold: stats.phase2Threshold,
-    hp: stats.maxHp,
-    maxHp: stats.maxHp,
-    attack: stats.attack,
+    hp: scaledHp,
+    maxHp: scaledHp,
+    attack: scaledAtk,
     defense: stats.defense,
-    expReward: stats.expReward,
+    expReward: scaledExp,
     position: [spawnX, 0, spawnZ],
     state: 'IDLE',
     currentSkill: 'NONE',
@@ -291,9 +336,10 @@ function resetBossRuntimeMaps(bosses: BossEntity[]): void {
 function createInitialBosses(
   arenas: BossArena[] = getActiveBossArenas(),
   partySize = 1,
-  difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NORMAL
+  difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NORMAL,
+  mode: GameMode = 'SOLO'
 ): BossEntity[] {
-  const list = arenas.map((a) => createBossForArena(a, arenas.length, partySize, difficulty));
+  const list = arenas.map((a) => createBossForArena(a, arenas.length, partySize, difficulty, mode));
   resetBossRuntimeMaps(list);
   return list;
 }
@@ -315,9 +361,10 @@ function createInitialBoss(difficulty: DifficultyConfig = DIFFICULTY_PRESETS.NOR
 function createInitialFog(
   center: [number, number] = [0, 0],
   active = false,
-  playerCount = 2
+  playerCount = 2,
+  mode: GameMode = 'PVP'
 ): ToxicFogState {
-  const maxR = Math.round(getWorldHalfSizeForPlayers(playerCount) * 1.32);
+  const maxR = Math.round(getWorldHalfSizeForPlayers(playerCount, mode) * 1.32);
   return {
     active,
     centerX: center[0],
@@ -413,6 +460,7 @@ export interface GameStoreState {
   inventoryOpen: boolean;
   forgeOpen: boolean;
   pauseOpen: boolean;
+  portalModalOpen: boolean;
   muted: boolean;
   graphicsQuality: GraphicsQuality;
   currentZone: ZoneId;
@@ -422,8 +470,12 @@ export interface GameStoreState {
   nearbyLootId: string | null;
   nearbyChest: boolean;
   nearbyForge: boolean;
+  nearbyPortalId: string | null;
   nearbyAirdropId: string | null;
   nearbyDownedPlayerId: string | null;
+  unlockedPortals: string[];
+  lastSavedAt: string | null;
+  isSavingProgress: boolean;
   holdActionLabel: string | null;
   holdActionProgress: number;
   eventBannerText: string | null;
@@ -608,6 +660,11 @@ export interface GameStoreState {
   setNearbyLootId: (id: string | null) => void;
   setNearbyChest: (near: boolean) => void;
   setNearbyForge: (near: boolean) => void;
+  setNearbyPortalId: (id: string | null) => void;
+  togglePortalModal: (open?: boolean) => void;
+  teleportToPortal: (portalId: string) => void;
+  saveCurrentOpenWorldProgress: (silent?: boolean) => Promise<boolean>;
+  resumeSavedOpenWorld: (save: OpenWorldSaveData) => Promise<void>;
   setNearbyAirdropId: (id: string | null) => void;
   setNearbyDownedPlayerId: (id: string | null) => void;
   setHoldActionUi: (label: string | null, progress: number) => void;
@@ -740,6 +797,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   inventoryOpen: false,
   forgeOpen: false,
   pauseOpen: false,
+  portalModalOpen: false,
   muted: false,
   graphicsQuality: getDefaultGraphicsQuality(),
   currentZone: 'START_CLEARING',
@@ -749,8 +807,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   nearbyLootId: null,
   nearbyChest: false,
   nearbyForge: false,
+  nearbyPortalId: null,
   nearbyAirdropId: null,
   nearbyDownedPlayerId: null,
+  unlockedPortals: [],
+  lastSavedAt: null,
+  isSavingProgress: false,
   holdActionLabel: null,
   holdActionProgress: 0,
   eventBannerText: null,
@@ -990,9 +1052,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           difficulty: activeDifficulty,
           totalPlayerLevel: initialTotalLevel,
         });
-    const bosses = createInitialBosses(bundle.bossArenas, playerCount, activeDifficulty);
+    const bosses = createInitialBosses(bundle.bossArenas, playerCount, activeDifficulty, mode);
     const bossArenas = bundle.bossArenas.map((a) => ({ ...a, isAwakened: false, isCleared: false }));
-    const fog = createInitialFog(fogCenter ?? [0, 0], isPvp, playerCount);
+    const fog = createInitialFog(fogCenter ?? [0, 0], isPvp, playerCount, mode);
     const explosivePods: ExplosivePodEntity[] = getActiveExplosivePods().map((p) => ({
       id: p.id,
       x: p.x,
@@ -1023,6 +1085,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       inventoryOpen: false,
       forgeOpen: false,
       pauseOpen: false,
+      portalModalOpen: false,
       localMatchStats: freshMatchStats,
       chestOpened: isPvp,
       shrineLit: false,
@@ -1030,6 +1093,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       dayNightRemainingSec: 180,
       torchActiveUntil: 0,
       nearbyForge: false,
+      nearbyPortalId: null,
+      unlockedPortals: [],
       nearbyAirdropId: null,
       nearbyDownedPlayerId: null,
       holdActionLabel: null,
@@ -1135,6 +1200,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       inventoryOpen: false,
       forgeOpen: false,
       pauseOpen: false,
+      portalModalOpen: false,
+      nearbyPortalId: null,
+      unlockedPortals: [],
       pendingPerkChoices: [],
       coopRespawnAt: null,
       isSpectating: false,
@@ -2058,6 +2126,35 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const matched = nextBosses.find((b) => b.id === a.arenaId);
         return matched ? { ...a, isAwakened: matched.active, isCleared: matched.defeated } : a;
       });
+      if (current.mode !== 'PVP' && !current.tutorialMode) {
+        const newlyDefeated = nextBosses.filter((b) => {
+          if (!b.defeated) return false;
+          const prev = existingBossById.get(b.id);
+          return !prev?.defeated || !current.unlockedPortals.includes(b.id);
+        });
+        if (newlyDefeated.length > 0) {
+          const merged = Array.from(
+            new Set([...current.unlockedPortals, ...newlyDefeated.map((b) => b.id)])
+          );
+          patch.unlockedPortals = merged;
+          const clearedCount = nextBosses.filter((b) => b.defeated).length;
+          const totalBosses = nextBosses.length;
+          const lastDefeated = newlyDefeated[newlyDefeated.length - 1];
+          const meta = OPEN_WORLD_BOSS_META[lastDefeated.arenaIndex ?? 0];
+          const zoneLabel =
+            current.language === 'en'
+              ? meta?.zoneNameEn ?? lastDefeated.name
+              : meta?.zoneNameVi ?? lastDefeated.name;
+          patch.eventBannerText =
+            current.language === 'en'
+              ? `🌀 Teleport Portal unlocked at ${zoneLabel}! (${clearedCount}/${totalBosses} Bosses)`
+              : `🌀 Cổng Dịch Chuyển tại ${zoneLabel} đã mở! (${clearedCount}/${totalBosses} Boss)`;
+          patch.eventBannerUntil = now + 5200;
+          setTimeout(() => {
+            void get().saveCurrentOpenWorldProgress(true);
+          }, 80);
+        }
+      }
     }
 
     if (dayNightChanged && dn) {
@@ -2477,9 +2574,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         a.arenaId === bossId ? { ...a, isAwakened: false, isCleared: true } : a
       );
       const everyDefeated = allCleared || nextBosses.every((b) => b.defeated);
+      const nextUnlocked =
+        s.mode !== 'PVP' && !s.tutorialMode && !s.unlockedPortals.includes(bossId)
+          ? [...s.unlockedPortals, bossId]
+          : s.unlockedPortals;
       return {
         shrineLit: everyDefeated || s.shrineLit,
         victory: s.mode === 'PVP' ? false : everyDefeated,
+        unlockedPortals: nextUnlocked,
         player: {
           ...s.player,
           embers: s.player.embers + bonusEmbers,
@@ -2489,6 +2591,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         boss: nextBosses[0] ?? s.boss,
       };
     });
+    const after = get();
+    if (after.mode !== 'PVP' && !after.tutorialMode) {
+      void after.saveCurrentOpenWorldProgress(true);
+    }
   },
 
   mergeRemoteDroppedItems: (items) => {
@@ -2736,6 +2842,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       started: false,
       inventoryOpen: false,
       forgeOpen: false,
+      portalModalOpen: false,
+      nearbyPortalId: null,
+      unlockedPortals: [],
       isNight: false,
       torchActiveUntil: 0,
     });
@@ -2770,6 +2879,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         inventoryOpen: next,
         forgeOpen: nextForge,
         pauseOpen: next ? false : s.pauseOpen,
+        portalModalOpen: next ? false : s.portalModalOpen,
       };
     });
     pushImmediatePlayerState(get());
@@ -2796,6 +2906,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       forgeOpen: next,
       inventoryOpen: next ? false : s.inventoryOpen,
       pauseOpen: next ? false : s.pauseOpen,
+      portalModalOpen: next ? false : s.portalModalOpen,
     });
     pushImmediatePlayerState(get());
   },
@@ -2812,6 +2923,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pauseOpen: next,
       inventoryOpen: next ? false : s.inventoryOpen,
       forgeOpen: next ? false : s.forgeOpen,
+      portalModalOpen: next ? false : s.portalModalOpen,
     });
     pushImmediatePlayerState(get());
   },
@@ -2822,6 +2934,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       s.exitTutorial(false);
       set({ pauseOpen: false });
       return;
+    }
+    if ((s.mode === 'SOLO' || s.mode === 'COOP') && !s.gameOver) {
+      void s.saveCurrentOpenWorldProgress(true);
     }
     if ((s.mode === 'COOP' || s.mode === 'PVP') && s.roomCode) {
       multiplayerClient.leaveRoom();
@@ -2852,6 +2967,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pauseOpen: false,
       inventoryOpen: false,
       forgeOpen: false,
+      portalModalOpen: false,
+      nearbyPortalId: null,
+      unlockedPortals: [],
       localInActiveBossFight: false,
       chatMessages: [],
       pendingPerkChoices: [],
@@ -2931,6 +3049,275 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (get().nearbyForge !== nearbyForge) {
       set({ nearbyForge });
     }
+  },
+
+  setNearbyPortalId: (nearbyPortalId) => {
+    if (get().nearbyPortalId !== nearbyPortalId) {
+      set({ nearbyPortalId });
+    }
+  },
+
+  togglePortalModal: (open) => {
+    const s = get();
+    if (s.mode === 'PVP' || s.tutorialMode || !s.started) return;
+    const next = open !== undefined ? open : !s.portalModalOpen;
+    if (next) {
+      gameRefs.inForgeShop = false;
+      gameRefs.aimPreview.active = false;
+    }
+    set({
+      portalModalOpen: next,
+      inventoryOpen: next ? false : s.inventoryOpen,
+      forgeOpen: next ? false : s.forgeOpen,
+      pauseOpen: next ? false : s.pauseOpen,
+    });
+    pushImmediatePlayerState(get());
+  },
+
+  teleportToPortal: (portalId) => {
+    const s = get();
+    if (s.mode === 'PVP' || s.tutorialMode || !s.started) return;
+    const portals = buildOpenWorldPortals(
+      s.mode,
+      s.tutorialMode,
+      s.bossArenas,
+      s.bosses,
+      s.unlockedPortals
+    );
+    const dest = portals.find((p) => p.id === portalId);
+    if (!dest || !dest.unlocked) return;
+
+    const targetPos: [number, number, number] = [dest.arriveX, 1.35, dest.arriveZ];
+    gameRefs.pendingTeleportPos = targetPos;
+    gameRefs.playerPosition.set(dest.arriveX, 1.0, dest.arriveZ);
+    gameRefs.playerVisualPosition.set(dest.arriveX, 1.0, dest.arriveZ);
+    gameRefs.playerVelocity.set(0, 0, 0);
+    gameRefs.isLockedInBossArena = false;
+    gameRefs.lockedBossArenaId = null;
+
+    soundEngine.playLevelUp();
+    s.addRingVfx({
+      position: [dest.arriveX, 0.25, dest.arriveZ],
+      maxRadius: 5.5,
+      color: dest.accentColor || '#38bdf8',
+      durationMs: 750,
+    });
+    const destTitle = s.language === 'en' ? dest.nameEn : dest.nameVi;
+    set({
+      portalModalOpen: false,
+      nearbyPortalId: dest.id,
+      eventBannerText:
+        s.language === 'en'
+          ? `🌀 Teleported to ${destTitle}`
+          : `🌀 Đã dịch chuyển tới ${destTitle}`,
+      eventBannerUntil: performance.now() + 2800,
+    });
+    pushImmediatePlayerState(get());
+    void get().saveCurrentOpenWorldProgress(true);
+  },
+
+  saveCurrentOpenWorldProgress: async (silent = false) => {
+    const s = get();
+    if (!s.started || s.tutorialMode || s.mode === 'PVP' || s.gameOver) return false;
+    const authUser = getActiveAuthUser();
+    if (!authUser?.isRegistered) {
+      if (!silent) {
+        s.showEventBanner(
+          s.language === 'en'
+            ? '🔒 Sign in with a registered account to save Open World progress!'
+            : '🔒 Hãy đăng nhập tài khoản đã đăng ký để lưu tiến trình Thế Giới Mở!',
+          3200
+        );
+      }
+      return false;
+    }
+    if (s.isSavingProgress) return false;
+    set({ isSavingProgress: true });
+    try {
+      const lp = gameRefs.playerPosition;
+      const defeatedBossIds = s.bosses.filter((b) => b.defeated).map((b) => b.id);
+      const unlockedPortals = Array.from(new Set([...s.unlockedPortals, ...defeatedBossIds]));
+      const payload: OpenWorldSaveData = {
+        version: 1,
+        worldSeed: s.mapSeed,
+        difficultyPreset: s.difficultyConfig.preset,
+        playerPos: [
+          Number(lp.x.toFixed(2)),
+          1.35,
+          Number(lp.z.toFixed(2)),
+        ],
+        level: s.player.level,
+        exp: s.player.exp,
+        maxHp: s.player.maxHp,
+        currentHp: Math.max(1, Math.round(s.player.currentHp)),
+        baseAttack: s.player.baseAttack,
+        defense: s.player.defense,
+        moveSpeed: s.player.moveSpeed,
+        critChance: s.player.critChance,
+        critMultiplier: s.player.critMultiplier,
+        embers: s.player.embers,
+        potions: s.player.potions,
+        arrows: s.player.arrows,
+        maxArrows: s.player.maxArrows,
+        torches: s.player.torches,
+        tacticalItems: [...s.player.tacticalItems],
+        perks: [...s.player.perks],
+        equippedMelee: { ...s.player.equippedMelee } as unknown as Record<string, unknown>,
+        equippedBow: { ...s.player.equippedBow } as unknown as Record<string, unknown>,
+        inventory: s.player.inventory.map((w) => ({ ...w } as unknown as Record<string, unknown>)),
+        defeatedBossIds,
+        unlockedPortals,
+        chestOpened: s.chestOpened,
+      };
+      const res = await saveOpenWorldProgress(payload);
+      if (res.ok) {
+        const savedAt = res.savedAt ?? new Date().toISOString();
+        set({ lastSavedAt: savedAt, isSavingProgress: false });
+        if (!silent) {
+          get().showEventBanner(
+            get().language === 'en'
+              ? '💾 Open World progress saved!'
+              : '💾 Đã lưu tiến trình Thế Giới Mở!',
+            2600
+          );
+        }
+        return true;
+      }
+      set({ isSavingProgress: false });
+      if (!silent) {
+        get().showEventBanner(
+          res.error ??
+            (get().language === 'en'
+              ? '⚠️ Failed to save progress'
+              : '⚠️ Lưu tiến trình thất bại'),
+          3000
+        );
+      }
+      return false;
+    } catch {
+      set({ isSavingProgress: false });
+      return false;
+    }
+  },
+
+  resumeSavedOpenWorld: async (save) => {
+    const current = get();
+    const presetKey = save.difficultyPreset as keyof typeof DIFFICULTY_PRESETS;
+    const restoredDiff = DIFFICULTY_PRESETS[presetKey] ?? current.difficultyConfig;
+    const safePos: [number, number, number] =
+      Array.isArray(save.playerPos) && save.playerPos.length >= 3
+        ? [
+            Number.isFinite(Number(save.playerPos[0])) ? Number(save.playerPos[0]) : PLAYER_SPAWN[0],
+            1.35,
+            Number.isFinite(Number(save.playerPos[2])) ? Number(save.playerPos[2]) : PLAYER_SPAWN[2],
+          ]
+        : [...PLAYER_SPAWN];
+
+    await get().launchWithGeneratedMap(
+      'SOLO',
+      Number.isFinite(Number(save.worldSeed)) ? Number(save.worldSeed) : undefined,
+      safePos,
+      undefined,
+      1,
+      undefined,
+      restoredDiff
+    );
+
+    const defaults = createInitialPlayerStats();
+    const equippedMelee = sanitizeSavedWeapon(save.equippedMelee, defaults.equippedMelee);
+    const equippedBow = sanitizeSavedWeapon(save.equippedBow, defaults.equippedBow);
+    const rawInv = Array.isArray(save.inventory) ? save.inventory : [];
+    const restoredInv: WeaponData[] = rawInv
+      .map((item, i) => sanitizeSavedWeapon(item, i === 0 ? equippedMelee : equippedBow))
+      .slice(0, 32);
+    if (!restoredInv.some((w) => w.id === equippedMelee.id)) restoredInv.unshift(equippedMelee);
+    if (!restoredInv.some((w) => w.id === equippedBow.id)) restoredInv.push(equippedBow);
+
+    const restoredLevel = Math.max(1, Math.min(99, Math.round(Number(save.level) || 1)));
+    const restoredMaxHp = Math.max(80, Math.round(Number(save.maxHp) || defaults.maxHp));
+    const restoredHp = Math.max(
+      1,
+      Math.min(restoredMaxHp, Math.round(Number(save.currentHp) || restoredMaxHp))
+    );
+    const validTacticals = (Array.isArray(save.tacticalItems) ? save.tacticalItems : []).filter(
+      (t): t is TacticalItemKind => t === 'SMOKE_BOMB' || t === 'BEAR_TRAP'
+    );
+    const validPerks = (Array.isArray(save.perks) ? save.perks : []).filter(
+      (p): p is PerkId => p in PERK_CATALOG
+    );
+    const defeatedSet = new Set(Array.isArray(save.defeatedBossIds) ? save.defeatedBossIds : []);
+    const unlockedSet = new Set([
+      ...(Array.isArray(save.unlockedPortals) ? save.unlockedPortals : []),
+      ...defeatedSet,
+    ]);
+
+    gameRefs.pendingTeleportPos = safePos;
+    gameRefs.playerPosition.set(safePos[0], 1.0, safePos[2]);
+    gameRefs.playerVisualPosition.set(safePos[0], 1.0, safePos[2]);
+
+    set((s) => {
+      const nextBosses = s.bosses.map((b) =>
+        defeatedSet.has(b.id)
+          ? {
+              ...b,
+              hp: 0,
+              active: false,
+              defeated: true,
+              state: 'DEAD' as EnemyState,
+              currentSkill: 'NONE' as BossSkill,
+            }
+          : b
+      );
+      const nextArenas = s.bossArenas.map((a) =>
+        defeatedSet.has(a.arenaId) ? { ...a, isAwakened: false, isCleared: true } : a
+      );
+      const allCleared = nextBosses.length > 0 && nextBosses.every((b) => b.defeated);
+      return {
+        chestOpened: Boolean(save.chestOpened),
+        shrineLit: allCleared,
+        unlockedPortals: Array.from(unlockedSet),
+        lastSavedAt: save.savedAt ?? null,
+        lastLevelReached: restoredLevel,
+        bosses: nextBosses,
+        bossArenas: nextArenas,
+        boss: nextBosses[0] ?? s.boss,
+        player: {
+          ...s.player,
+          level: restoredLevel,
+          exp: Math.max(0, Math.round(Number(save.exp) || 0)),
+          expToNextLevel: calcExpToNextLevel(restoredLevel),
+          maxHp: restoredMaxHp,
+          currentHp: restoredHp,
+          baseAttack: Math.max(10, Math.round(Number(save.baseAttack) || defaults.baseAttack)),
+          defense: Math.max(0, Math.round(Number(save.defense) || defaults.defense)),
+          moveSpeed: Number.isFinite(Number(save.moveSpeed))
+            ? Number(save.moveSpeed)
+            : defaults.moveSpeed,
+          critChance: Number.isFinite(Number(save.critChance))
+            ? Number(save.critChance)
+            : defaults.critChance,
+          critMultiplier: Number.isFinite(Number(save.critMultiplier))
+            ? Number(save.critMultiplier)
+            : defaults.critMultiplier,
+          embers: Math.max(0, Math.round(Number(save.embers) || 0)),
+          potions: Math.max(0, Math.round(Number(save.potions) || 0)),
+          arrows: Math.max(0, Math.round(Number(save.arrows) || 0)),
+          maxArrows: Math.max(10, Math.round(Number(save.maxArrows) || defaults.maxArrows)),
+          torches: Math.max(0, Math.min(MAX_TORCHES, Math.round(Number(save.torches) || 0))),
+          tacticalItems: validTacticals.slice(0, 2),
+          perks: Array.from(new Set(validPerks)),
+          equippedMelee,
+          equippedBow,
+          inventory: restoredInv,
+        },
+        eventBannerText:
+          s.language === 'en'
+            ? `🗺️ Resumed Open World (Lv.${restoredLevel} • ${defeatedSet.size}/${nextBosses.length} Bosses)`
+            : `🗺️ Đã khôi phục hành trình (Lv.${restoredLevel} • ${defeatedSet.size}/${nextBosses.length} Boss)`,
+        eventBannerUntil: performance.now() + 4200,
+      };
+    });
+    get().syncEnemiesToTotalPlayerLevel();
   },
 
   setNearbyAirdropId: (nearbyAirdropId) => {
@@ -3435,6 +3822,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           { position: [p.x, 0.15, p.z], maxRadius: 4.5, color: '#facc15', durationMs: 850 },
           'OTHERS'
         );
+      }
+      if ((state.mode === 'SOLO' || state.mode === 'COOP') && !state.tutorialMode) {
+        void get().saveCurrentOpenWorldProgress(true);
       }
     }
   },
@@ -4009,21 +4399,34 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
       const bonusEmbers = Math.round(100 * state.difficultyConfig.rewardMult);
 
-      set((s) => ({
-        bosses: nextBosses,
-        bossArenas: nextArenas,
-        boss: nextBosses[0] ?? s.boss,
-        shrineLit: s.mode === 'PVP' ? s.shrineLit : allBossesCleared,
-        // Co-op / Solo: Victory triggers ONLY once ALL Boss Arenas are cleared! PvP never ends early.
-        victory: s.mode === 'PVP' ? false : allBossesCleared,
-      }));
+      set((s) => {
+        const nextUnlocked =
+          s.mode !== 'PVP' && !s.tutorialMode && !s.unlockedPortals.includes(boss.id)
+            ? [...s.unlockedPortals, boss.id]
+            : s.unlockedPortals;
+        return {
+          bosses: nextBosses,
+          bossArenas: nextArenas,
+          boss: nextBosses[0] ?? s.boss,
+          unlockedPortals: nextUnlocked,
+          shrineLit: s.mode === 'PVP' ? s.shrineLit : allBossesCleared,
+          // Co-op / Solo: Victory triggers ONLY once ALL Boss Arenas are cleared! PvP never ends early.
+          victory: s.mode === 'PVP' ? false : allBossesCleared,
+        };
+      });
 
-      if (!allBossesCleared && state.mode === 'COOP') {
+      if (state.mode !== 'PVP' && !state.tutorialMode) {
+        const meta = OPEN_WORLD_BOSS_META[boss.arenaIndex ?? 0];
+        const zoneLabel =
+          state.language === 'en'
+            ? meta?.zoneNameEn ?? boss.name
+            : meta?.zoneNameVi ?? boss.name;
         const bannerMsg =
           state.language === 'en'
-            ? `🔥 ${boss.name} defeated! Bosses cleared: ${clearedCount}/${totalBosses}`
-            : `🔥 Đã hạ gục ${boss.name}! Tiến độ Boss: ${clearedCount}/${totalBosses}`;
-        state.showEventBanner(bannerMsg, 4500);
+            ? `🌀 Teleport Portal unlocked at ${zoneLabel}! (${clearedCount}/${totalBosses} Bosses)`
+            : `🌀 Cổng Dịch Chuyển tại ${zoneLabel} đã mở! (${clearedCount}/${totalBosses} Boss)`;
+        state.showEventBanner(bannerMsg, 5200);
+        void get().saveCurrentOpenWorldProgress(true);
       }
 
       const victoryRing = {

@@ -59,7 +59,7 @@ function buildPooledMeshVisual(scene: THREE.Object3D): PooledMeshVfxVisual {
       const cloneOne = (m: THREE.Material) => {
         const copy = m.clone();
         if (copy instanceof THREE.MeshStandardMaterial) {
-          copy.flatShading = true;
+          copy.flatShading = false;
           copy.side = THREE.DoubleSide;
           copy.transparent = true;
           copy.depthWrite = false;

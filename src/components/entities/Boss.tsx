@@ -76,7 +76,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           const copy = m.clone();
           allMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             if (copy.name.includes('Boss_Core')) {
               cMats.push(copy);
             } else {

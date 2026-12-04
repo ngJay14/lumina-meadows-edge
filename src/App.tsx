@@ -8,6 +8,7 @@ import { LandscapeGate } from './components/ui/LandscapeGate';
 import { MobileControls } from './components/ui/MobileControls';
 import { Overlays } from './components/ui/Overlays';
 import { PauseModal } from './components/ui/PauseModal';
+import { PortalTravelModal } from './components/ui/PortalTravelModal';
 import { TutorialOverlay } from './components/ui/TutorialOverlay';
 import { useGameStore } from './store/useGameStore';
 import { soundEngine } from './utils/audio';
@@ -69,6 +70,7 @@ function GameApp() {
       <MobileControls />
       <InventoryModal />
       <ForgeModal />
+      <PortalTravelModal />
       <PauseModal />
       <TutorialOverlay />
       <Overlays />

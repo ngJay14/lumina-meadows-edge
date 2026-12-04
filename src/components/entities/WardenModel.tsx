@@ -72,7 +72,8 @@ function cloneSceneWithMaterials(source: THREE.Object3D): {
         const copy = m.clone();
         materials.push(copy);
         if (copy instanceof THREE.MeshStandardMaterial) {
-          copy.flatShading = true;
+          // Respect Blender's exported smooth & auto-smooth split normals!
+          copy.flatShading = false;
           copy.needsUpdate = true;
         }
         return copy;

@@ -177,6 +177,13 @@ export function stepHostEnemyAi(
   const toPlayerX = nearest.x - pos.x;
   const toPlayerZ = nearest.z - pos.z;
   const distToPlayer = hasVisibleTarget ? Math.max(0.001, nearest.dist) : 999;
+
+  // Open World Mobile Optimization: hibernate wild mobs > 54m away from all players (0 CPU cost!)
+  if (!enemy.isMinion && distToPlayer > 54 && rt.aiState !== 'HURT') {
+    rt.vel.set(0, 0);
+    rt.movingSpeed = 0;
+    return rt;
+  }
   const dirToPlayerX = hasVisibleTarget ? toPlayerX / distToPlayer : 0;
   const dirToPlayerZ = hasVisibleTarget ? toPlayerZ / distToPlayer : 1;
 

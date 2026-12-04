@@ -22,7 +22,7 @@ function DroppedWeaponGlb({ weapon, beamColor }: { weapon: WeaponData; beamColor
           const copy = m.clone();
           mats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             if (copy.name.startsWith('Mat_Sword_Silver') || copy.name.startsWith('Mat_Bow_Wood')) {
               copy.color.set(weapon.colorHex);
               copy.emissive.set(beamColor);

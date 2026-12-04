@@ -97,7 +97,7 @@ function cloneProjectileGlb(scene: THREE.Object3D): ClonedGlbSlot {
         const copy = m.clone();
         mats.push(copy);
         if (copy instanceof THREE.MeshStandardMaterial) {
-          copy.flatShading = true;
+          copy.flatShading = false;
           copy.side = THREE.DoubleSide;
           copy.transparent = true;
           copy.depthWrite = false;

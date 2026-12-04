@@ -118,16 +118,53 @@ export const ASSET_CATALOG = [
     defaultPath: '/models/bear_trap.glb',
   },
   {
+    key: 'teleport_portal',
+    label: 'Cổng Dịch Chuyển Phòng Boss (Teleport Portal)',
+    category: 'INTERACTIVE',
+    defaultPath: '/models/teleport_portal.glb',
+    rigHint: 'Hỗ trợ node hoạt ảnh xoay: Portal_Ring, Portal_Vortex',
+  },
+  {
     key: 'prop_pine_tree',
     label: 'Cây Thông Rừng',
     category: 'ENVIRONMENT',
     defaultPath: '/models/prop_pine_tree.glb',
   },
   {
+    key: 'prop_oak_tree',
+    label: 'Cây Sồi Cổ Thụ (Open World)',
+    category: 'ENVIRONMENT',
+    defaultPath: '/models/prop_oak_tree.glb',
+  },
+  {
     key: 'prop_rock',
     label: 'Tảng Đá Môi Trường',
     category: 'ENVIRONMENT',
     defaultPath: '/models/prop_rock.glb',
+  },
+  {
+    key: 'prop_ruin_arch',
+    label: 'Cổng Tàn Tích Cổ (Open World)',
+    category: 'ENVIRONMENT',
+    defaultPath: '/models/prop_ruin_arch.glb',
+  },
+  {
+    key: 'prop_mushroom_cluster',
+    label: 'Cụm Nấm Phát Sáng (Open World)',
+    category: 'ENVIRONMENT',
+    defaultPath: '/models/prop_mushroom_cluster.glb',
+  },
+  {
+    key: 'prop_flower_bush',
+    label: 'Bụi Hoa Rừng (Open World)',
+    category: 'ENVIRONMENT',
+    defaultPath: '/models/prop_flower_bush.glb',
+  },
+  {
+    key: 'prop_mountain_ridge',
+    label: 'Dãy Núi Rìa Bản Đồ (Map Border)',
+    category: 'ENVIRONMENT',
+    defaultPath: '/models/prop_mountain_ridge.glb',
   },
   {
     key: 'prop_fence',

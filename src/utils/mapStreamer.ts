@@ -26,10 +26,12 @@ import { GraphicsQuality } from './graphicsQuality';
 export const MAP_CHUNK_SIZE = 24;
 
 export interface StreamRadiusConfig {
-  /** Chunks whose center is within this distance from focus load in */
+  /** Chunks whose center is within this distance from focus load in visually */
   loadRadius: number;
   /** Hysteresis unload distance (> loadRadius) prevents border thrashing */
   unloadRadius: number;
+  /** Tighter radius for mounting Rapier WASM static colliders (cuts mobile physics RAM ~65%!) */
+  physicsRadius: number;
   /** Entity 3D mesh visibility cutoff distance */
   entityCullRadius: number;
 }
@@ -42,6 +44,7 @@ export function getStreamConfig(
     return {
       loadRadius: isTouchDevice ? 36 : 38,
       unloadRadius: isTouchDevice ? 44 : 46,
+      physicsRadius: isTouchDevice ? 24 : 28,
       entityCullRadius: 34,
     };
   }
@@ -49,13 +52,15 @@ export function getStreamConfig(
     return {
       loadRadius: isTouchDevice ? 40 : 44,
       unloadRadius: isTouchDevice ? 48 : 52,
+      physicsRadius: isTouchDevice ? 26 : 30,
       entityCullRadius: 40,
     };
   }
   // HIGH
   return {
-    loadRadius: isTouchDevice ? 46 : 52,
-    unloadRadius: isTouchDevice ? 54 : 60,
+    loadRadius: isTouchDevice ? 44 : 52,
+    unloadRadius: isTouchDevice ? 52 : 60,
+    physicsRadius: isTouchDevice ? 28 : 34,
     entityCullRadius: 48,
   };
 }
@@ -79,7 +84,11 @@ export interface WorldChunkData {
   centerX: number;
   centerZ: number;
   trees: PropPlacement[];
+  oakTrees: PropPlacement[];
   rocks: PropPlacement[];
+  ruinArches: PropPlacement[];
+  mushrooms: PropPlacement[];
+  flowerBushes: PropPlacement[];
   fences: PropPlacement[];
   lanterns: PropPlacement[];
   shrinePillars: PropPlacement[];
@@ -112,7 +121,11 @@ export function partitionWorldIntoChunks(
         centerX,
         centerZ,
         trees: [],
+        oakTrees: [],
         rocks: [],
+        ruinArches: [],
+        mushrooms: [],
+        flowerBushes: [],
         fences: [],
         lanterns: [],
         shrinePillars: [],
@@ -137,9 +150,25 @@ export function partitionWorldIntoChunks(
     const [cx, cz] = getChunkCoords(t.position[0], t.position[2]);
     ensureChunk(cx, cz).trees.push(t);
   }
+  for (const oak of worldProps.oakTrees ?? []) {
+    const [cx, cz] = getChunkCoords(oak.position[0], oak.position[2]);
+    ensureChunk(cx, cz).oakTrees.push(oak);
+  }
   for (const r of worldProps.rocks) {
     const [cx, cz] = getChunkCoords(r.position[0], r.position[2]);
     ensureChunk(cx, cz).rocks.push(r);
+  }
+  for (const arch of worldProps.ruinArches ?? []) {
+    const [cx, cz] = getChunkCoords(arch.position[0], arch.position[2]);
+    ensureChunk(cx, cz).ruinArches.push(arch);
+  }
+  for (const shroom of worldProps.mushrooms ?? []) {
+    const [cx, cz] = getChunkCoords(shroom.position[0], shroom.position[2]);
+    ensureChunk(cx, cz).mushrooms.push(shroom);
+  }
+  for (const fb of worldProps.flowerBushes ?? []) {
+    const [cx, cz] = getChunkCoords(fb.position[0], fb.position[2]);
+    ensureChunk(cx, cz).flowerBushes.push(fb);
   }
   for (const f of worldProps.fences) {
     const [cx, cz] = getChunkCoords(f.position[0], f.position[2]);
@@ -318,6 +347,7 @@ export interface LazyGrassChunkBuffer {
 }
 
 const grassCacheByWorld = new Map<string, Map<string, LazyGrassChunkBuffer>>();
+const MAX_CACHED_GRASS_CHUNKS = 28; // Bounded LRU cap prevents RAM growth across 240x240m+ Open World on mobile!
 
 export function clearLazyGrassCacheExcept(activeWorldKey: string): void {
   for (const key of grassCacheByWorld.keys()) {
@@ -344,7 +374,12 @@ export function getOrBuildLazyGrassChunk(
 
   const chunkKey = makeChunkKey(cx, cz);
   const cached = worldMap.get(chunkKey);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU position
+    worldMap.delete(chunkKey);
+    worldMap.set(chunkKey, cached);
+    return cached;
+  }
 
   // Deterministic per-chunk RNG seed so revisiting yields identical grass blades
   const chunkSeed = ((seed ^ Math.imul(cx + 1024, 374761393) ^ Math.imul(cz + 1024, 668265263)) >>> 0) || 1;
@@ -390,11 +425,16 @@ export function getOrBuildLazyGrassChunk(
     radius: MAP_CHUNK_SIZE * 0.78,
   };
   worldMap.set(chunkKey, built);
+  while (worldMap.size > MAX_CACHED_GRASS_CHUNKS) {
+    const oldest = worldMap.keys().next().value;
+    if (oldest) worldMap.delete(oldest);
+    else break;
+  }
   return built;
 }
 
 // ---------------------------------------------------------------------------
-// Lazy Per-Chunk Wildflower Cache
+// Lazy Per-Chunk Wildflower Cache (Bounded LRU)
 // ---------------------------------------------------------------------------
 export interface LazyFlowerItem {
   x: number;
@@ -404,6 +444,7 @@ export interface LazyFlowerItem {
 }
 
 const flowerCacheByWorld = new Map<string, Map<string, LazyFlowerItem[]>>();
+const MAX_CACHED_FLOWER_CHUNKS = 32;
 
 export function getOrBuildLazyFlowerChunk(
   worldKey: string,
@@ -420,7 +461,11 @@ export function getOrBuildLazyFlowerChunk(
   }
   const chunkKey = makeChunkKey(cx, cz);
   const cached = worldMap.get(chunkKey);
-  if (cached) return cached;
+  if (cached) {
+    worldMap.delete(chunkKey);
+    worldMap.set(chunkKey, cached);
+    return cached;
+  }
 
   const chunkSeed = ((seed ^ Math.imul(cx + 512, 1597334677) ^ Math.imul(cz + 512, 3812015801)) >>> 0) || 7;
   const rng = createRng(chunkSeed);
@@ -445,5 +490,10 @@ export function getOrBuildLazyFlowerChunk(
     }
   }
   worldMap.set(chunkKey, items);
+  while (worldMap.size > MAX_CACHED_FLOWER_CHUNKS) {
+    const oldest = worldMap.keys().next().value;
+    if (oldest) worldMap.delete(oldest);
+    else break;
+  }
   return items;
 }

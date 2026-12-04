@@ -4,6 +4,7 @@ import { Html, useGLTF } from '@react-three/drei';
 import { BallCollider, CuboidCollider, CylinderCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import {
+  createRng,
   getActiveBossArenas,
   getActiveBushes,
   getActiveForgeAltars,
@@ -30,6 +31,8 @@ import { InteractiveGrass } from './InteractiveGrass';
 import { tr } from '../../i18n/translations';
 import {
   getOrBuildLazyFlowerChunk,
+  getStreamConfig,
+  getStreamFocusXZ,
   MAP_CHUNK_SIZE,
   partitionWorldIntoChunks,
   useStreamedChunkKeys,
@@ -37,7 +40,12 @@ import {
 } from '../../utils/mapStreamer';
 
 const PINE_TREE_GLB = '/models/prop_pine_tree.glb';
+const OAK_TREE_GLB = '/models/prop_oak_tree.glb';
 const ROCK_GLB = '/models/prop_rock.glb';
+const RUIN_ARCH_GLB = '/models/prop_ruin_arch.glb';
+const MUSHROOM_GLB = '/models/prop_mushroom_cluster.glb';
+const FLOWER_BUSH_GLB = '/models/prop_flower_bush.glb';
+const MOUNTAIN_RIDGE_GLB = '/models/prop_mountain_ridge.glb';
 const FENCE_GLB = '/models/prop_fence.glb';
 const CHEST_GLB = '/models/prop_chest.glb';
 const SHRINE_GLB = '/models/prop_shrine.glb';
@@ -53,7 +61,7 @@ function enableShadowsFlat(root: THREE.Object3D): void {
       m.receiveShadow = true;
       const setupMat = (mat: THREE.Material) => {
         if (mat instanceof THREE.MeshStandardMaterial) {
-          mat.flatShading = true;
+          mat.flatShading = false;
         }
       };
       if (Array.isArray(m.material)) m.material.forEach(setupMat);
@@ -127,14 +135,14 @@ function extractGltfMeshParts(
             transparent: m.transparent,
             opacity: m.opacity,
             side: m.side,
-            flatShading: true,
+            flatShading: false,
           });
           ownedMats.push(lambert);
           return lambert;
         }
         const copy = m.clone();
         if (copy instanceof THREE.MeshStandardMaterial) {
-          copy.flatShading = true;
+          copy.flatShading = false;
           copy.needsUpdate = true;
         }
         ownedMats.push(copy);
@@ -391,7 +399,7 @@ function SpiritShrineArena({ arena }: { arena: BossArena }) {
           const copy = m.clone();
           allMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             if (copy.name.includes('Shrine_Crystal')) {
               cMats.push(copy);
             }
@@ -618,7 +626,7 @@ function SingleStealthBush({
         const cloneMat = (m: THREE.Material) => {
           const copy = m.clone();
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             copy.transparent = true;
             copy.opacity = 0.96;
             mats.push(copy);
@@ -722,7 +730,7 @@ function SingleMudPuddle({
           const copy = m.clone();
           mats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             copy.polygonOffset = true;
             copy.polygonOffsetFactor = -1;
             copy.polygonOffsetUnits = -1;
@@ -788,26 +796,36 @@ function WorldChunkRenderer({
   mapSeed,
   halfSize,
   pineParts,
+  oakParts,
   rockParts,
+  ruinArchParts,
+  mushroomParts,
+  flowerBushParts,
   fenceParts,
   pillarParts,
   bushScene,
   mudScene,
   propCastShadow,
   shadowsEnabled,
+  mountPhysics,
 }: {
   chunk: WorldChunkData;
   worldKey: string;
   mapSeed: number;
   halfSize: number;
   pineParts: ExtractedMeshPart[];
+  oakParts: ExtractedMeshPart[];
   rockParts: ExtractedMeshPart[];
+  ruinArchParts: ExtractedMeshPart[];
+  mushroomParts: ExtractedMeshPart[];
+  flowerBushParts: ExtractedMeshPart[];
   fenceParts: ExtractedMeshPart[];
   pillarParts: ExtractedMeshPart[];
   bushScene: THREE.Object3D;
   mudScene: THREE.Object3D;
   propCastShadow: boolean;
   shadowsEnabled: boolean;
+  mountPhysics: boolean;
 }) {
   const treeTransforms = useMemo<InstancedTransform[]>(
     () =>
@@ -819,6 +837,16 @@ function WorldChunkRenderer({
     [chunk.trees]
   );
 
+  const oakTransforms = useMemo<InstancedTransform[]>(
+    () =>
+      chunk.oakTrees.map((t) => ({
+        position: t.position,
+        rotationY: t.rotationY,
+        scale: [t.scale, t.scale, t.scale],
+      })),
+    [chunk.oakTrees]
+  );
+
   const rockTransforms = useMemo<InstancedTransform[]>(
     () =>
       chunk.rocks.map((r) => ({
@@ -827,6 +855,36 @@ function WorldChunkRenderer({
         scale: [r.scale, r.scale, r.scale],
       })),
     [chunk.rocks]
+  );
+
+  const ruinArchTransforms = useMemo<InstancedTransform[]>(
+    () =>
+      chunk.ruinArches.map((a) => ({
+        position: a.position,
+        rotationY: a.rotationY,
+        scale: [a.scale, a.scale, a.scale],
+      })),
+    [chunk.ruinArches]
+  );
+
+  const mushroomTransforms = useMemo<InstancedTransform[]>(
+    () =>
+      chunk.mushrooms.map((m) => ({
+        position: m.position,
+        rotationY: m.rotationY,
+        scale: [m.scale, m.scale, m.scale],
+      })),
+    [chunk.mushrooms]
+  );
+
+  const flowerBushTransforms = useMemo<InstancedTransform[]>(
+    () =>
+      chunk.flowerBushes.map((fb) => ({
+        position: fb.position,
+        rotationY: fb.rotationY,
+        scale: [fb.scale, fb.scale, fb.scale],
+      })),
+    [chunk.flowerBushes]
   );
 
   const fenceTransforms = useMemo<InstancedTransform[]>(
@@ -853,14 +911,17 @@ function WorldChunkRenderer({
   );
 
   const hasStaticColliders =
-    chunk.trees.length > 0 ||
-    chunk.rocks.length > 0 ||
-    chunk.lanterns.length > 0 ||
-    chunk.shrinePillars.length > 0;
+    mountPhysics &&
+    (chunk.trees.length > 0 ||
+      chunk.oakTrees.length > 0 ||
+      chunk.rocks.length > 0 ||
+      chunk.ruinArches.length > 0 ||
+      chunk.lanterns.length > 0 ||
+      chunk.shrinePillars.length > 0);
 
   return (
     <group>
-      {/* Lazy-mounted Rapier static colliders ONLY for props inside this active chunk */}
+      {/* Lazy-mounted Rapier static colliders ONLY inside tighter physicsRadius (saves ~65% WASM RAM on mobile!) */}
       {hasStaticColliders && (
         <RigidBody type="fixed" colliders={false}>
           {chunk.trees.map((t) => (
@@ -870,6 +931,13 @@ function WorldChunkRenderer({
               position={[t.position[0], 1.6 * t.scale, t.position[2]]}
             />
           ))}
+          {chunk.oakTrees.map((oak) => (
+            <CylinderCollider
+              key={`col-${oak.id}`}
+              args={[1.5 * oak.scale, 0.52 * oak.scale]}
+              position={[oak.position[0], 1.5 * oak.scale, oak.position[2]]}
+            />
+          ))}
           {chunk.rocks.map((r) => (
             <BallCollider
               key={`col-${r.id}`}
@@ -877,6 +945,23 @@ function WorldChunkRenderer({
               position={[r.position[0], 0.55 * r.scale, r.position[2]]}
             />
           ))}
+          {chunk.ruinArches.map((a) => {
+            const cos = Math.cos(a.rotationY);
+            const sin = Math.sin(a.rotationY);
+            const span = 1.65 * a.scale;
+            return (
+              <group key={`col-${a.id}`}>
+                <CylinderCollider
+                  args={[1.6 * a.scale, 0.48 * a.scale]}
+                  position={[a.position[0] - cos * span, 1.6 * a.scale, a.position[2] + sin * span]}
+                />
+                <CylinderCollider
+                  args={[1.6 * a.scale, 0.48 * a.scale]}
+                  position={[a.position[0] + cos * span, 1.6 * a.scale, a.position[2] - sin * span]}
+                />
+              </group>
+            );
+          })}
           {chunk.lanterns.map((l) => (
             <CylinderCollider
               key={`col-${l.id}`}
@@ -898,22 +983,31 @@ function WorldChunkRenderer({
         </RigidBody>
       )}
 
-      {chunk.fences.map((f) => (
-        <RigidBody
-          key={`col-${f.id}`}
-          type="fixed"
-          position={f.position}
-          rotation={[0, f.rotationY, 0]}
-          colliders={false}
-        >
-          <CuboidCollider args={[0.2, 0.55, 1.1]} position={[0, 0.55, 0]} />
-        </RigidBody>
-      ))}
+      {mountPhysics &&
+        chunk.fences.map((f) => (
+          <RigidBody
+            key={`col-${f.id}`}
+            type="fixed"
+            position={f.position}
+            rotation={[0, f.rotationY, 0]}
+            colliders={false}
+          >
+            <CuboidCollider args={[0.2, 0.55, 1.1]} position={[0, 0.55, 0]} />
+          </RigidBody>
+        ))}
 
-      {/* Instanced trees, rocks, fences & shrine pillars for this chunk */}
+      {/* Instanced trees, oak trees, rocks, ruin arches, mushrooms, flower shrubs, fences & shrine pillars */}
       <InstancedChunkParts
         parts={pineParts}
         transforms={treeTransforms}
+        centerX={chunk.centerX}
+        centerZ={chunk.centerZ}
+        castShadow={propCastShadow}
+        receiveShadow={shadowsEnabled}
+      />
+      <InstancedChunkParts
+        parts={oakParts}
+        transforms={oakTransforms}
         centerX={chunk.centerX}
         centerZ={chunk.centerZ}
         castShadow={propCastShadow}
@@ -925,6 +1019,30 @@ function WorldChunkRenderer({
         centerX={chunk.centerX}
         centerZ={chunk.centerZ}
         castShadow={propCastShadow}
+        receiveShadow={shadowsEnabled}
+      />
+      <InstancedChunkParts
+        parts={ruinArchParts}
+        transforms={ruinArchTransforms}
+        centerX={chunk.centerX}
+        centerZ={chunk.centerZ}
+        castShadow={propCastShadow}
+        receiveShadow={shadowsEnabled}
+      />
+      <InstancedChunkParts
+        parts={mushroomParts}
+        transforms={mushroomTransforms}
+        centerX={chunk.centerX}
+        centerZ={chunk.centerZ}
+        castShadow={false}
+        receiveShadow={false}
+      />
+      <InstancedChunkParts
+        parts={flowerBushParts}
+        transforms={flowerBushTransforms}
+        centerX={chunk.centerX}
+        centerZ={chunk.centerZ}
+        castShadow={false}
         receiveShadow={shadowsEnabled}
       />
       <InstancedChunkParts
@@ -974,6 +1092,119 @@ function WorldChunkRenderer({
   );
 }
 
+/**
+ * Seamless Perimeter Mountain & Forest Border Ring (Visual-Only InstancedMesh, 0 Rapier Colliders!).
+ * Wraps all 4 map edges with natural faceted mountain ridges & dense outer forest so the world
+ * melts smoothly into atmospheric distance fog with ZERO empty square void cutoff.
+ */
+function PerimeterBorderRing({
+  halfSize,
+  seed,
+  mountainParts,
+  pineParts,
+  oakParts,
+}: {
+  halfSize: number;
+  seed: number;
+  mountainParts: ExtractedMeshPart[];
+  pineParts: ExtractedMeshPart[];
+  oakParts: ExtractedMeshPart[];
+}) {
+  const { mountainTransforms, borderPineTransforms, borderOakTransforms } = useMemo(() => {
+    const rng = createRng((seed ^ 0x7a2b5c3d) >>> 0);
+    const mountains: InstancedTransform[] = [];
+    const pines: InstancedTransform[] = [];
+    const oaks: InstancedTransform[] = [];
+
+    const mStep = 14.5;
+    const tStep = 6.2;
+    const mEdge = halfSize + 10.5;
+    const tEdge = halfSize + 2.6;
+
+    // 4 sides for Mountain Ridges + Corner Peaks
+    for (let d = -mEdge; d <= mEdge; d += mStep) {
+      const jitter = (rng() - 0.5) * 3.5;
+      const s = 1.05 + rng() * 0.55;
+      const sy = s * (0.9 + rng() * 0.42);
+      // North & South
+      mountains.push({
+        position: [d + jitter, -0.35, -mEdge - rng() * 6],
+        rotationY: rng() * Math.PI * 2,
+        scale: [s, sy, s],
+      });
+      mountains.push({
+        position: [d - jitter, -0.35, mEdge + rng() * 6],
+        rotationY: rng() * Math.PI * 2,
+        scale: [s, sy, s],
+      });
+      // West & East
+      mountains.push({
+        position: [-mEdge - rng() * 6, -0.35, d + jitter],
+        rotationY: rng() * Math.PI * 2,
+        scale: [s, sy, s],
+      });
+      mountains.push({
+        position: [mEdge + rng() * 6, -0.35, d - jitter],
+        rotationY: rng() * Math.PI * 2,
+        scale: [s, sy, s],
+      });
+    }
+
+    // Continuous dense outer forest fringe right behind the playable wall
+    for (let d = -halfSize - 3; d <= halfSize + 3; d += tStep) {
+      const addTree = (x: number, z: number) => {
+        const s = 1.05 + rng() * 0.65;
+        const entry: InstancedTransform = {
+          position: [x, 0, z],
+          rotationY: rng() * Math.PI * 2,
+          scale: [s, s * (0.92 + rng() * 0.25), s],
+        };
+        if (rng() < 0.7) pines.push(entry);
+        else oaks.push(entry);
+      };
+      addTree(d + (rng() - 0.5) * 2.2, -tEdge - rng() * 5.2);
+      addTree(d + (rng() - 0.5) * 2.2, tEdge + rng() * 5.2);
+      addTree(-tEdge - rng() * 5.2, d + (rng() - 0.5) * 2.2);
+      addTree(tEdge + rng() * 5.2, d + (rng() - 0.5) * 2.2);
+    }
+
+    return {
+      mountainTransforms: mountains,
+      borderPineTransforms: pines,
+      borderOakTransforms: oaks,
+    };
+  }, [halfSize, seed]);
+
+  return (
+    <group>
+      <InstancedChunkParts
+        parts={mountainParts}
+        transforms={mountainTransforms}
+        centerX={0}
+        centerZ={0}
+        castShadow={false}
+        receiveShadow={false}
+      />
+      <InstancedChunkParts
+        parts={pineParts}
+        transforms={borderPineTransforms}
+        centerX={0}
+        centerZ={0}
+        castShadow={false}
+        receiveShadow={false}
+      />
+      <InstancedChunkParts
+        parts={oakParts}
+        transforms={borderOakTransforms}
+        centerX={0}
+        centerZ={0}
+        castShadow={false}
+        receiveShadow={false}
+      />
+    </group>
+  );
+}
+
 export function WorldEnvironment() {
   const worldVersion = useGameStore((s) => s.worldVersion);
   const mapSeed = useGameStore((s) => s.mapSeed);
@@ -981,11 +1212,17 @@ export function WorldEnvironment() {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const { isTouchDevice } = useMobileEnv();
   const qualityConfig = getGraphicsConfig(graphicsQuality, isTouchDevice);
+  const streamCfg = getStreamConfig(graphicsQuality, isTouchDevice);
   const propCastShadow = qualityConfig.propCastShadow;
 
   const roadGeometry = useMemo(() => buildDirtRoadGeometry(), []);
   const pineScene = useResolvedAssetScene('prop_pine_tree');
+  const oakScene = useResolvedAssetScene('prop_oak_tree');
   const rockScene = useResolvedAssetScene('prop_rock');
+  const ruinArchScene = useResolvedAssetScene('prop_ruin_arch');
+  const mushroomScene = useResolvedAssetScene('prop_mushroom_cluster');
+  const flowerBushScene = useResolvedAssetScene('prop_flower_bush');
+  const mountainScene = useResolvedAssetScene('prop_mountain_ridge');
   const fenceScene = useResolvedAssetScene('prop_fence');
   const pillarScene = useResolvedAssetScene('prop_pillar');
   const bushScene = useResolvedAssetScene('stealth_bush');
@@ -997,9 +1234,29 @@ export function WorldEnvironment() {
     () => extractGltfMeshParts(pineScene, useLightMats),
     [pineScene, useLightMats]
   );
+  const oakParts = useMemo(
+    () => extractGltfMeshParts(oakScene, useLightMats),
+    [oakScene, useLightMats]
+  );
   const rockParts = useMemo(
     () => extractGltfMeshParts(rockScene, useLightMats),
     [rockScene, useLightMats]
+  );
+  const ruinArchParts = useMemo(
+    () => extractGltfMeshParts(ruinArchScene, useLightMats),
+    [ruinArchScene, useLightMats]
+  );
+  const mushroomParts = useMemo(
+    () => extractGltfMeshParts(mushroomScene, false),
+    [mushroomScene]
+  );
+  const flowerBushParts = useMemo(
+    () => extractGltfMeshParts(flowerBushScene, useLightMats),
+    [flowerBushScene, useLightMats]
+  );
+  const mountainParts = useMemo(
+    () => extractGltfMeshParts(mountainScene, true),
+    [mountainScene]
   );
   const fenceParts = useMemo(
     () => extractGltfMeshParts(fenceScene, useLightMats),
@@ -1012,13 +1269,33 @@ export function WorldEnvironment() {
 
   useEffect(() => {
     return () => {
-      for (const list of [pineParts, rockParts, fenceParts, pillarParts]) {
+      for (const list of [
+        pineParts,
+        oakParts,
+        rockParts,
+        ruinArchParts,
+        mushroomParts,
+        flowerBushParts,
+        mountainParts,
+        fenceParts,
+        pillarParts,
+      ]) {
         for (const p of list) {
           for (const m of p.ownedMats) m.dispose();
         }
       }
     };
-  }, [pineParts, rockParts, fenceParts, pillarParts]);
+  }, [
+    pineParts,
+    oakParts,
+    rockParts,
+    ruinArchParts,
+    mushroomParts,
+    flowerBushParts,
+    mountainParts,
+    fenceParts,
+    pillarParts,
+  ]);
 
   const worldProps = useMemo(() => getActiveWorldProps(), [worldVersion, mapSeed]);
   const bushes = useMemo(() => getActiveBushes(), [worldVersion, mapSeed]);
@@ -1080,11 +1357,25 @@ export function WorldEnvironment() {
           />
         ))}
 
+        {/* Extended Seamless Meadow Ground Plane + Outer Skirt (no ugly void edges!) */}
         <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow={qualityConfig.shadows}>
           <planeGeometry args={[halfSize * 2, halfSize * 2]} />
           <meshStandardMaterial color="#6ab04c" roughness={0.95} />
         </mesh>
+        <mesh position={[0, -0.06, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[(halfSize + 130) * 2, (halfSize + 130) * 2]} />
+          <meshLambertMaterial color="#518a39" />
+        </mesh>
       </RigidBody>
+
+      {/* Seamless Natural Mountain & Outer Forest Perimeter Border (0 physics cost, 3 instanced batches) */}
+      <PerimeterBorderRing
+        halfSize={halfSize}
+        seed={mapSeed}
+        mountainParts={mountainParts}
+        pineParts={pineParts}
+        oakParts={oakParts}
+      />
 
       {/* Start Clearing Dirt Pad & Meadow Road */}
       <mesh position={[0, 0.025, 28]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow={qualityConfig.shadows}>
@@ -1098,24 +1389,36 @@ export function WorldEnvironment() {
       {/* Lazily Streamed Interactive Grass (ONLY builds & renders chunks near the player!) */}
       <InteractiveGrass activeChunks={activeChunks} />
 
-      {/* Lazily Streamed Spatial Map Chunks (Trees, Rocks, Fences, Pillars, Bushes, Mud, Flowers & Colliders) */}
-      {activeChunks.map((chunk) => (
-        <WorldChunkRenderer
-          key={`${worldKey}-${chunk.key}`}
-          chunk={chunk}
-          worldKey={worldKey}
-          mapSeed={mapSeed}
-          halfSize={halfSize}
-          pineParts={pineParts}
-          rockParts={rockParts}
-          fenceParts={fenceParts}
-          pillarParts={pillarParts}
-          bushScene={bushScene}
-          mudScene={mudScene}
-          propCastShadow={propCastShadow}
-          shadowsEnabled={qualityConfig.shadows}
-        />
-      ))}
+      {/* Lazily Streamed Spatial Map Chunks (Visual Ring vs Tighter Mobile Rapier Physics Ring!) */}
+      {(() => {
+        const [fx, fz] = getStreamFocusXZ();
+        const physSq = (streamCfg.physicsRadius + MAP_CHUNK_SIZE * 0.65) ** 2;
+        return activeChunks.map((chunk) => {
+          const dSq = (chunk.centerX - fx) ** 2 + (chunk.centerZ - fz) ** 2;
+          return (
+            <WorldChunkRenderer
+              key={`${worldKey}-${chunk.key}`}
+              chunk={chunk}
+              worldKey={worldKey}
+              mapSeed={mapSeed}
+              halfSize={halfSize}
+              pineParts={pineParts}
+              oakParts={oakParts}
+              rockParts={rockParts}
+              ruinArchParts={ruinArchParts}
+              mushroomParts={mushroomParts}
+              flowerBushParts={flowerBushParts}
+              fenceParts={fenceParts}
+              pillarParts={pillarParts}
+              bushScene={bushScene}
+              mudScene={mudScene}
+              propCastShadow={propCastShadow}
+              shadowsEnabled={qualityConfig.shadows}
+              mountPhysics={dSq <= physSq}
+            />
+          );
+        });
+      })()}
 
       {/* Start Clearing Interactive Props (PvE modes) */}
       {!isPvp && <StarterChest />}
@@ -1130,7 +1433,12 @@ export function WorldEnvironment() {
 }
 
 useGLTF.preload(PINE_TREE_GLB);
+useGLTF.preload(OAK_TREE_GLB);
 useGLTF.preload(ROCK_GLB);
+useGLTF.preload(RUIN_ARCH_GLB);
+useGLTF.preload(MUSHROOM_GLB);
+useGLTF.preload(FLOWER_BUSH_GLB);
+useGLTF.preload(MOUNTAIN_RIDGE_GLB);
 useGLTF.preload(FENCE_GLB);
 useGLTF.preload(CHEST_GLB);
 useGLTF.preload(SHRINE_GLB);

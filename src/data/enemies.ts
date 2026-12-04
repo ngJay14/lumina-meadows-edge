@@ -167,8 +167,13 @@ export function createEnemyFromSpawn(
 export function getTargetMobCountForMode(mode: GameMode, playerCount = 1): number {
   const mCfg = getLiveGameConfig().mobs;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  if (mode === 'SOLO') return mCfg.soloCount;
-  if (mode === 'COOP') return Math.min(80, mCfg.coopBaseCount + (clamped - 1) * mCfg.coopPerPlayer);
+  if (mode === 'SOLO') {
+    // Open World Solo (216x216m) uses richer spread while Enemy Hibernation keeps CPU/RAM flat
+    return Math.min(54, Math.max(mCfg.soloCount, Math.round(mCfg.soloCount * 1.75)));
+  }
+  if (mode === 'COOP') {
+    return Math.min(68, Math.round((mCfg.coopBaseCount + (clamped - 1) * mCfg.coopPerPlayer) * 1.45));
+  }
   return Math.min(80, mCfg.pvpBaseCount + (clamped - 1) * mCfg.pvpPerPlayer);
 }
 

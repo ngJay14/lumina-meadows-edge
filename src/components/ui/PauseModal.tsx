@@ -3,14 +3,17 @@ import {
   Gauge,
   Globe,
   Leaf,
+  Loader2,
   LogOut,
   Pause,
   Play,
+  Save,
   Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
+import { getActiveAuthUser } from '../../net/dbClient';
 import { DIFFICULTY_META } from '../../data/difficulty';
 import { GraphicsQuality } from '../../utils/graphicsQuality';
 import { tr } from '../../i18n/translations';
@@ -28,16 +31,29 @@ export function PauseModal() {
   const muted = useGameStore((s) => s.muted);
   const language = useGameStore((s) => s.language);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const lastSavedAt = useGameStore((s) => s.lastSavedAt);
+  const isSavingProgress = useGameStore((s) => s.isSavingProgress);
 
   const togglePause = useGameStore((s) => s.togglePause);
   const quitToMainMenu = useGameStore((s) => s.quitToMainMenu);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const setLanguage = useGameStore((s) => s.setLanguage);
   const setGraphicsQuality = useGameStore((s) => s.setGraphicsQuality);
+  const saveCurrentOpenWorldProgress = useGameStore((s) => s.saveCurrentOpenWorldProgress);
 
   if (!started || !pauseOpen) return null;
 
   const isOnline = (mode === 'COOP' || mode === 'PVP') && Boolean(roomCode);
+  const canSaveOpenWorld = !tutorialMode && (mode === 'SOLO' || mode === 'COOP');
+  const authUser = getActiveAuthUser();
+  const isRegisteredUser = Boolean(authUser?.isRegistered);
+  const formattedSaveTime = lastSavedAt
+    ? new Date(lastSavedAt).toLocaleTimeString(language === 'en' ? 'en-US' : 'vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
   const diffMeta = DIFFICULTY_META[difficultyConfig.preset] ?? DIFFICULTY_META.NORMAL;
   const modeLabel = tutorialMode
     ? tr(language, 'Hướng dẫn Tân thủ', 'Newbie Tutorial')
@@ -198,7 +214,7 @@ export function PauseModal() {
               </div>
             </div>
 
-            {/* Primary Actions: Continue & Quit Game */}
+            {/* Primary Actions: Continue, Save Progress & Quit Game */}
             <div className="space-y-2 pt-0.5">
               <button
                 type="button"
@@ -210,6 +226,43 @@ export function PauseModal() {
                 <Play className="w-4 h-4 fill-amber-50 shrink-0" />
                 <span>{tr(language, 'TIẾP TỤC CHƠI', 'CONTINUE GAME')}</span>
               </button>
+
+              {canSaveOpenWorld && (
+                isRegisteredUser ? (
+                  <button
+                    type="button"
+                    disabled={isSavingProgress}
+                    onClick={() => void saveCurrentOpenWorldProgress(false)}
+                    className={`w-full px-5 rounded-xl bg-gradient-to-r from-sky-700/90 to-cyan-700/90 hover:brightness-110 disabled:opacity-60 border border-sky-300/60 text-sky-50 font-display font-extrabold tracking-[0.1em] flex items-center justify-center gap-2 shadow-md active:scale-95 transition ${
+                      isCompactLandscape ? 'py-2 text-xs' : 'py-2.5 text-xs sm:text-sm'
+                    }`}
+                  >
+                    {isSavingProgress ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <Save className="w-4 h-4 shrink-0 text-sky-200" />
+                    )}
+                    <span>
+                      {isSavingProgress
+                        ? tr(language, 'ĐANG LƯU TIẾN TRÌNH...', 'SAVING PROGRESS...')
+                        : tr(language, 'LƯU TIẾN TRÌNH', 'SAVE PROGRESS')}
+                    </span>
+                    {formattedSaveTime && !isSavingProgress && (
+                      <span className="text-[10px] font-mono text-sky-200/85 font-semibold">
+                        ({formattedSaveTime})
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <div className="rounded-xl bg-[#16100c]/85 border border-sky-500/35 px-3 py-1.5 text-[10px] text-sky-200/80">
+                    {tr(
+                      language,
+                      '🔒 Đăng nhập tài khoản đã đăng ký để tự động & thủ công lưu tiến trình Thế Giới Mở.',
+                      '🔒 Sign in with a registered account to save your Open World progress.'
+                    )}
+                  </div>
+                )
+              )}
 
               <button
                 type="button"

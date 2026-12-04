@@ -171,7 +171,7 @@ export function ToxicFogZone() {
           const copy = m.clone();
           ownedMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             copy.transparent = true;
             copy.depthWrite = false;
             const isMist = copy.name.includes('Mist');

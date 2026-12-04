@@ -1,8 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { modelsGalleryPlugin } from './scripts/viteModelsPlugin.mjs';
 
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ command, mode }) => ({
+  plugins: [
+    react(),
+    ...(command === 'serve' && mode !== 'production' ? [modelsGalleryPlugin()] : []),
+  ],
   optimizeDeps: {
     exclude: ['@dimforge/rapier3d-compat'],
   },
@@ -21,4 +25,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

@@ -278,6 +278,7 @@ export function MobileControls() {
   const nearbyLootId = useGameStore((s) => s.nearbyLootId);
   const nearbyChest = useGameStore((s) => s.nearbyChest);
   const nearbyForge = useGameStore((s) => s.nearbyForge);
+  const nearbyPortalId = useGameStore((s) => s.nearbyPortalId);
   const nearbyAirdropId = useGameStore((s) => s.nearbyAirdropId);
   const nearbyDownedPlayerId = useGameStore((s) => s.nearbyDownedPlayerId);
   const chestOpened = useGameStore((s) => s.chestOpened);
@@ -604,6 +605,7 @@ export function MobileControls() {
     !isDowned &&
     (isHoldContext ||
       Boolean(nearbyLootId) ||
+      Boolean(nearbyPortalId) ||
       nearbyForge ||
       (mode !== 'PVP' && nearbyChest && !chestOpened));
   const interactLabel = nearbyDownedPlayerId
@@ -612,6 +614,8 @@ export function MobileControls() {
     ? tr(language, 'GIỮ MỞ (1.5s)', 'HOLD OPEN (1.5s)')
     : nearbyLootId
     ? tr(language, 'NHẶT', 'LOOT')
+    : nearbyPortalId
+    ? tr(language, 'CỔNG DỊCH CHUYỂN', 'PORTAL')
     : nearbyForge
     ? tr(language, 'BÀN RÈN', 'FORGE')
     : tr(language, 'MỞ', 'OPEN');

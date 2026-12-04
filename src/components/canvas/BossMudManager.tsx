@@ -32,7 +32,7 @@ const SingleBossMudPuddle = memo(function SingleBossMudPuddle({
           const copy = m.clone();
           mats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
-            copy.flatShading = true;
+            copy.flatShading = false;
             copy.transparent = true;
             copy.opacity = 1;
             copy.polygonOffset = true;

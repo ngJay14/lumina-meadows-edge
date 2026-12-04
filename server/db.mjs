@@ -228,6 +228,12 @@ CREATE INDEX IF NOT EXISTS idx_asset_skins_key
 CREATE INDEX IF NOT EXISTS idx_asset_skins_active
   ON asset_skin_versions (asset_key) WHERE is_active = TRUE;
 
+CREATE TABLE IF NOT EXISTS player_open_world_saves (
+  profile_id TEXT PRIMARY KEY REFERENCES players(profile_id) ON DELETE CASCADE,
+  save_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES players(profile_id) ON DELETE CASCADE,
@@ -2040,6 +2046,68 @@ export async function adminPruneInactiveAssetSkins(assetKey = null) {
   } catch (err) {
     console.warn('[Lumina DB] adminPruneInactiveAssetSkins failed:', err.message);
     return { ok: false, error: 'Không thể dọn dẹp các phiên bản skin cũ.' };
+  }
+}
+
+export async function getPlayerOpenWorldSave(profileId) {
+  const pid = sanitizeProfileId(profileId);
+  if (!dbReady || !pool || !pid) return null;
+  try {
+    const res = await pool.query(
+      'SELECT save_data, updated_at FROM player_open_world_saves WHERE profile_id = $1',
+      [pid]
+    );
+    if (res.rowCount === 0) return null;
+    const data = res.rows[0].save_data;
+    if (!data || typeof data !== 'object') return null;
+    return {
+      ...data,
+      savedAt: res.rows[0].updated_at,
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] getPlayerOpenWorldSave failed:', err.message);
+    return null;
+  }
+}
+
+export async function upsertPlayerOpenWorldSave(profileId, rawSave) {
+  const pid = sanitizeProfileId(profileId);
+  if (!dbReady || !pool || !pid) {
+    return { ok: false, error: 'PostgreSQL chưa sẵn sàng.' };
+  }
+  if (!rawSave || typeof rawSave !== 'object') {
+    return { ok: false, error: 'Dữ liệu lưu không hợp lệ.' };
+  }
+  const serialized = JSON.stringify(rawSave);
+  if (serialized.length > 32 * 1024) {
+    return { ok: false, error: 'Dữ liệu tiến trình vượt quá giới hạn 32 KB.' };
+  }
+  try {
+    const res = await pool.query(
+      `INSERT INTO player_open_world_saves (profile_id, save_data, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (profile_id) DO UPDATE SET
+         save_data = EXCLUDED.save_data,
+         updated_at = NOW()
+       RETURNING updated_at`,
+      [pid, serialized]
+    );
+    return { ok: true, savedAt: res.rows[0]?.updated_at || new Date().toISOString() };
+  } catch (err) {
+    console.warn('[Lumina DB] upsertPlayerOpenWorldSave failed:', err.message);
+    return { ok: false, error: 'Không thể lưu tiến trình vào database.' };
+  }
+}
+
+export async function deletePlayerOpenWorldSave(profileId) {
+  const pid = sanitizeProfileId(profileId);
+  if (!dbReady || !pool || !pid) return { ok: true };
+  try {
+    await pool.query('DELETE FROM player_open_world_saves WHERE profile_id = $1', [pid]);
+    return { ok: true };
+  } catch (err) {
+    console.warn('[Lumina DB] deletePlayerOpenWorldSave failed:', err.message);
+    return { ok: false, error: 'Không thể xóa tiến trình đã lưu.' };
   }
 }
 

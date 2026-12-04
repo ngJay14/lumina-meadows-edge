@@ -54,6 +54,8 @@ import {
   TACTICAL_ITEM_META,
 } from '../../data/perks';
 import { DIFFICULTY_META } from '../../data/difficulty';
+import { buildOpenWorldPortals } from '../../data/portals';
+import { getActiveAuthUser } from '../../net/dbClient';
 import {
   canObserverSeeTarget,
   getActiveBossArenas,
@@ -311,6 +313,40 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
                 ctx.fillStyle = '#fef08a';
                 ctx.fillText(arena.romanNumeral, 0, -6.2);
               }
+              ctx.restore();
+            }
+          }
+
+          // Unlocked Open World Teleport Portals (glowing cyan diamonds)
+          if (!isPvp && !store.tutorialMode) {
+            const portals = buildOpenWorldPortals(
+              store.mode,
+              store.tutorialMode,
+              arenas,
+              store.bosses,
+              store.unlockedPortals
+            );
+            for (let i = 0; i < portals.length; i++) {
+              const pt = portals[i];
+              if (!pt.visibleInWorld) continue;
+              const [px, pz] = toMap(pt.x, pt.z);
+              ctx.save();
+              ctx.translate(px, pz);
+              ctx.beginPath();
+              ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.moveTo(0, -3.6);
+              ctx.lineTo(3.2, 0);
+              ctx.lineTo(0, 3.6);
+              ctx.lineTo(-3.2, 0);
+              ctx.closePath();
+              ctx.fillStyle = pt.isHub ? '#7dd3fc' : pt.accentColor || '#38bdf8';
+              ctx.fill();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.0;
+              ctx.stroke();
               ctx.restore();
             }
           }
@@ -1388,7 +1424,19 @@ export function HUD() {
   const language = useGameStore((s) => s.language);
   const setLanguage = useGameStore((s) => s.setLanguage);
   const tutorialMode = useGameStore((s) => s.tutorialMode);
+  const gameOver = useGameStore((s) => s.gameOver);
   const qualityConfig = getGraphicsConfig(graphicsQuality, isTouchDevice);
+
+  // Periodic 30s silent auto-save for registered users in Solo / Co-op Open World
+  useEffect(() => {
+    if (!started || tutorialMode || mode === 'PVP' || gameOver) return;
+    const id = setInterval(() => {
+      if (getActiveAuthUser()?.isRegistered) {
+        void useGameStore.getState().saveCurrentOpenWorldProgress(true);
+      }
+    }, 30000);
+    return () => clearInterval(id);
+  }, [started, tutorialMode, mode, gameOver]);
 
   const [now, setNow] = useState(performance.now());
   const [audioToast, setAudioToast] = useState<string | null>(null);

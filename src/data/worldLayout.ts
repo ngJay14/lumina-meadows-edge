@@ -35,14 +35,17 @@ export const MUD_MIN_INTER_DIST = 8.0;
 export const MUD_SPAWN_SAFE_RADIUS = 6.0;
 
 /**
- * Dynamic map half-size scaled by active player count (expanded for roomy exploration & PvP farming):
- * 1p -> 48m (96x96m), 2p -> 56m (112x112m), 3p -> 64m (128x128m),
- * 4p -> 72m (144x144m), 5p -> 80m (160x160m).
+ * Dynamic map half-size:
+ * - Open World (SOLO & COOP): 1p -> 108m (216x216m) .. 5p -> 140m (280x280m)
+ * - Battle Royale Arena (PVP): 1p -> 48m .. 5p -> 80m (unchanged compact PvP ring)
  */
-export function getWorldHalfSizeForPlayers(playerCount: number): number {
+export function getWorldHalfSizeForPlayers(playerCount: number, mode: GameMode = 'SOLO'): number {
   const cfg = getLiveGameConfig().map;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
+  if (mode === 'PVP') {
+    return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
+  }
+  return Math.max(108, cfg.baseHalfSize * 2 + (clamped - 1) * cfg.halfSizePerPlayer);
 }
 
 export function getRoadCenterX(z: number): number {
@@ -64,40 +67,96 @@ export function isOnRoad(x: number, z: number, extraMargin = 0): boolean {
   return Math.abs(x - cx) <= half;
 }
 
-const ROMAN_NUMERALS = ['I', 'II', 'III'] as const;
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V'] as const;
+
+export interface OpenWorldBossMeta {
+  arenaId: string;
+  bossName: string;
+  zoneNameVi: string;
+  zoneNameEn: string;
+  hpTierMult: number;
+  atkTierMult: number;
+  accentColor: string;
+}
+
+export const OPEN_WORLD_BOSS_META: OpenWorldBossMeta[] = [
+  {
+    arenaId: 'boss-1',
+    bossName: 'Ancient Forest Guardian I',
+    zoneNameVi: 'Đền Cổ Phía Bắc',
+    zoneNameEn: 'North Spirit Shrine',
+    hpTierMult: 1.0,
+    atkTierMult: 1.0,
+    accentColor: '#34d399',
+  },
+  {
+    arenaId: 'boss-2',
+    bossName: 'Elder Root Warden II',
+    zoneNameVi: 'Rừng Sồi Phía Tây',
+    zoneNameEn: 'Western Oak Grove',
+    hpTierMult: 1.18,
+    atkTierMult: 1.1,
+    accentColor: '#38bdf8',
+  },
+  {
+    arenaId: 'boss-3',
+    bossName: 'Blighted Grove Titan III',
+    zoneNameVi: 'Tàn Tích Phía Đông',
+    zoneNameEn: 'Eastern Ruin Arch',
+    hpTierMult: 1.35,
+    atkTierMult: 1.2,
+    accentColor: '#a855f7',
+  },
+  {
+    arenaId: 'boss-4',
+    bossName: 'Mossbound Colossus IV',
+    zoneNameVi: 'Đầm Nấm Tây Nam',
+    zoneNameEn: 'Southwest Hollow',
+    hpTierMult: 1.55,
+    atkTierMult: 1.3,
+    accentColor: '#f59e0b',
+  },
+  {
+    arenaId: 'boss-5',
+    bossName: 'Shadowheart Sovereign V',
+    zoneNameVi: 'Thánh Địa Đông Nam',
+    zoneNameEn: 'Southeast Sanctum',
+    hpTierMult: 1.8,
+    atkTierMult: 1.4,
+    accentColor: '#f43f5e',
+  },
+];
 
 /**
- * Computes 1–3 well-separated Boss Arena placements based on mode, playerCount & map halfSize:
- * - Solo OR 1–2 players: 1 Arena at classic North [0, -27.5] (100% Solo backwards compatible)
- * - Co-op/PvP 3–4 players: 2 Arenas at NW & NE corners (edge margin >= 16m, Start Clearing dist >= 18m)
- * - Co-op/PvP 5 players: 3 Arenas forming an equilateral triangle (North, South-West, South-East)
+ * Computes Boss Arena placements based on mode, playerCount & map halfSize:
+ * - Solo & Co-op (Open World): 5 distinct Boss Sanctums spread across North, West, East, SW, SE
+ * - Tutorial: 1 classic Arena at North [0, -27.5]
+ * - PvP: 1–3 Arenas scaled by player count (unchanged)
  */
 export function computeBossArenasForWorld(
   mode: GameMode,
   playerCount: number,
-  halfSize: number
+  halfSize: number,
+  tutorialMode = false
 ): BossArena[] {
-  const count = getBossArenaCountForMode(mode, playerCount);
-  const maxEdge = Math.max(20, halfSize - 16.5);
+  const count = getBossArenaCountForMode(mode, playerCount, tutorialMode);
+  const maxEdge = Math.max(20, halfSize - 18.5);
 
   let centers: [number, number][];
   if (count === 1) {
     const northZ =
-      mode === 'SOLO'
+      tutorialMode || mode === 'SOLO'
         ? -27.5
         : -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.6)));
     centers = [[0, Number(northZ.toFixed(1))]];
   } else if (count === 2) {
-    // NW and NE far corners: pairwise dist >= 42m, edge dist >= 16.5m, Start Clearing dist >= 48m
     const cx = Math.min(maxEdge - 2, Math.max(21, Math.round(halfSize * 0.44)));
     const cz = -Math.min(maxEdge - 1, Math.max(22, Math.round(halfSize * 0.46)));
     centers = [
       [-cx, cz],
       [cx, cz],
     ];
-  } else {
-    // 5 players (halfSize = 60m): equilateral triangle — North, South-West, South-East
-    // Edge margin >= 24m (>= 16m), distance to Start Clearing [0, 27.5] >= 35m (>= 18m)!
+  } else if (count === 3) {
     const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
     const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
     const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
@@ -105,6 +164,20 @@ export function computeBossArenasForWorld(
       [0, northZ],
       [-sideX, southZ],
       [sideX, southZ],
+    ];
+  } else {
+    // 5 Open World Boss Sanctums (North, West, East, South-West, South-East)
+    const northZ = -Math.min(maxEdge - 2, Math.max(46, Math.round(halfSize * 0.48)));
+    const sideX = Math.min(maxEdge - 2, Math.max(60, Math.round(halfSize * 0.62)));
+    const sideZ = -Math.round(halfSize * 0.16);
+    const southX = Math.min(maxEdge - 4, Math.max(52, Math.round(halfSize * 0.54)));
+    const southZ = Math.min(maxEdge - 2, Math.max(54, Math.round(halfSize * 0.54)));
+    centers = [
+      [0, northZ],
+      [-sideX, sideZ],
+      [sideX, sideZ],
+      [-southX, southZ],
+      [southX, southZ],
     ];
   }
 
@@ -121,7 +194,7 @@ export function computeBossArenasForWorld(
 }
 
 // Active Boss Arenas mirror (updated before procedural generation & on setActiveWorld)
-let activeBossArenas: BossArena[] = computeBossArenasForWorld('SOLO', 1, 36);
+let activeBossArenas: BossArena[] = computeBossArenasForWorld('SOLO', 1, 108, false);
 
 export function getActiveBossArenas(): BossArena[] {
   return activeBossArenas;
@@ -212,7 +285,11 @@ export interface ObstacleCircle {
 export interface WorldPropsData {
   seed: number;
   trees: PropPlacement[];
+  oakTrees: PropPlacement[];
   rocks: PropPlacement[];
+  ruinArches: PropPlacement[];
+  mushrooms: PropPlacement[];
+  flowerBushes: PropPlacement[];
   fences: PropPlacement[];
   lanterns: PropPlacement[];
   shrinePillars: PropPlacement[];
@@ -303,6 +380,33 @@ function buildObstaclesForWorld(
       z: t.position[2],
       radius: 0.48 * t.scale,
       kind: 'TREE',
+    });
+  }
+
+  for (const oak of props.oakTrees) {
+    obstacles.push({
+      x: oak.position[0],
+      z: oak.position[2],
+      radius: 0.56 * oak.scale,
+      kind: 'TREE',
+    });
+  }
+
+  for (const arch of props.ruinArches) {
+    const cos = Math.cos(arch.rotationY);
+    const sin = Math.sin(arch.rotationY);
+    const span = 1.65 * arch.scale;
+    obstacles.push({
+      x: arch.position[0] - cos * span,
+      z: arch.position[2] + sin * span,
+      radius: 0.52 * arch.scale,
+      kind: 'PILLAR',
+    });
+    obstacles.push({
+      x: arch.position[0] + cos * span,
+      z: arch.position[2] - sin * span,
+      radius: 0.52 * arch.scale,
+      kind: 'PILLAR',
     });
   }
 
@@ -608,16 +712,18 @@ function generateInteractiveLandmarks(
     return true;
   };
 
-  // 1. Forge Altars (2-3 well-spaced across expanded map)
+  // 1. Forge Altars (2-4 well-spaced across expanded Open World)
   const forgeCandidates: [number, number][] = [
     [getRoadCenterX(9) + 5.4, 9],
     [getRoadCenterX(-5) - 5.6, -5],
-    [-Math.round(maxCoord * 0.48), Math.round(maxCoord * 0.25)],
-    [Math.round(maxCoord * 0.48), -Math.round(maxCoord * 0.12)],
+    [-Math.round(maxCoord * 0.42), Math.round(maxCoord * 0.22)],
+    [Math.round(maxCoord * 0.42), -Math.round(maxCoord * 0.14)],
+    [-Math.round(maxCoord * 0.34), -Math.round(maxCoord * 0.36)],
+    [Math.round(maxCoord * 0.34), Math.round(maxCoord * 0.34)],
     [getRoadCenterX(17) - 5.5, 17],
     [0, 6],
   ];
-  const targetForges = isPvp ? (maxCoord >= 56 ? 3 : 2) : 2;
+  const targetForges = isPvp ? (maxCoord >= 56 ? 3 : 2) : maxCoord >= 95 ? 4 : 2;
   for (const [fx, fz] of forgeCandidates) {
     if (forgeAltars.length >= targetForges) break;
     if (isInShrine(fx, fz, 4.5)) continue;
@@ -648,8 +754,10 @@ function generateInteractiveLandmarks(
     placed.push({ x, z, radius: 1.9 });
   }
 
-  // 2. Wind Shrines (3-5 across the expanded map)
-  const targetShrines = Math.min(5, Math.max(3, Math.round(maxCoord / 16)));
+  // 2. Wind Shrines (3-7 across the expanded Open World)
+  const targetShrines = isPvp
+    ? Math.min(5, Math.max(3, Math.round(maxCoord / 16)))
+    : Math.min(8, Math.max(5, Math.round(maxCoord / 16)));
   attempts = 0;
   while (windShrines.length < targetShrines && attempts < 160) {
     attempts++;
@@ -670,8 +778,10 @@ function generateInteractiveLandmarks(
     placed.push({ x, z, radius: 1.25 });
   }
 
-  // 3. Explosive Blight Pods (8-12 scattered across the expanded map)
-  const targetPods = Math.min(12, Math.max(8, Math.round(maxCoord / 6.5)));
+  // 3. Explosive Blight Pods (8-16 scattered across the map)
+  const targetPods = isPvp
+    ? Math.min(12, Math.max(8, Math.round(maxCoord / 6.5)))
+    : Math.min(16, Math.max(10, Math.round(maxCoord / 7.5)));
   const mobCampAnchors: [number, number][] = [
     [-6.5, 15],
     [6.5, 13.5],
@@ -713,6 +823,109 @@ function generateInteractiveLandmarks(
   return { forgeAltars, windShrines, explosivePods };
 }
 
+function populateOpenWorldFloraAndRuins(
+  seed: number,
+  rng: () => number,
+  maxCoord: number,
+  isPvp: boolean,
+  areaScale: number,
+  placed: PlacedFootprint[]
+): {
+  oakTrees: PropPlacement[];
+  ruinArches: PropPlacement[];
+  mushrooms: PropPlacement[];
+  flowerBushes: PropPlacement[];
+} {
+  const oakTrees: PropPlacement[] = [];
+  const ruinArches: PropPlacement[] = [];
+  const mushrooms: PropPlacement[] = [];
+  const flowerBushes: PropPlacement[] = [];
+
+  const targetOaks = isPvp ? Math.min(18, Math.round(10 * Math.sqrt(areaScale))) : Math.min(92, Math.round(28 * Math.sqrt(areaScale)));
+  const targetArches = isPvp ? 0 : Math.min(18, Math.max(10, Math.round(6 * Math.sqrt(areaScale))));
+  const targetMushrooms = isPvp ? Math.min(16, Math.round(8 * Math.sqrt(areaScale))) : Math.min(64, Math.round(22 * Math.sqrt(areaScale)));
+  const targetFlowerBushes = isPvp ? Math.min(18, Math.round(10 * Math.sqrt(areaScale))) : Math.min(68, Math.round(24 * Math.sqrt(areaScale)));
+
+  // 1. Ancient Ruin Arches (majestic landmarks along exploration corridors)
+  let attempts = 0;
+  while (ruinArches.length < targetArches && attempts < targetArches * 22) {
+    attempts++;
+    const x = (rng() * 2 - 1) * (maxCoord - 6);
+    const z = (rng() * 2 - 1) * (maxCoord - 6);
+    if (isOnRoad(x, z, 4.5) || isInStartClearing(x, z, 5.5) || isInShrine(x, z, 6.0)) continue;
+    if (!canPlaceFootprint(x, z, 3.0, 5.5, placed)) continue;
+    const scale = Number((0.92 + rng() * 0.28).toFixed(2));
+    ruinArches.push({
+      id: `arch-${seed}-${ruinArches.length}`,
+      position: [Number(x.toFixed(2)), 0, Number(z.toFixed(2))],
+      rotationY: rng() * Math.PI * 2,
+      scale,
+      variant: ruinArches.length % 2,
+    });
+    placed.push({ x, z, radius: 3.1 * scale });
+  }
+
+  // 2. Ancient Oak Trees (lush deciduous canopy variety alongside Pine Trees)
+  attempts = 0;
+  while (oakTrees.length < targetOaks && attempts < targetOaks * 16) {
+    attempts++;
+    const x = (rng() * 2 - 1) * (maxCoord - 1.5);
+    const z = (rng() * 2 - 1) * (maxCoord - 1.5);
+    if (!isPvp && isOnRoad(x, z, 4.2)) continue;
+    if (!isPvp && isInStartClearing(x, z, 3.6)) continue;
+    if (isInShrine(x, z, 4.6)) continue;
+    const scale = Number((0.88 + rng() * 0.52).toFixed(2));
+    const r = 1.95 * scale;
+    if (!canPlaceFootprint(x, z, r, 3.1, placed)) continue;
+    oakTrees.push({
+      id: `oak-${seed}-${oakTrees.length}`,
+      position: [Number(x.toFixed(2)), 0, Number(z.toFixed(2))],
+      rotationY: rng() * Math.PI * 2,
+      scale,
+      variant: oakTrees.length % 3,
+    });
+    placed.push({ x, z, radius: r });
+  }
+
+  // 3. Bioluminescent Meadow Mushroom Clusters (no collider — lightweight visual delight!)
+  attempts = 0;
+  while (mushrooms.length < targetMushrooms && attempts < targetMushrooms * 14) {
+    attempts++;
+    const x = (rng() * 2 - 1) * (maxCoord - 2);
+    const z = (rng() * 2 - 1) * (maxCoord - 2);
+    if (!isPvp && isOnRoad(x, z, 2.2)) continue;
+    if (isInShrine(x, z, 2.8)) continue;
+    if (!canPlaceFootprint(x, z, 0.7, 1.4, placed)) continue;
+    mushrooms.push({
+      id: `shroom-${seed}-${mushrooms.length}`,
+      position: [Number(x.toFixed(2)), 0, Number(z.toFixed(2))],
+      rotationY: rng() * Math.PI * 2,
+      scale: Number((0.85 + rng() * 0.65).toFixed(2)),
+      variant: mushrooms.length % 2,
+    });
+  }
+
+  // 4. Wildflower Shrubs (decorative low-poly flora)
+  attempts = 0;
+  while (flowerBushes.length < targetFlowerBushes && attempts < targetFlowerBushes * 14) {
+    attempts++;
+    const x = (rng() * 2 - 1) * (maxCoord - 2);
+    const z = (rng() * 2 - 1) * (maxCoord - 2);
+    if (!isPvp && isOnRoad(x, z, 2.2)) continue;
+    if (isInShrine(x, z, 2.6)) continue;
+    if (!canPlaceFootprint(x, z, 0.8, 1.5, placed)) continue;
+    flowerBushes.push({
+      id: `fbush-${seed}-${flowerBushes.length}`,
+      position: [Number(x.toFixed(2)), 0, Number(z.toFixed(2))],
+      rotationY: rng() * Math.PI * 2,
+      scale: Number((0.78 + rng() * 0.55).toFixed(2)),
+      variant: flowerBushes.length % 3,
+    });
+  }
+
+  return { oakTrees, ruinArches, mushrooms, flowerBushes };
+}
+
 export function generateWorldSync(
   seed: number,
   mode: GameMode = 'SOLO',
@@ -721,9 +934,9 @@ export function generateWorldSync(
 ): ActiveWorldBundle {
   const rng = createRng(seed);
   const isPvp = mode === 'PVP';
-  const halfSize = getWorldHalfSizeForPlayers(playerCount);
+  const halfSize = getWorldHalfSizeForPlayers(playerCount, mode);
   const areaScale = (halfSize * halfSize) / (40 * 40);
-  const bossArenas = computeBossArenasForWorld(mode, playerCount, halfSize);
+  const bossArenas = computeBossArenasForWorld(mode, playerCount, halfSize, false);
   activeBossArenas = bossArenas;
 
   const placed: PlacedFootprint[] = [];
@@ -740,10 +953,10 @@ export function generateWorldSync(
   const rocks: PropPlacement[] = [];
   const bushes: StealthBush[] = [];
 
-  // Density scales cleanly with dynamic player-scaled map area, spaced generously
-  const targetTrees = Math.round((56 + Math.floor(rng() * 24)) * areaScale);
-  const targetRocks = Math.round((20 + Math.floor(rng() * 14)) * areaScale);
-  const targetBushes = Math.round((10 + Math.floor(rng() * 6)) * Math.sqrt(areaScale));
+  // Mobile-friendly density caps on huge Open World maps (chunk-streamed & instanced!)
+  const targetTrees = Math.min(185, Math.round((48 + Math.floor(rng() * 18)) * Math.sqrt(areaScale)));
+  const targetRocks = Math.min(90, Math.round((18 + Math.floor(rng() * 10)) * Math.sqrt(areaScale)));
+  const targetBushes = Math.min(34, Math.round((10 + Math.floor(rng() * 5)) * Math.sqrt(areaScale)));
 
   const margin = 3.2;
   const maxCoord = halfSize - margin;
@@ -837,7 +1050,19 @@ export function generateWorldSync(
     placed.push({ x, z, radius: canopyRadius });
   }
 
-  const props: WorldPropsData = { seed, trees, rocks, fences, lanterns, shrinePillars };
+  const extraFlora = populateOpenWorldFloraAndRuins(seed, rng, maxCoord, isPvp, areaScale, placed);
+  const props: WorldPropsData = {
+    seed,
+    trees,
+    oakTrees: extraFlora.oakTrees,
+    rocks,
+    ruinArches: extraFlora.ruinArches,
+    mushrooms: extraFlora.mushrooms,
+    flowerBushes: extraFlora.flowerBushes,
+    fences,
+    lanterns,
+    shrinePillars,
+  };
   const obstacles = buildObstaclesForWorld(props, !isPvp, forgeAltars, windShrines, bossArenas);
   return {
     seed,
@@ -872,17 +1097,17 @@ export async function generateDynamicWorldAsync(
 ): Promise<ActiveWorldBundle> {
   const rng = createRng(seed);
   const isPvp = mode === 'PVP';
-  const halfSize = getWorldHalfSizeForPlayers(playerCount);
+  const halfSize = getWorldHalfSizeForPlayers(playerCount, mode);
   const mapWidth = halfSize * 2;
   const areaScale = (halfSize * halfSize) / (40 * 40);
-  const bossArenas = computeBossArenasForWorld(mode, playerCount, halfSize);
+  const bossArenas = computeBossArenasForWorld(mode, playerCount, halfSize, false);
   activeBossArenas = bossArenas;
 
   onProgress(
     8,
-    `Đang tạo địa hình ${mapWidth}m × ${mapWidth}m (${bossArenas.length} Phòng Boss) cho ${playerCount} người chơi...`
+    `Đang tạo ${isPvp ? 'đấu trường' : 'thế giới mở'} ${mapWidth}m × ${mapWidth}m (${bossArenas.length} Phòng Boss)...`
   );
-  await sleepFrame(110);
+  await sleepFrame(60);
 
   const placed: PlacedFootprint[] = [];
   const { fences, lanterns, shrinePillars } = populateFixedLandmarks(
@@ -898,9 +1123,9 @@ export async function generateDynamicWorldAsync(
   const rocks: PropPlacement[] = [];
   const bushes: StealthBush[] = [];
 
-  const targetTrees = Math.round((56 + Math.floor(rng() * 24)) * areaScale);
-  const targetRocks = Math.round((20 + Math.floor(rng() * 14)) * areaScale);
-  const targetBushes = Math.round((10 + Math.floor(rng() * 6)) * Math.sqrt(areaScale));
+  const targetTrees = Math.min(185, Math.round((48 + Math.floor(rng() * 18)) * Math.sqrt(areaScale)));
+  const targetRocks = Math.min(90, Math.round((18 + Math.floor(rng() * 10)) * Math.sqrt(areaScale)));
+  const targetBushes = Math.min(34, Math.round((10 + Math.floor(rng() * 5)) * Math.sqrt(areaScale)));
 
   const margin = 3.2;
   const maxCoord = halfSize - margin;
@@ -1010,11 +1235,27 @@ export async function generateDynamicWorldAsync(
     }
   }
 
-  // Stage 4: Collision index & Shrine Boss Arena finalize (86% -> 100%)
-  onProgress(90, 'Đang dựng Đền Thờ Boss, va chạm vật thể & thảm cỏ...');
-  await sleepFrame(90);
+  // Stage 4: Oak Trees, Ruin Arches, Glowing Mushrooms & Flower Shrubs (82% -> 94%)
+  onProgress(84, 'Đang dựng rừng sồi, cổng tàn tích, cụm nấm phát sáng & cổng dịch chuyển...');
+  await sleepFrame(24);
+  const extraFlora = populateOpenWorldFloraAndRuins(seed, rng, maxCoord, isPvp, areaScale, placed);
 
-  const props: WorldPropsData = { seed, trees, rocks, fences, lanterns, shrinePillars };
+  // Stage 5: Collision index & Shrine Boss Arena finalize (94% -> 100%)
+  onProgress(94, 'Đang hoàn thiện Đền Thờ Boss, rìa núi & hệ thống chunk lazy-load...');
+  await sleepFrame(30);
+
+  const props: WorldPropsData = {
+    seed,
+    trees,
+    oakTrees: extraFlora.oakTrees,
+    rocks,
+    ruinArches: extraFlora.ruinArches,
+    mushrooms: extraFlora.mushrooms,
+    flowerBushes: extraFlora.flowerBushes,
+    fences,
+    lanterns,
+    shrinePillars,
+  };
   const obstacles = buildObstaclesForWorld(props, !isPvp, forgeAltars, windShrines, bossArenas);
   const bundle: ActiveWorldBundle = {
     seed,
@@ -1040,14 +1281,18 @@ export function generateTutorialWorldBundle(): ActiveWorldBundle {
   const seed = 777001;
   const halfSize = 36;
   const rng = createRng(seed);
-  const bossArenas = computeBossArenasForWorld('SOLO', 1, halfSize);
+  const bossArenas = computeBossArenasForWorld('SOLO', 1, halfSize, true);
   activeBossArenas = bossArenas;
   const placed: PlacedFootprint[] = [];
   const fixed = populateFixedLandmarks(seed, rng, false, placed, [], bossArenas);
   const props: WorldPropsData = {
     seed,
     trees: [],
+    oakTrees: [],
     rocks: [],
+    ruinArches: [],
+    mushrooms: [],
+    flowerBushes: [],
     fences: fixed.fences,
     lanterns: fixed.lanterns,
     shrinePillars: fixed.shrinePillars,
