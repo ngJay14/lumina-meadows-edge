@@ -3805,7 +3805,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       soundEngine.playLevelUp();
       const p = gameRefs.playerPosition;
       get().addFloatingDamage({
-        text: level >= maxLevel ? 'MAX LEVEL 15!' : 'LEVEL UP!',
+        text:
+          level >= maxLevel
+            ? state.language === 'en'
+              ? 'MAX LEVEL 15!'
+              : 'CẤP TỐI ĐA 15!'
+            : state.language === 'en'
+            ? 'LEVEL UP!'
+            : 'LÊN CẤP!',
         position: [p.x, p.y + 2.3, p.z],
         color: '#facc15',
         isLevelUp: true,
@@ -4528,7 +4535,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         soundEngine.playBossSlam();
         triggerCameraShake(0.45, 380);
         const enrageText = {
-          text: 'ENRAGED!',
+          text: state.language === 'en' ? 'ENRAGED!' : 'CUỒNG NỘ!',
           position: [bp.x, 4.0, bp.z] as [number, number, number],
           color: '#ef4444',
           isCrit: true,
@@ -4718,7 +4725,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const amt = item.amount ?? 10;
       soundEngine.playPickup(false);
       state.addFloatingDamage({
-        text: `+${amt} Embers`,
+        text: `+${amt} ${state.language === 'en' ? 'Embers' : 'Tàn Lửa'}`,
         position: [p.x, p.y + 1.5, p.z],
         color: '#fb923c',
       });
@@ -4730,7 +4737,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const amt = item.amount ?? 1;
       soundEngine.playPickup(false);
       state.addFloatingDamage({
-        text: `+${amt} Potion`,
+        text: `+${amt} ${state.language === 'en' ? 'Potion' : 'Bình Máu'}`,
         position: [p.x, p.y + 1.5, p.z],
         color: '#4ade80',
       });

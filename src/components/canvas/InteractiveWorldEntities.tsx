@@ -180,7 +180,7 @@ function ForgeAltarInstance({
             <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-500/30 border border-amber-400 text-amber-100 font-bold">
               F
             </span>
-            {tr(language, 'Bàn Rèn Cổ (Embers)', 'Ancient Forge (Embers)')}
+            {tr(language, 'Bàn Rèn Cổ (Tàn Lửa)', 'Ancient Forge (Embers)')}
           </div>
         </Html>
       )}

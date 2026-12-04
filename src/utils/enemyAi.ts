@@ -178,11 +178,20 @@ export function stepHostEnemyAi(
   const toPlayerZ = nearest.z - pos.z;
   const distToPlayer = hasVisibleTarget ? Math.max(0.001, nearest.dist) : 999;
 
-  // Open World Mobile Optimization: hibernate wild mobs > 54m away from all players (0 CPU cost!)
-  if (!enemy.isMinion && distToPlayer > 54 && rt.aiState !== 'HURT') {
-    rt.vel.set(0, 0);
-    rt.movingSpeed = 0;
-    return rt;
+  // Open World Mobile Optimization: hibernate wild mobs ONLY when physically > 54m from ALL players
+  // (ignoring bush stealth / smoke clouds so nearby monsters keep patrolling smoothly when you hide!)
+  if (!enemy.isMinion && rt.aiState !== 'HURT') {
+    const rawNearest = hasVisibleTarget
+      ? nearest
+      : getNearestLivingPlayer(pos.x, pos.z, store.gameOver || store.isSpectating, {
+          respectBushStealth: false,
+          ignoreShoppingPlayers: false,
+        });
+    if (rawNearest.playerId === null || rawNearest.dist > 54) {
+      rt.vel.set(0, 0);
+      rt.movingSpeed = 0;
+      return rt;
+    }
   }
   const dirToPlayerX = hasVisibleTarget ? toPlayerX / distToPlayer : 0;
   const dirToPlayerZ = hasVisibleTarget ? toPlayerZ / distToPlayer : 1;
@@ -225,6 +234,13 @@ export function stepHostEnemyAi(
       if (!hasVisibleTarget || (!enemy.isMinion && distToPlayer > tpl.aggroRange * 1.9)) {
         rt.aiState = 'PATROL';
         rt.stateTimer = 0;
+        const angle = Math.random() * Math.PI * 2;
+        const r = 1.8 + Math.random() * 2.8;
+        rt.patrolTarget.set(
+          enemy.spawnPos[0] + Math.cos(angle) * r,
+          0,
+          enemy.spawnPos[2] + Math.sin(angle) * r
+        );
         break;
       }
       rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
@@ -274,6 +290,13 @@ export function stepHostEnemyAi(
       if (!hasVisibleTarget) {
         rt.aiState = 'PATROL';
         rt.stateTimer = 0;
+        const angle = Math.random() * Math.PI * 2;
+        const r = 1.8 + Math.random() * 2.8;
+        rt.patrolTarget.set(
+          enemy.spawnPos[0] + Math.cos(angle) * r,
+          0,
+          enemy.spawnPos[2] + Math.sin(angle) * r
+        );
         break;
       }
       rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);

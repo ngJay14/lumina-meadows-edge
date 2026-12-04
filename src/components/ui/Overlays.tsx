@@ -53,7 +53,7 @@ import {
 } from '../../data/difficulty';
 import { DifficultyConfig, DifficultyPreset } from '../../types/game';
 import { GraphicsQuality } from '../../utils/graphicsQuality';
-import { Language, tr } from '../../i18n/translations';
+import { getCurrencyLabel, Language, tr } from '../../i18n/translations';
 import {
   detectTouchDevice,
   isIosSafariBrowser,
@@ -1068,7 +1068,7 @@ export function Overlays() {
                           </div>
                           <div className="text-[10px] text-sky-100/75 font-mono">
                             Lv.{savedOpenWorld.level} • {savedOpenWorld.defeatedBossIds?.length ?? 0}/5 Boss •{' '}
-                            {savedOpenWorld.embers} Embers
+                            {savedOpenWorld.embers} {getCurrencyLabel(language)}
                           </div>
                         </div>
                       </div>
@@ -1642,7 +1642,7 @@ export function Overlays() {
                 </>
               ) : (
                 <>
-                  Đồng đội của bạn vẫn đang chiến đấu! Bạn sẽ tự động hồi sinh tại Start Clearing sau{' '}
+                  Đồng đội của bạn vẫn đang chiến đấu! Bạn sẽ tự động hồi sinh tại Bãi Cỏ Khởi Đầu sau{' '}
                   <span className="font-mono font-bold text-amber-300">{respawnCountdown}s</span> (giữ
                   nguyên cấp độ và trang bị).
                 </>
@@ -1736,7 +1736,8 @@ export function Overlays() {
               </div>
               <div className="flex items-center gap-1.5">
                 <Flame className="w-4 h-4 text-orange-400" />
-                <span className="font-bold text-orange-300">{player.embers}</span> Embers
+                <span className="font-bold text-orange-300">{player.embers}</span>{' '}
+                {getCurrencyLabel(language)}
               </div>
             </div>
 
@@ -1869,7 +1870,7 @@ export function Overlays() {
                     )
                   : tr(
                       language,
-                      'Bạn đã đánh bại Ancient Forest Guardian! Ánh nắng ấm áp trở lại Meadow\'s Edge.',
+                      'Bạn đã đánh bại Thần Rừng Cổ Đại! Ánh nắng ấm áp trở lại Đồng Cỏ Lumina.',
                       "You defeated the Ancient Forest Guardian! Warm sunlight floods Meadow's Edge once more."
                     )}
               </p>
@@ -1987,7 +1988,8 @@ export function Overlays() {
                     </div>
                     <div className="flex items-center gap-1">
                       <Flame className="w-4 h-4 text-orange-400" />
-                      <span className="font-bold text-orange-300">{player.embers}</span> Embers
+                      <span className="font-bold text-orange-300">{player.embers}</span>{' '}
+                {getCurrencyLabel(language)}
                     </div>
                   </div>
                 </>

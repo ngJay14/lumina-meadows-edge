@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Info,
   KeyRound,
   Lock,
   LogOut,
@@ -69,7 +70,8 @@ interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
   min: number;
   max: number;
   step: number;
-  hint?: string;
+  detail: string;
+  example: string;
 }
 
 function formatDateTime(iso?: string | null): string {
@@ -118,6 +120,7 @@ export function AdminPage() {
 
   // Dashboard state
   const [activeTab, setActiveTab] = useState<AdminTab>('USERS');
+  const [openInfoFieldId, setOpenInfoFieldId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
 
@@ -421,25 +424,69 @@ export function AdminPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {fields.map((f) => {
             const k = f.key as string;
+            const fieldId = `${section}.${k}`;
             const val = curSec[k];
             const defVal = defSec[k];
             const isChanged = val !== defVal;
+            const isInfoOpen = openInfoFieldId === fieldId;
             return (
-              <label
+              <div
                 key={k}
-                className={`flex flex-col gap-1 p-2.5 rounded-xl border transition ${
+                className={`flex flex-col gap-1.5 p-2.5 rounded-xl border transition ${
                   isChanged
                     ? 'bg-amber-950/25 border-amber-500/55'
                     : 'bg-stone-950/65 border-stone-800/90'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-stone-200">{f.label}</span>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-xs font-semibold text-stone-100 leading-snug">
+                      {f.label}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenInfoFieldId((prev) => (prev === fieldId ? null : fieldId))
+                      }
+                      title="Xem giải thích chi tiết & ví dụ"
+                      aria-label={`Chi tiết thông số ${f.label}`}
+                      className={`w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0 border transition ${
+                        isInfoOpen
+                          ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                          : 'bg-stone-900 hover:bg-stone-800 border-stone-700 text-stone-400 hover:text-sky-300'
+                      }`}
+                    >
+                      <Info className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
                   <span className="text-[10px] font-mono text-stone-400 shrink-0">
                     Mặc định: {defVal}
                     {f.unit ? ` ${f.unit}` : ''}
                   </span>
                 </div>
+
+                {isInfoOpen && (
+                  <div className="rounded-lg bg-sky-950/55 border border-sky-400/45 p-2.5 text-[11px] space-y-1.5 text-sky-100/90">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="leading-relaxed">
+                        <span className="font-bold text-sky-300">Tác dụng: </span>
+                        {f.detail}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setOpenInfoFieldId(null)}
+                        className="text-sky-300/70 hover:text-white shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <p className="leading-relaxed text-amber-200/90 bg-stone-950/55 rounded-md px-2 py-1 border border-sky-500/25">
+                      <span className="font-bold text-amber-300">Ví dụ: </span>
+                      {f.example}
+                    </p>
+                  </div>
+                )}
+
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
@@ -451,13 +498,12 @@ export function AdminPage() {
                     className="w-full px-2.5 py-1.5 rounded-lg bg-stone-950 border border-stone-700 focus:border-amber-400 focus:outline-none text-sm font-mono font-bold text-amber-100 select-text"
                   />
                   {f.unit && (
-                    <span className="text-xs font-mono text-stone-400 shrink-0 min-w-[28px]">
+                    <span className="text-xs font-mono text-stone-400 shrink-0 min-w-[32px]">
                       {f.unit}
                     </span>
                   )}
                 </div>
-                {f.hint && <span className="text-[10px] text-stone-500">{f.hint}</span>}
-              </label>
+              </div>
             );
           })}
         </div>
@@ -1073,27 +1119,33 @@ export function AdminPage() {
               {renderSectionCard(
                 'map',
                 'Độ rộng Bản đồ (Map Size)',
-                `1 người: ${config.map.baseHalfSize * 2}×${config.map.baseHalfSize * 2}m • 5 người: ${(config.map.baseHalfSize + config.map.halfSizePerPlayer * 4) * 2}×${(config.map.baseHalfSize + config.map.halfSizePerPlayer * 4) * 2}m`,
+                `Nhấn vào biểu tượng (i) ở từng ô để xem giải thích chi tiết & ví dụ thực tế`,
                 <MapIcon className="w-4 h-4 text-emerald-300" />,
                 'bg-emerald-500/15 border-emerald-500/40',
                 [
                   {
                     key: 'baseHalfSize',
-                    label: 'Bán kính map cơ bản (1 người)',
+                    label: 'Bán kính bản đồ đấu trường cơ bản',
                     unit: 'm',
                     min: 32,
                     max: 96,
                     step: 2,
-                    hint: 'Chiều rộng thực = bán kính × 2 (VD: 48m → 96×96m)',
+                    detail:
+                      'Quy định một nửa chiều rộng bản đồ ở chế độ PvP (và làm mốc nền cho bản đồ Thế Giới Mở Solo/Co-op). Chiều dài mỗi cạnh bản đồ = Bán kính × 2.',
+                    example:
+                      'Đặt 48m → bản đồ PvP 1 người rộng 96×96m. Nếu tăng lên 60m → đấu trường mở rộng thành 120×120m.',
                   },
                   {
                     key: 'halfSizePerPlayer',
-                    label: 'Mở rộng thêm mỗi người chơi',
+                    label: 'Độ mở rộng bản đồ theo mỗi người chơi thêm',
                     unit: 'm',
                     min: 0,
                     max: 20,
                     step: 1,
-                    hint: 'Cộng thêm vào bán kính cho mỗi thành viên trong phòng (2–5p)',
+                    detail:
+                      'Mỗi khi phòng có thêm thành viên (từ người thứ 2 đến người thứ 5), bán kính bản đồ sẽ tự động cộng thêm số mét này để tránh chật chội.',
+                    example:
+                      'Bán kính gốc 48m + cộng thêm 8m/người → phòng 5 người sẽ có bán kính 48 + 8×4 = 80m (bản đồ 160×160m).',
                   },
                 ]
               )}
@@ -1101,24 +1153,82 @@ export function AdminPage() {
               {/* 2. Mob Counts */}
               {renderSectionCard(
                 'mobs',
-                'Số lượng Quái vật trong Map',
-                'Điều chỉnh mật độ quái ở Solo, Co-op, PvP và ngưỡng tắt quái cuối bo PvP',
+                'Mật độ Quái vật trong Bản đồ',
+                'Kiểm soát số lượng quái thường xuất hiện ở từng chế độ chơi',
                 <Skull className="w-4 h-4 text-rose-300" />,
                 'bg-rose-500/15 border-rose-500/40',
                 [
-                  { key: 'soloCount', label: 'Số quái Solo', unit: 'con', min: 0, max: 80, step: 1 },
-                  { key: 'coopBaseCount', label: 'Quái Co-op cơ bản (1p)', unit: 'con', min: 0, max: 80, step: 1 },
-                  { key: 'coopPerPlayer', label: 'Quái Co-op cộng thêm / người', unit: 'con', min: 0, max: 20, step: 1 },
-                  { key: 'pvpBaseCount', label: 'Quái PvP cơ bản (1p)', unit: 'con', min: 0, max: 80, step: 1 },
-                  { key: 'pvpPerPlayer', label: 'Quái PvP cộng thêm / người', unit: 'con', min: 0, max: 20, step: 1 },
+                  {
+                    key: 'soloCount',
+                    label: 'Số lượng quái chế độ Chơi Đơn (Solo)',
+                    unit: 'con',
+                    min: 0,
+                    max: 80,
+                    step: 1,
+                    detail:
+                      'Tổng số quái hoang dã (Slime, Tinh Linh Đá, Sói) sinh ra làm mốc nền cho bản đồ Solo. Tăng lên giúp farm EXP nhanh hơn nhưng dễ bị vây.',
+                    example:
+                      'Đặt 22 con → map có mật độ cân bằng. Đặt 40 con → quái dày đặc hơn gần gấp đôi để thử thách cao.',
+                  },
+                  {
+                    key: 'coopBaseCount',
+                    label: 'Số quái nền chế độ Hợp Tác (Co-op)',
+                    unit: 'con',
+                    min: 0,
+                    max: 80,
+                    step: 1,
+                    detail:
+                      'Số lượng quái khởi điểm khi phòng Co-op có 1 người chơi (chưa cộng thêm phần của đồng đội).',
+                    example:
+                      'Đặt 22 con và cộng thêm 7 con/người → phòng 3 người Co-op sẽ có mốc nền 22 + 7×2 = 36 con.',
+                  },
+                  {
+                    key: 'coopPerPlayer',
+                    label: 'Quái Co-op tăng thêm mỗi đồng đội',
+                    unit: 'con',
+                    min: 0,
+                    max: 20,
+                    step: 1,
+                    detail:
+                      'Số quái bổ sung thêm vào bản đồ cho mỗi thành viên tham gia phòng Co-op để đủ quái chia EXP & trang bị.',
+                    example:
+                      'Đặt 7 con → mỗi khi có thêm 1 người bạn vào phòng, bản đồ tự động thêm 7 quái mới.',
+                  },
+                  {
+                    key: 'pvpBaseCount',
+                    label: 'Số quái nền chế độ Đối Kháng (PvP)',
+                    unit: 'con',
+                    min: 0,
+                    max: 80,
+                    step: 1,
+                    detail:
+                      'Số lượng quái khởi điểm trong đấu trường PvP dùng để người chơi farm cấp độ & Tàn Lửa đầu trận.',
+                    example:
+                      'Giảm từ 20 xuống 10 con nếu muốn người chơi PvP giao tranh trực diện sớm hơn thay vì farm quái.',
+                  },
+                  {
+                    key: 'pvpPerPlayer',
+                    label: 'Quái PvP tăng thêm mỗi đấu thủ',
+                    unit: 'con',
+                    min: 0,
+                    max: 20,
+                    step: 1,
+                    detail:
+                      'Số lượng quái cộng thêm cho mỗi người chơi bổ sung trong trận PvP (2–5 người).',
+                    example:
+                      'Quái nền 20 + cộng thêm 6/người → trận PvP 5 người sẽ có 20 + 6×4 = 44 quái ở đầu trận.',
+                  },
                   {
                     key: 'pvpFogZeroMobRadius',
-                    label: 'Bán kính bo tắt hết quái PvP',
+                    label: 'Bán kính bo tự xóa sạch quái (PvP)',
                     unit: 'm',
                     min: 0,
                     max: 60,
                     step: 1,
-                    hint: 'Khi vòng bo thu ≤ mức này, toàn bộ quái biến mất để PvP thuần',
+                    detail:
+                      'Khi vòng bo Sương Độc PvP thu hẹp nhỏ hơn hoặc bằng bán kính này, toàn bộ quái thường tự biến mất để cuối trận chỉ còn đấu tay đôi giữa người chơi.',
+                    example:
+                      'Đặt 24m → ngay khi vòng an toàn thu về ≤ 24m, không còn quái cản đường combat cuối.',
                   },
                 ]
               )}
@@ -1126,31 +1236,82 @@ export function AdminPage() {
               {/* 3. Player Base Stats */}
               {renderSectionCard(
                 'player',
-                'Chỉ số cơ bản Người chơi',
-                'Áp dụng khi bắt đầu trận mới ở tất cả chế độ',
+                'Chỉ số Khởi điểm của Người chơi (Cấp 1)',
+                'Máu, sức đánh, giáp, tốc chạy & chí mạng gốc khi vừa bắt đầu trận mới',
                 <Shield className="w-4 h-4 text-sky-300" />,
                 'bg-sky-500/15 border-sky-500/40',
                 [
-                  { key: 'baseMaxHp', label: 'HP cơ bản (Level 1)', unit: 'HP', min: 30, max: 1000, step: 5 },
-                  { key: 'baseAttack', label: 'Sát thương cơ bản (ATK)', unit: 'ATK', min: 1, max: 200, step: 1 },
-                  { key: 'baseDefense', label: 'Phòng thủ cơ bản (DEF)', unit: 'DEF', min: 0, max: 100, step: 1 },
-                  { key: 'baseMoveSpeed', label: 'Tốc độ di chuyển', unit: 'm/s', min: 3, max: 14, step: 0.2 },
+                  {
+                    key: 'baseMaxHp',
+                    label: 'Máu tối đa khởi điểm (Cấp 1)',
+                    unit: 'HP',
+                    min: 30,
+                    max: 1000,
+                    step: 5,
+                    detail:
+                      'Lượng sinh lực ban đầu của nhân vật ở Level 1. Mỗi khi lên 1 cấp, nhân vật sẽ được cộng thêm +20 HP tối đa.',
+                    example:
+                      'Đặt 100 HP (mặc định) → dễ bị hạ nếu dính combo Boss. Tăng lên 150 HP → người mới dễ sống sót hơn 50%.',
+                  },
+                  {
+                    key: 'baseAttack',
+                    label: 'Sức tấn công gốc (ATK)',
+                    unit: 'ATK',
+                    min: 1,
+                    max: 200,
+                    step: 1,
+                    detail:
+                      'Sát thương cơ bản của nhân vật ở Level 1 trước khi cộng thêm sát thương của vũ khí đang cầm và nâng cấp Bàn Rèn.',
+                    example:
+                      'ATK gốc 15 + Kiếm Ngắn Cũ (+5) = 20 sát thương mỗi nhát chém thường ở cấp 1.',
+                  },
+                  {
+                    key: 'baseDefense',
+                    label: 'Giáp phòng thủ gốc (DEF)',
+                    unit: 'DEF',
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    detail:
+                      'Giảm trực tiếp sát thương vật lý nhận vào từ đòn đánh của quái, Boss hoặc đối thủ PvP.',
+                    example:
+                      'Đặt DEF = 5 thay vì 2 → mỗi đòn quái đánh 15 sát thương sẽ chỉ còn khoảng 10 sát thương.',
+                  },
+                  {
+                    key: 'baseMoveSpeed',
+                    label: 'Tốc độ chạy cơ bản',
+                    unit: 'm/s',
+                    min: 3,
+                    max: 14,
+                    step: 0.2,
+                    detail:
+                      'Tốc độ di chuyển bình thường của nhân vật trên bản đồ (chưa tính hiệu ứng chậm của vũng bùn hoặc tăng tốc từ Đền Gió).',
+                    example:
+                      'Mặc định 6.2 m/s → chạy qua 100m mất ~16 giây. Tăng lên 7.5 m/s → nhịp game và khám phá Thế Giới Mở nhanh hơn rõ rệt.',
+                  },
                   {
                     key: 'baseCritChance',
-                    label: 'Tỷ lệ Chí mạng gốc',
+                    label: 'Tỷ lệ đánh Chí mạng gốc',
                     unit: '0–1',
                     min: 0,
                     max: 1,
                     step: 0.05,
-                    hint: 'VD: 0.1 = 10% tỷ lệ chí mạng',
+                    detail:
+                      'Xác suất mỗi đòn đánh thường hoặc bắn cung nổ Chí mạng (nhập dạng số thập phân từ 0 đến 1, sau đó cộng thêm tỷ lệ chí mạng của vũ khí).',
+                    example:
+                      'Nhập 0.1 = 10% tỷ lệ chí mạng; nhập 0.25 = 25% (trung bình 4 đòn có 1 đòn chí mạng).',
                   },
                   {
                     key: 'baseCritMultiplier',
-                    label: 'Hệ số sát thương Chí mạng',
+                    label: 'Hệ số nhân sát thương Chí mạng',
                     unit: '×',
                     min: 1,
                     max: 4,
                     step: 0.1,
+                    detail:
+                      'Số lần nhân sát thương khi đòn đánh kích hoạt Chí mạng (hoặc khi tung đòn ám sát từ bụi rậm).',
+                    example:
+                      'Đặt 1.5× → đòn đánh 20 sát thương khi chí mạng sẽ gây 30 sát thương. Đặt 2.0× → gây 40 sát thương.',
                   },
                 ]
               )}
@@ -1159,63 +1320,81 @@ export function AdminPage() {
               {renderSectionCard(
                 'cooldowns',
                 'Thời gian Hồi chiêu (Cooldowns)',
-                'Thời gian hồi chiêu né và các kỹ năng vũ khí (tính bằng mili-giây)',
+                'Thời gian chờ giữa các lần Lộn né & dùng Tuyệt kỹ vũ khí (1000 ms = 1 giây)',
                 <Clock className="w-4 h-4 text-purple-300" />,
                 'bg-purple-500/15 border-purple-500/40',
                 [
                   {
                     key: 'dodgeBaseMs',
-                    label: 'Hồi chiêu Né / Lăn cơ bản',
+                    label: 'Hồi chiêu Lộn né [Space]',
                     unit: 'ms',
                     min: 300,
                     max: 10000,
                     step: 100,
-                    hint: `= ${(config.cooldowns.dodgeBaseMs / 1000).toFixed(2)} giây`,
+                    detail:
+                      'Khoảng thời gian chờ sau khi lộn né trước khi có thể né tiếp (đơn vị mili-giây; 1000 ms = 1 giây).',
+                    example:
+                      `Hiện tại: ${config.cooldowns.dodgeBaseMs} ms (= ${(config.cooldowns.dodgeBaseMs / 1000).toFixed(2)} giây). Giảm xuống 1200 ms giúp né đòn Boss dồn dập dễ hơn.`,
                   },
                   {
                     key: 'multiplayerScaleStep',
-                    label: 'Tăng CD mỗi người chơi thêm',
+                    label: 'Hệ số tăng hồi chiêu theo số người',
                     unit: 'hệ số',
                     min: 0,
                     max: 0.6,
                     step: 0.02,
-                    hint: `Co-op/PvP: +${Math.round(config.cooldowns.multiplayerScaleStep * 100)}% CD mỗi người chơi thêm`,
+                    detail:
+                      'Trong Co-op/PvP, mỗi thành viên thêm vào phòng có thể tăng nhẹ thời gian hồi chiêu để giữ cân bằng tổ đội. Đặt 0 nếu muốn hồi chiêu y hệt Solo.',
+                    example:
+                      `Đặt ${config.cooldowns.multiplayerScaleStep} = +${Math.round(config.cooldowns.multiplayerScaleStep * 100)}% thời gian chờ cho mỗi người thêm (VD: 0.10 ở phòng 3 người tăng +20% hồi chiêu).`,
                   },
                   {
                     key: 'dashSlashMs',
-                    label: 'CD Dash Slash (Meadow Blade)',
+                    label: 'Hồi chiêu Lướt Chém Gió (Kiếm Đồng Cỏ)',
                     unit: 'ms',
                     min: 1000,
                     max: 60000,
                     step: 500,
-                    hint: `= ${(config.cooldowns.dashSlashMs / 1000).toFixed(1)}s`,
+                    detail:
+                      'Thời gian hồi kỹ năng [R] Lướt Chém Gió khi trang bị Kiếm Đồng Cỏ (Hiếm).',
+                    example:
+                      `Hiện tại: ${(config.cooldowns.dashSlashMs / 1000).toFixed(1)} giây. Đặt 4000 ms → mỗi 4 giây có thể lướt chém 1 lần.`,
                   },
                   {
                     key: 'solarWhirlwindMs',
-                    label: 'CD Solar Whirlwind (Claymore)',
+                    label: 'Hồi chiêu Xoáy Lửa Thái Dương (Đại Kiếm)',
                     unit: 'ms',
                     min: 1000,
                     max: 60000,
                     step: 500,
-                    hint: `= ${(config.cooldowns.solarWhirlwindMs / 1000).toFixed(1)}s`,
+                    detail:
+                      'Thời gian hồi kỹ năng [R] xoay 360° thiêu đốt diện rộng của Đại Kiếm Thái Dương (Sử Thi).',
+                    example:
+                      `Hiện tại: ${(config.cooldowns.solarWhirlwindMs / 1000).toFixed(1)} giây. Đặt 8000 ms → dùng được mỗi 8 giây.`,
                   },
                   {
                     key: 'radiantWaveMs',
-                    label: 'CD Radiant Wave (Lightbringer)',
+                    label: 'Hồi chiêu Sóng Kiếm Quang Minh (Thánh Kiếm)',
                     unit: 'ms',
                     min: 1000,
                     max: 60000,
                     step: 500,
-                    hint: `= ${(config.cooldowns.radiantWaveMs / 1000).toFixed(1)}s`,
+                    detail:
+                      'Thời gian hồi kỹ năng [R] phóng sóng kiếm xuyên vật cản của Thánh Kiếm Ánh Sáng Lumina (Huyền Thoại).',
+                    example:
+                      `Hiện tại: ${(config.cooldowns.radiantWaveMs / 1000).toFixed(1)} giây. Tăng lên 10000 ms nếu muốn kiềm bớt sức mạnh vũ khí Huyền Thoại.`,
                   },
                   {
                     key: 'starlightVolleyMs',
-                    label: 'CD Starlight Volley (Longbow)',
+                    label: 'Hồi chiêu Mưa Tên Ánh Sao (Trường Cung)',
                     unit: 'ms',
                     min: 1000,
                     max: 60000,
                     step: 500,
-                    hint: `= ${(config.cooldowns.starlightVolleyMs / 1000).toFixed(1)}s`,
+                    detail:
+                      'Thời gian hồi kỹ năng [R] bắn quạt 3 mũi tên cùng lúc của Trường Cung Ánh Sao (Sử Thi).',
+                    example:
+                      `Hiện tại: ${(config.cooldowns.starlightVolleyMs / 1000).toFixed(1)} giây. Đặt 5000 ms → bắn mưa tên mỗi 5 giây.`,
                   },
                 ]
               )}
@@ -1223,82 +1402,401 @@ export function AdminPage() {
               {/* 5. Weapon Damage Bonus */}
               {renderSectionCard(
                 'weapons',
-                'Sát thương từng Vũ khí (Damage Bonus)',
-                'Cộng trực tiếp vào ATK của người chơi (chưa tính cường hóa +5/cấp tại Bàn Rèn)',
+                'Sát thương cộng thêm của từng Vũ khí',
+                'Cộng trực tiếp vào ATK nhân vật (chưa tính +5 sát thương mỗi cấp cường hóa +1→+3)',
                 <Sword className="w-4 h-4 text-amber-300" />,
                 'bg-amber-500/15 border-amber-500/40',
                 [
-                  { key: 'rustyShortSword', label: 'Rusty Short Sword (Common)', unit: 'DMG', min: 1, max: 200, step: 1 },
-                  { key: 'meadowBlade', label: 'Meadow Blade (Rare)', unit: 'DMG', min: 1, max: 250, step: 1 },
-                  { key: 'sunfireClaymore', label: 'Sunfire Claymore (Epic)', unit: 'DMG', min: 1, max: 300, step: 1 },
-                  { key: 'luminasLightbringer', label: "Lumina's Lightbringer (Legendary)", unit: 'DMG', min: 1, max: 400, step: 1 },
-                  { key: 'huntersShortbow', label: "Hunter's Shortbow (Common)", unit: 'DMG', min: 1, max: 200, step: 1 },
-                  { key: 'starlightLongbow', label: 'Starlight Longbow (Epic)', unit: 'DMG', min: 1, max: 300, step: 1 },
+                  {
+                    key: 'rustyShortSword',
+                    label: 'Kiếm Ngắn Cũ (Thường — Cận chiến khởi đầu)',
+                    unit: 'DMG',
+                    min: 1,
+                    max: 200,
+                    step: 1,
+                    detail:
+                      'Lượng sát thương cộng thêm của thanh kiếm khởi đầu mà mọi người chơi có sẵn ngay khi vào trận.',
+                    example:
+                      'Đặt 5 DMG → với ATK gốc 15, nhân vật đánh 20 sát thương. Cường hóa +3 tại Bàn Rèn sẽ thành 5 + 15 = +20 DMG.',
+                  },
+                  {
+                    key: 'meadowBlade',
+                    label: 'Kiếm Đồng Cỏ (Hiếm — Có skill Lướt Chém)',
+                    unit: 'DMG',
+                    min: 1,
+                    max: 250,
+                    step: 1,
+                    detail:
+                      'Sát thương cộng thêm của thanh kiếm bậc Hiếm rơi từ quái thường, tốc độ đánh nhanh +10%.',
+                    example:
+                      'Đặt 12 DMG → mạnh hơn Kiếm Ngắn Cũ +7 sát thương mỗi đòn và thêm 5% chí mạng.',
+                  },
+                  {
+                    key: 'sunfireClaymore',
+                    label: 'Đại Kiếm Thái Dương (Sử Thi — Đánh rộng)',
+                    unit: 'DMG',
+                    min: 1,
+                    max: 300,
+                    step: 1,
+                    detail:
+                      'Sát thương cộng thêm của Đại Kiếm tầm đánh xa 2.8m nhưng tốc độ vung chậm hơn 15%.',
+                    example:
+                      'Đặt 24 DMG → đòn đánh rất nặng tay, kết hợp Xoáy Lửa dọn đàn quái cực nhanh.',
+                  },
+                  {
+                    key: 'luminasLightbringer',
+                    label: 'Thánh Kiếm Lumina (Huyền Thoại — Rơi từ Boss)',
+                    unit: 'DMG',
+                    min: 1,
+                    max: 400,
+                    step: 1,
+                    detail:
+                      'Vũ khí cận chiến mạnh nhất game, chỉ rơi ra khi hạ Boss hoặc mở Rương Thiên Thạch.',
+                    example:
+                      'Đặt 38 DMG (tốc đánh +20%, chí mạng +20%) → tăng đột biến sức mạnh cho người chơi hạ được Boss đầu tiên.',
+                  },
+                  {
+                    key: 'huntersShortbow',
+                    label: 'Cung Ngắn Thợ Săn (Thường — Tầm xa khởi đầu)',
+                    unit: 'DMG',
+                    min: 1,
+                    max: 200,
+                    step: 1,
+                    detail:
+                      'Sát thương cộng thêm của cây cung mặc định khi bắn tên tầm xa (Chuột phải / phím E).',
+                    example:
+                      'Đặt 6 DMG → với ATK gốc 15, mỗi mũi tên gây 21 sát thương ở tầm 14m.',
+                  },
+                  {
+                    key: 'starlightLongbow',
+                    label: 'Trường Cung Ánh Sao (Sử Thi — Tầm xa 18m)',
+                    unit: 'DMG',
+                    min: 1,
+                    max: 300,
+                    step: 1,
+                    detail:
+                      'Cây cung bậc Sử Thi bắn xa 18m, tốc độ bắn nhanh +15% và sở hữu tuyệt kỹ Mưa Tên 3 tia.',
+                    example:
+                      'Đặt 20 DMG → kết hợp Mưa Tên Ánh Sao có thể bắn 3 mũi tên dồn sát thương cực lớn.',
+                  },
                 ]
               )}
 
               {/* 6. Skill Multipliers & Gadgets */}
               {renderSectionCard(
                 'skills',
-                'Sát thương Kỹ năng & Vật phẩm Chiến thuật',
-                'Hệ số nhân sát thương skill vũ khí, sát thương thiêu đốt, bẫy gấu & bom nổ',
+                'Sát thương Tuyệt kỹ & Vật phẩm Chiến thuật',
+                'Hệ số nhân sát thương chiêu [R] và sát thương cố định của Bẫy Gấu / Bình Nổ',
                 <Sparkles className="w-4 h-4 text-fuchsia-300" />,
                 'bg-fuchsia-500/15 border-fuchsia-500/40',
                 [
-                  { key: 'dashSlashMult', label: 'Hệ số Dash Slash', unit: '×', min: 0.5, max: 5, step: 0.1 },
-                  { key: 'solarWhirlwindMult', label: 'Hệ số Solar Whirlwind', unit: '×', min: 0.5, max: 5, step: 0.1 },
-                  { key: 'solarWhirlwindBurnDps', label: 'Thiêu đốt Solar Whirlwind', unit: 'HP/s', min: 0, max: 100, step: 1 },
-                  { key: 'radiantWaveMult', label: 'Hệ số Radiant Wave', unit: '×', min: 0.5, max: 5, step: 0.1 },
-                  { key: 'starlightVolleyMult', label: 'Hệ số mỗi tên Starlight Volley', unit: '×', min: 0.25, max: 4, step: 0.05 },
-                  { key: 'bearTrapDamage', label: 'Sát thương Bẫy Gấu (sập bẫy)', unit: 'DMG', min: 0, max: 200, step: 5 },
-                  { key: 'explosivePodDamage', label: 'Sát thương Bình Blight Nổ', unit: 'DMG', min: 0, max: 300, step: 5 },
+                  {
+                    key: 'dashSlashMult',
+                    label: 'Hệ số sát thương Lướt Chém Gió',
+                    unit: '×',
+                    min: 0.5,
+                    max: 5,
+                    step: 0.1,
+                    detail:
+                      'Nhân vào sát thương tổng của nhân vật khi tung tuyệt kỹ Lướt Chém Gió (Kiếm Đồng Cỏ).',
+                    example:
+                      'Đặt 1.6× → nếu đòn chém thường gây 30 sát thương thì Lướt Chém sẽ gây 30 × 1.6 = 48 sát thương.',
+                  },
+                  {
+                    key: 'solarWhirlwindMult',
+                    label: 'Hệ số sát thương Xoáy Lửa Thái Dương',
+                    unit: '×',
+                    min: 0.5,
+                    max: 5,
+                    step: 0.1,
+                    detail:
+                      'Nhân vào sát thương tổng cho cú xoay 360° diện rộng của Đại Kiếm Thái Dương (chưa tính sát thương thiêu đốt).',
+                    example:
+                      'Đặt 1.8× → đánh trúng mọi kẻ địch trong bán kính 3.5m với 180% sát thương.',
+                  },
+                  {
+                    key: 'solarWhirlwindBurnDps',
+                    label: 'Sát thương Thiêu Đốt mỗi giây (Xoáy Lửa)',
+                    unit: 'HP/s',
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    detail:
+                      'Lượng máu trừ thêm mỗi giây trong suốt 3 giây đối với kẻ địch bị trúng Xoáy Lửa Thái Dương.',
+                    example:
+                      'Đặt 6 HP/s → kẻ địch mất thêm 6 × 3 = 18 HP trong 3 giây sau khi trúng chiêu.',
+                  },
+                  {
+                    key: 'radiantWaveMult',
+                    label: 'Hệ số sát thương Sóng Kiếm Quang Minh',
+                    unit: '×',
+                    min: 0.5,
+                    max: 5,
+                    step: 0.1,
+                    detail:
+                      'Nhân sát thương cho luồng sóng ánh sáng dài 11m xuyên vật cản của Thánh Kiếm Lumina.',
+                    example:
+                      'Đặt 2.0× → sóng kiếm gây gấp đôi sát thương một đòn đánh thường.',
+                  },
+                  {
+                    key: 'starlightVolleyMult',
+                    label: 'Hệ số sát thương mỗi tia Mưa Tên Ánh Sao',
+                    unit: '×',
+                    min: 0.25,
+                    max: 4,
+                    step: 0.05,
+                    detail:
+                      'Hệ số nhân sát thương cho TỪNG mũi tên trong chùm 3 mũi tên của Trường Cung Ánh Sao.',
+                    example:
+                      'Đặt 0.85× → nếu cả 3 mũi tên cùng trúng Boss ở cự ly gần sẽ gây tổng cộng 3 × 0.85 = 255% sát thương!',
+                  },
+                  {
+                    key: 'bearTrapDamage',
+                    label: 'Sát thương khi đạp trúng Bẫy Gấu',
+                    unit: 'DMG',
+                    min: 0,
+                    max: 200,
+                    step: 5,
+                    detail:
+                      'Sát thương cố định gây ra ngay lập tức khi quái hoặc đối thủ PvP giẫm phải Bẫy Gấu (kèm hiệu ứng trói chân 2 giây).',
+                    example:
+                      'Đặt 20 DMG (mặc định). Tăng lên 45 DMG giúp lối chơi đặt bẫy phục kích trong bụi rậm nguy hiểm hơn.',
+                  },
+                  {
+                    key: 'explosivePodDamage',
+                    label: 'Sát thương vụ nổ Bình Blight trên map',
+                    unit: 'DMG',
+                    min: 0,
+                    max: 300,
+                    step: 5,
+                    detail:
+                      'Sát thương diện rộng khi người chơi chém hoặc bắn kích nổ Quả/Bình Blight đặt rải rác trên bản đồ.',
+                    example:
+                      'Đặt 55 DMG → dụ đàn quái hoặc đối thủ lại gần rồi bắn nổ để dọn sạch nhanh.',
+                  },
                 ]
               )}
 
               {/* 7. Enemy & Boss Base Stats */}
               {renderSectionCard(
                 'enemies',
-                'HP & Sát thương Quái vật / Boss',
-                'Chỉ số gốc trước khi nhân hệ số cấp độ & độ khó phòng',
+                'Máu & Sức đánh của Quái vật và Boss',
+                'Chỉ số gốc ở cấp 1 trước khi nhân hệ số cấp độ & mức độ khó (Dễ / Thường / Khó)',
                 <Flame className="w-4 h-4 text-orange-300" />,
                 'bg-orange-500/15 border-orange-500/40',
                 [
-                  { key: 'slimeHp', label: 'Shadow Slime — HP gốc', unit: 'HP', min: 10, max: 1000, step: 5 },
-                  { key: 'slimeAtk', label: 'Shadow Slime — ATK gốc', unit: 'ATK', min: 1, max: 200, step: 1 },
-                  { key: 'wispHp', label: 'Stone Wisp — HP gốc', unit: 'HP', min: 10, max: 1200, step: 5 },
-                  { key: 'wispAtk', label: 'Stone Wisp — ATK gốc', unit: 'ATK', min: 1, max: 250, step: 1 },
-                  { key: 'wolfHp', label: 'Blight Wolf — HP gốc', unit: 'HP', min: 10, max: 1500, step: 5 },
-                  { key: 'wolfAtk', label: 'Blight Wolf — ATK gốc', unit: 'ATK', min: 1, max: 300, step: 1 },
-                  { key: 'bossBaseHp', label: 'Boss — HP gốc (1 người)', unit: 'HP', min: 150, max: 15000, step: 50 },
-                  { key: 'bossHpPerPlayer', label: 'Boss — HP tăng mỗi người thêm', unit: 'HP', min: 0, max: 5000, step: 25 },
-                  { key: 'bossBaseAtk', label: 'Boss — ATK gốc (1 người)', unit: 'ATK', min: 5, max: 400, step: 2 },
-                  { key: 'bossAtkPerPlayer', label: 'Boss — ATK tăng mỗi người thêm', unit: 'ATK', min: 0, max: 100, step: 1 },
+                  {
+                    key: 'slimeHp',
+                    label: 'Slime Bóng Tối — Máu gốc',
+                    unit: 'HP',
+                    min: 10,
+                    max: 1000,
+                    step: 5,
+                    detail: 'Máu gốc của quái Slime cận chiến tốc độ chậm ở cấp 1.',
+                    example:
+                      'Đặt 45 HP → người chơi cấp 1 (ATK 20) cần 3 nhát chém để hạ 1 Slime.',
+                  },
+                  {
+                    key: 'slimeAtk',
+                    label: 'Slime Bóng Tối — Sát thương gốc',
+                    unit: 'ATK',
+                    min: 1,
+                    max: 200,
+                    step: 1,
+                    detail: 'Sát thương gốc mỗi cú húc của Slime (ban đêm tự cộng thêm +25%).',
+                    example: 'Đặt 10 ATK → sau khi trừ 2 giáp gốc, Slime đánh mất ~8 máu mỗi đòn.',
+                  },
+                  {
+                    key: 'wispHp',
+                    label: 'Tinh Linh Đá — Máu gốc',
+                    unit: 'HP',
+                    min: 10,
+                    max: 1200,
+                    step: 5,
+                    detail: 'Máu gốc của quái Tinh Linh Đá đánh tầm xa bắn đạn năng lượng.',
+                    example: 'Đặt 60 HP → trâu hơn Slime khoảng 30%, cần ~3–4 đòn để hạ.',
+                  },
+                  {
+                    key: 'wispAtk',
+                    label: 'Tinh Linh Đá — Sát thương gốc',
+                    unit: 'ATK',
+                    min: 1,
+                    max: 250,
+                    step: 1,
+                    detail: 'Sát thương mỗi viên đạn năng lượng xanh mà Tinh Linh Đá bắn ra.',
+                    example: 'Đặt 14 ATK → khá rát nếu đứng im, khuyến khích người chơi lộn né.',
+                  },
+                  {
+                    key: 'wolfHp',
+                    label: 'Sói Hắc Ám — Máu gốc',
+                    unit: 'HP',
+                    min: 10,
+                    max: 1500,
+                    step: 5,
+                    detail: 'Máu gốc của quái Sói tốc độ cao chuyên áp sát cắn liên tục.',
+                    example: 'Đặt 75 HP → quái thường mạnh nhất, thường gặp ở sâu trong bản đồ.',
+                  },
+                  {
+                    key: 'wolfAtk',
+                    label: 'Sói Hắc Ám — Sát thương gốc',
+                    unit: 'ATK',
+                    min: 1,
+                    max: 300,
+                    step: 1,
+                    detail: 'Sát thương gốc mỗi cú cắn lao tới của Sói Hắc Ám.',
+                    example: 'Đặt 18 ATK → ban đêm sẽ tăng thành ~22 ATK, rất nguy hiểm nếu bị 2 con vây.',
+                  },
+                  {
+                    key: 'bossBaseHp',
+                    label: 'Boss — Máu gốc (1 người chơi)',
+                    unit: 'HP',
+                    min: 150,
+                    max: 15000,
+                    step: 50,
+                    detail:
+                      'Lượng máu chuẩn của Boss phòng I khi chơi 1 mình ở độ khó Thường (các phòng Boss II → V trong Thế Giới Mở sẽ tự nhân mạnh dần tới 1.8×).',
+                    example:
+                      'Đặt 600 HP → Boss I có 600 HP, Boss V cuối bản đồ sẽ có 600 × 1.8 = 1080 HP.',
+                  },
+                  {
+                    key: 'bossHpPerPlayer',
+                    label: 'Boss — Máu cộng thêm mỗi đồng đội',
+                    unit: 'HP',
+                    min: 0,
+                    max: 5000,
+                    step: 25,
+                    detail:
+                      'Lượng máu cộng dồn vào Boss cho mỗi thành viên bổ sung trong phòng Co-op để Boss không bị hạ quá nhanh.',
+                    example:
+                      'Máu gốc 600 + cộng thêm 250/người → phòng 4 người Co-op gặp Boss I có 600 + 250×3 = 1350 HP.',
+                  },
+                  {
+                    key: 'bossBaseAtk',
+                    label: 'Boss — Sát thương gốc (1 người)',
+                    unit: 'ATK',
+                    min: 5,
+                    max: 400,
+                    step: 2,
+                    detail:
+                      'Sát thương gốc của các kỹ năng Boss (Dậm Đất, Ném Đá, Vòng Hắc Ám, Phun Bùn).',
+                    example:
+                      'Đặt 24 ATK → cú Dậm Đất trúng trực diện ở cấp thấp sẽ lấy khoảng 1/4 cây máu người chơi.',
+                  },
+                  {
+                    key: 'bossAtkPerPlayer',
+                    label: 'Boss — Sát thương tăng thêm mỗi đồng đội',
+                    unit: 'ATK',
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    detail:
+                      'Tăng thêm sức đánh cho Boss khi có nhiều người cùng đánh trong phòng Co-op.',
+                    example:
+                      'Đặt 4 ATK → phòng 3 người sẽ tăng sát thương Boss thêm +8 ATK so với chơi đơn.',
+                  },
                 ]
               )}
 
               {/* 8. Day/Night & PvP Fog Timers */}
               {renderSectionCard(
                 'worldTimers',
-                'Thời gian Ngày / Đêm & Vòng Bo PvP',
-                'Chu kỳ chiếu sáng toàn map và tốc độ / sát thương thu vòng bo Đối kháng',
+                'Chu kỳ Ngày / Đêm & Vòng Bo Độc PvP',
+                'Thời lượng ban ngày, ban đêm kinh dị và tốc độ thu / sát thương vòng bo Đối kháng',
                 <Sun className="w-4 h-4 text-yellow-300" />,
                 'bg-yellow-500/15 border-yellow-500/40',
                 [
-                  { key: 'dayDurationSec', label: 'Thời gian Ban Ngày', unit: 'giây', min: 15, max: 900, step: 5 },
-                  { key: 'nightDurationSec', label: 'Thời gian Ban Đêm', unit: 'giây', min: 15, max: 600, step: 5 },
-                  { key: 'pvpFogInitialWaitSec', label: 'PvP Bo #1 — Chờ trước khi thu', unit: 'giây', min: 5, max: 300, step: 5 },
-                  { key: 'pvpFogWaitSec', label: 'PvP Bo #2–3 — Thời gian ổn định', unit: 'giây', min: 5, max: 300, step: 5 },
-                  { key: 'pvpFogShrinkSec', label: 'PvP Bo #1–3 — Thời gian thu bo', unit: 'giây', min: 5, max: 300, step: 5 },
-                  { key: 'pvpFogLateWaitSec', label: 'PvP Bo cuối — Thời gian ổn định', unit: 'giây', min: 5, max: 300, step: 5 },
-                  { key: 'pvpFogLateShrinkSec', label: 'PvP Bo cuối — Thời gian thu bo', unit: 'giây', min: 5, max: 300, step: 5 },
+                  {
+                    key: 'dayDurationSec',
+                    label: 'Thời lượng Ban Ngày',
+                    unit: 'giây',
+                    min: 15,
+                    max: 900,
+                    step: 5,
+                    detail:
+                      'Số giây trời sáng hoàn toàn trước khi màn đêm buông xuống (tầm nhìn rộng, nhạc đồng cỏ vui tươi).',
+                    example:
+                      'Đặt 180 giây = 3 phút Ban Ngày. Nếu muốn test Ban Đêm nhanh, đặt tạm 30 giây.',
+                  },
+                  {
+                    key: 'nightDurationSec',
+                    label: 'Thời lượng Ban Đêm',
+                    unit: 'giây',
+                    min: 15,
+                    max: 600,
+                    step: 5,
+                    detail:
+                      'Số giây kéo dài Ban Đêm: tầm nhìn thu hẹp, phát nhạc nền ghê rợn, quái mạnh hơn +25% và cần thắp Đuốc [T] để soi đường.',
+                    example:
+                      'Đặt 90 giây = 1 phút 30 giây Ban Đêm mỗi chu kỳ trước khi bình minh trở lại.',
+                  },
+                  {
+                    key: 'pvpFogInitialWaitSec',
+                    label: 'PvP Bo #1 — Thời gian chờ trước khi thu',
+                    unit: 'giây',
+                    min: 5,
+                    max: 300,
+                    step: 5,
+                    detail:
+                      'Thời gian an toàn đầu trận PvP để mọi người farm quái & nhặt trang bị trước khi vòng bo Sương Độc đầu tiên bắt đầu thu hẹp.',
+                    example:
+                      'Đặt 45 giây → người chơi có 45 giây đầu trận thoải mái farm rồi mới phải chạy bo.',
+                  },
+                  {
+                    key: 'pvpFogWaitSec',
+                    label: 'PvP Bo #2–3 — Thời gian nghỉ giữa các bo',
+                    unit: 'giây',
+                    min: 5,
+                    max: 300,
+                    step: 5,
+                    detail:
+                      'Khoảng thời gian vòng bo dừng lại ổn định giữa Bo 2 và Bo 3 để người chơi hồi máu hoặc phục kích.',
+                    example: 'Đặt 35 giây → sau mỗi đợt thu bo, vòng an toàn đứng yên 35 giây.',
+                  },
+                  {
+                    key: 'pvpFogShrinkSec',
+                    label: 'PvP Bo #1–3 — Thời gian thu hẹp bo',
+                    unit: 'giây',
+                    min: 5,
+                    max: 300,
+                    step: 5,
+                    detail:
+                      'Tổng số giây vòng bo Sương Độc di chuyển từ bán kính cũ vào bán kính mới ở 3 vòng đầu (càng nhỏ bo chạy càng nhanh).',
+                    example:
+                      'Đặt 40 giây → bo thu từ từ dễ chạy. Đặt 15 giây → bo khép cực gấp, ép combat nhanh.',
+                  },
+                  {
+                    key: 'pvpFogLateWaitSec',
+                    label: 'PvP Bo cuối — Thời gian nghỉ trước bo chốt',
+                    unit: 'giây',
+                    min: 5,
+                    max: 300,
+                    step: 5,
+                    detail:
+                      'Thời gian dừng ngắn của các vòng bo cuối cùng trước khi khép hẳn về tâm bản đồ.',
+                    example: 'Đặt 20 giây → giữ nhịp căng thẳng cho những người sống sót cuối cùng.',
+                  },
+                  {
+                    key: 'pvpFogLateShrinkSec',
+                    label: 'PvP Bo cuối — Thời gian thu hẹp chốt',
+                    unit: 'giây',
+                    min: 5,
+                    max: 300,
+                    step: 5,
+                    detail:
+                      'Thời gian vòng bo cuối khép hoàn toàn về trung tâm đấu trường.',
+                    example: 'Đặt 25 giây → ép toàn bộ đấu thủ còn lại giao tranh quyết định.',
+                  },
                   {
                     key: 'pvpFogDamageScale',
-                    label: 'Hệ số sát thương vòng bo độc',
+                    label: 'Hệ số sát thương Sương Độc ngoài bo',
                     unit: '×',
                     min: 0.2,
                     max: 5,
                     step: 0.1,
-                    hint: 'VD: 1.5 = Sương độc đốt mạnh hơn 50%',
+                    detail:
+                      'Nhân vào sát thương rút máu mỗi giây khi người chơi đứng ngoài vùng an toàn PvP quá 2 giây.',
+                    example:
+                      'Đặt 1.0× = mặc định (5→18 HP/s tùy vòng bo). Đặt 1.5× → Sương Độc đốt đau hơn 50%, không thể núp ngoài bo.',
                   },
                 ]
               )}

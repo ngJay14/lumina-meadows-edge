@@ -175,6 +175,8 @@ function InstancedChunkParts({
   centerZ,
   castShadow,
   receiveShadow,
+  boundingRadius = MAP_CHUNK_SIZE * 0.92,
+  frustumCulled = true,
 }: {
   parts: ExtractedMeshPart[];
   transforms: InstancedTransform[];
@@ -182,6 +184,8 @@ function InstancedChunkParts({
   centerZ: number;
   castShadow: boolean;
   receiveShadow: boolean;
+  boundingRadius?: number;
+  frustumCulled?: boolean;
 }) {
   const meshRefs = useRef<(THREE.InstancedMesh | null)[]>([]);
 
@@ -191,7 +195,7 @@ function InstancedChunkParts({
     const composed = new THREE.Matrix4();
     const sphere = new THREE.Sphere(
       new THREE.Vector3(centerX, 3.0, centerZ),
-      MAP_CHUNK_SIZE * 0.92
+      boundingRadius
     );
 
     for (let pIdx = 0; pIdx < parts.length; pIdx++) {
@@ -212,7 +216,7 @@ function InstancedChunkParts({
       imesh.instanceMatrix.needsUpdate = true;
       imesh.boundingSphere = sphere;
     }
-  }, [parts, transforms, centerX, centerZ]);
+  }, [parts, transforms, centerX, centerZ, boundingRadius]);
 
   if (transforms.length === 0) return null;
 
@@ -220,14 +224,14 @@ function InstancedChunkParts({
     <group>
       {parts.map((part, idx) => (
         <instancedMesh
-          key={idx}
+          key={`${idx}-${transforms.length}`}
           ref={(el) => {
             meshRefs.current[idx] = el;
           }}
           args={[part.geometry, part.material, transforms.length]}
           castShadow={castShadow}
           receiveShadow={receiveShadow}
-          frustumCulled={true}
+          frustumCulled={frustumCulled}
         />
       ))}
     </group>
@@ -1103,77 +1107,138 @@ function PerimeterBorderRing({
   mountainParts,
   pineParts,
   oakParts,
+  rockParts,
+  flowerBushParts,
 }: {
   halfSize: number;
   seed: number;
   mountainParts: ExtractedMeshPart[];
   pineParts: ExtractedMeshPart[];
   oakParts: ExtractedMeshPart[];
+  rockParts: ExtractedMeshPart[];
+  flowerBushParts: ExtractedMeshPart[];
 }) {
-  const { mountainTransforms, borderPineTransforms, borderOakTransforms } = useMemo(() => {
+  const {
+    mountainTransforms,
+    borderPineTransforms,
+    borderOakTransforms,
+    borderRockTransforms,
+    borderBushTransforms,
+  } = useMemo(() => {
     const rng = createRng((seed ^ 0x7a2b5c3d) >>> 0);
     const mountains: InstancedTransform[] = [];
     const pines: InstancedTransform[] = [];
     const oaks: InstancedTransform[] = [];
+    const rocks: InstancedTransform[] = [];
+    const bushes: InstancedTransform[] = [];
 
-    const mStep = 14.5;
-    const tStep = 6.2;
-    const mEdge = halfSize + 10.5;
-    const tEdge = halfSize + 2.6;
+    const mStep = 13.5;
+    const tStep = 5.4;
+    const mEdge = halfSize + 13.0;
+    const tEdgeNear = halfSize + 1.8;
+    const tEdgeFar = halfSize + 7.2;
 
-    // 4 sides for Mountain Ridges + Corner Peaks
+    // 1. Towering alpine mountain ridge wrapping all 4 edges + reinforced diagonal corners
     for (let d = -mEdge; d <= mEdge; d += mStep) {
-      const jitter = (rng() - 0.5) * 3.5;
-      const s = 1.05 + rng() * 0.55;
-      const sy = s * (0.9 + rng() * 0.42);
-      // North & South
+      const jitter = (rng() - 0.5) * 3.2;
+      const s = 1.08 + rng() * 0.52;
+      const sy = s * (0.92 + rng() * 0.42);
       mountains.push({
-        position: [d + jitter, -0.35, -mEdge - rng() * 6],
+        position: [d + jitter, -0.35, -mEdge - rng() * 5.5],
         rotationY: rng() * Math.PI * 2,
         scale: [s, sy, s],
       });
       mountains.push({
-        position: [d - jitter, -0.35, mEdge + rng() * 6],
-        rotationY: rng() * Math.PI * 2,
-        scale: [s, sy, s],
-      });
-      // West & East
-      mountains.push({
-        position: [-mEdge - rng() * 6, -0.35, d + jitter],
+        position: [d - jitter, -0.35, mEdge + rng() * 5.5],
         rotationY: rng() * Math.PI * 2,
         scale: [s, sy, s],
       });
       mountains.push({
-        position: [mEdge + rng() * 6, -0.35, d - jitter],
+        position: [-mEdge - rng() * 5.5, -0.35, d + jitter],
+        rotationY: rng() * Math.PI * 2,
+        scale: [s, sy, s],
+      });
+      mountains.push({
+        position: [mEdge + rng() * 5.5, -0.35, d - jitter],
         rotationY: rng() * Math.PI * 2,
         scale: [s, sy, s],
       });
     }
+    // 4 massive corner mountain anchors so corners never look open
+    for (const [cx, cz] of [
+      [-mEdge - 2, -mEdge - 2],
+      [mEdge + 2, -mEdge - 2],
+      [-mEdge - 2, mEdge + 2],
+      [mEdge + 2, mEdge + 2],
+    ]) {
+      mountains.push({
+        position: [cx, -0.4, cz],
+        rotationY: rng() * Math.PI * 2,
+        scale: [1.55, 1.65, 1.55],
+      });
+    }
 
-    // Continuous dense outer forest fringe right behind the playable wall
-    for (let d = -halfSize - 3; d <= halfSize + 3; d += tStep) {
-      const addTree = (x: number, z: number) => {
-        const s = 1.05 + rng() * 0.65;
-        const entry: InstancedTransform = {
+    // 2. Two staggered lush outer forest rows + mossy edge rocks & wildflower bushes
+    const addTree = (x: number, z: number, scaleBoost = 1.0) => {
+      const s = (1.02 + rng() * 0.58) * scaleBoost;
+      const entry: InstancedTransform = {
+        position: [x, 0, z],
+        rotationY: rng() * Math.PI * 2,
+        scale: [s, s * (0.92 + rng() * 0.26), s],
+      };
+      if (rng() < 0.66) pines.push(entry);
+      else oaks.push(entry);
+    };
+
+    const addEdgeDecor = (x: number, z: number) => {
+      const roll = rng();
+      if (roll < 0.42) {
+        const s = 0.85 + rng() * 0.85;
+        rocks.push({
+          position: [x, -0.04, z],
+          rotationY: rng() * Math.PI * 2,
+          scale: [s * 1.15, s * 0.9, s],
+        });
+      } else if (roll < 0.78) {
+        const s = 0.95 + rng() * 0.55;
+        bushes.push({
           position: [x, 0, z],
           rotationY: rng() * Math.PI * 2,
-          scale: [s, s * (0.92 + rng() * 0.25), s],
-        };
-        if (rng() < 0.7) pines.push(entry);
-        else oaks.push(entry);
-      };
-      addTree(d + (rng() - 0.5) * 2.2, -tEdge - rng() * 5.2);
-      addTree(d + (rng() - 0.5) * 2.2, tEdge + rng() * 5.2);
-      addTree(-tEdge - rng() * 5.2, d + (rng() - 0.5) * 2.2);
-      addTree(tEdge + rng() * 5.2, d + (rng() - 0.5) * 2.2);
+          scale: [s, s, s],
+        });
+      }
+    };
+
+    for (let d = -halfSize - 8; d <= halfSize + 8; d += tStep) {
+      // Near treeline right behind the invisible wall
+      addTree(d + (rng() - 0.5) * 1.9, -tEdgeNear - rng() * 3.4, 1.0);
+      addTree(d + (rng() - 0.5) * 1.9, tEdgeNear + rng() * 3.4, 1.0);
+      addTree(-tEdgeNear - rng() * 3.4, d + (rng() - 0.5) * 1.9, 1.0);
+      addTree(tEdgeNear + rng() * 3.4, d + (rng() - 0.5) * 1.9, 1.0);
+
+      // Deeper taller forest treeline bridging to the mountain foothills
+      addTree(d + tStep * 0.5 + (rng() - 0.5) * 2.2, -tEdgeFar - rng() * 4.2, 1.24);
+      addTree(d + tStep * 0.5 + (rng() - 0.5) * 2.2, tEdgeFar + rng() * 4.2, 1.24);
+      addTree(-tEdgeFar - rng() * 4.2, d + tStep * 0.5 + (rng() - 0.5) * 2.2, 1.24);
+      addTree(tEdgeFar + rng() * 4.2, d + tStep * 0.5 + (rng() - 0.5) * 2.2, 1.24);
+
+      // Mossy rocks & flower shrubs right along the playable edge
+      addEdgeDecor(d + (rng() - 0.5) * 2.4, -halfSize - 0.6 - rng() * 2.6);
+      addEdgeDecor(d + (rng() - 0.5) * 2.4, halfSize + 0.6 + rng() * 2.6);
+      addEdgeDecor(-halfSize - 0.6 - rng() * 2.6, d + (rng() - 0.5) * 2.4);
+      addEdgeDecor(halfSize + 0.6 + rng() * 2.6, d + (rng() - 0.5) * 2.4);
     }
 
     return {
       mountainTransforms: mountains,
       borderPineTransforms: pines,
       borderOakTransforms: oaks,
+      borderRockTransforms: rocks,
+      borderBushTransforms: bushes,
     };
   }, [halfSize, seed]);
+
+  const borderRadius = halfSize + 52;
 
   return (
     <group>
@@ -1182,6 +1247,8 @@ function PerimeterBorderRing({
         transforms={mountainTransforms}
         centerX={0}
         centerZ={0}
+        boundingRadius={borderRadius}
+        frustumCulled={false}
         castShadow={false}
         receiveShadow={false}
       />
@@ -1190,6 +1257,8 @@ function PerimeterBorderRing({
         transforms={borderPineTransforms}
         centerX={0}
         centerZ={0}
+        boundingRadius={borderRadius}
+        frustumCulled={false}
         castShadow={false}
         receiveShadow={false}
       />
@@ -1198,6 +1267,28 @@ function PerimeterBorderRing({
         transforms={borderOakTransforms}
         centerX={0}
         centerZ={0}
+        boundingRadius={borderRadius}
+        frustumCulled={false}
+        castShadow={false}
+        receiveShadow={false}
+      />
+      <InstancedChunkParts
+        parts={rockParts}
+        transforms={borderRockTransforms}
+        centerX={0}
+        centerZ={0}
+        boundingRadius={borderRadius}
+        frustumCulled={false}
+        castShadow={false}
+        receiveShadow={false}
+      />
+      <InstancedChunkParts
+        parts={flowerBushParts}
+        transforms={borderBushTransforms}
+        centerX={0}
+        centerZ={0}
+        boundingRadius={borderRadius}
+        frustumCulled={false}
         castShadow={false}
         receiveShadow={false}
       />
@@ -1357,24 +1448,22 @@ export function WorldEnvironment() {
           />
         ))}
 
-        {/* Extended Seamless Meadow Ground Plane + Outer Skirt (no ugly void edges!) */}
+        {/* Unified Seamless Extended Meadow Ground Plane (zero harsh square edge seam!) */}
         <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow={qualityConfig.shadows}>
-          <planeGeometry args={[halfSize * 2, halfSize * 2]} />
+          <planeGeometry args={[(halfSize + 150) * 2, (halfSize + 150) * 2]} />
           <meshStandardMaterial color="#6ab04c" roughness={0.95} />
-        </mesh>
-        <mesh position={[0, -0.06, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[(halfSize + 130) * 2, (halfSize + 130) * 2]} />
-          <meshLambertMaterial color="#518a39" />
         </mesh>
       </RigidBody>
 
-      {/* Seamless Natural Mountain & Outer Forest Perimeter Border (0 physics cost, 3 instanced batches) */}
+      {/* Seamless Natural Mountain, Forest & Boulder Perimeter Border (0 physics cost, 5 instanced batches) */}
       <PerimeterBorderRing
         halfSize={halfSize}
         seed={mapSeed}
         mountainParts={mountainParts}
         pineParts={pineParts}
         oakParts={oakParts}
+        rockParts={rockParts}
+        flowerBushParts={flowerBushParts}
       />
 
       {/* Start Clearing Dirt Pad & Meadow Road */}

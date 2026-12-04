@@ -1,6 +1,6 @@
 import { createSynthBank, SynthBank } from './wavSynth';
 
-export type BgmMood = 'OFF' | 'MEADOW' | 'BOSS' | 'VICTORY';
+export type BgmMood = 'OFF' | 'MEADOW' | 'NIGHT' | 'BOSS' | 'VICTORY';
 
 const SFX_POOL_PER_URL = 2;
 const DEFAULT_SFX_THROTTLE_MS = 55;
@@ -16,6 +16,9 @@ const DEFAULT_SFX_THROTTLE_MS = 55;
 class SoundEngine {
   private bank: SynthBank | null = null;
   private bgmEl: HTMLAudioElement | null = null;
+  private bgmNode: AudioBufferSourceNode | null = null;
+  private bgmGain: GainNode | null = null;
+  private bgmSwitchToken = 0;
   private currentMood: BgmMood = 'OFF';
   private unlockBound = false;
   private unlocked = false;
@@ -81,6 +84,10 @@ class SoundEngine {
   private predecodeAllSfx(): void {
     const bank = this.ensureBank();
     if (!bank || !this.audioCtx) return;
+    this.predecodeUrl(bank.bgmMeadow);
+    this.predecodeUrl(bank.bgmNight);
+    this.predecodeUrl(bank.bgmBoss);
+    this.predecodeUrl(bank.bgmVictory);
     this.predecodeUrl(bank.sword1);
     this.predecodeUrl(bank.sword3);
     this.predecodeUrl(bank.bow);
@@ -118,23 +125,62 @@ class SoundEngine {
     this.ensureBank();
     this.ensureAudioContext();
     this.predecodeAllSfx();
+    const wasUnlocked = this.unlocked;
     this.unlocked = true;
 
-    if (this.currentMood !== 'OFF' && !this.muted) {
+    const isPlaying =
+      this.bgmNode !== null || (this.bgmEl !== null && !this.bgmEl.paused && Boolean(this.bgmEl.src));
+    if (this.currentMood !== 'OFF' && !this.muted && (!wasUnlocked || !isPlaying)) {
       this.syncBgmPlayback();
+    }
+  }
+
+  private stopAllBgmImmediate(): void {
+    // 1. Hard-stop active Web Audio BGM node so two tracks can NEVER overlap
+    if (this.bgmNode) {
+      try {
+        this.bgmNode.onended = null;
+        this.bgmNode.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        this.bgmNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bgmNode = null;
+    }
+    if (this.bgmGain) {
+      try {
+        this.bgmGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bgmGain = null;
+    }
+    // 2. Hard-stop any fallback HTMLAudioElement too
+    if (this.bgmEl) {
+      try {
+        this.bgmEl.pause();
+        this.bgmEl.currentTime = 0;
+        this.bgmEl.removeAttribute('src');
+        this.bgmEl.load();
+      } catch {
+        // ignore
+      }
     }
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
-    if (this.bgmEl) {
-      this.bgmEl.muted = muted;
-      if (!muted && this.currentMood !== 'OFF') {
-        this.bgmEl.play().catch(() => {});
-      }
+    if (muted) {
+      this.stopAllBgmImmediate();
+      return;
     }
-    if (!muted) {
-      this.unlock();
+    this.unlock();
+    if (this.currentMood !== 'OFF') {
+      this.syncBgmPlayback();
     }
   }
 
@@ -144,40 +190,101 @@ class SoundEngine {
     this.syncBgmPlayback();
   }
 
+  private getBgmUrlForMood(bank: SynthBank, mood: BgmMood): string | null {
+    if (mood === 'OFF') return null;
+    if (mood === 'BOSS') return bank.bgmBoss;
+    if (mood === 'NIGHT') return bank.bgmNight;
+    if (mood === 'VICTORY') return bank.bgmVictory;
+    return bank.bgmMeadow;
+  }
+
+  private getBgmVolumeForMood(mood: BgmMood): number {
+    if (mood === 'BOSS') return 0.36;
+    if (mood === 'NIGHT') return 0.38;
+    if (mood === 'VICTORY') return 0.32;
+    return 0.30;
+  }
+
   private syncBgmPlayback(): void {
     const bank = this.ensureBank();
     if (!bank) return;
 
-    if (this.currentMood === 'OFF') {
-      if (this.bgmEl) {
-        this.bgmEl.pause();
+    // Strictly guarantee ONLY ONE BGM track can ever play at any instant!
+    const token = ++this.bgmSwitchToken;
+    this.stopAllBgmImmediate();
+
+    const mood = this.currentMood;
+    const url = this.getBgmUrlForMood(bank, mood);
+    if (!url || this.muted || !this.unlocked) return;
+
+    const targetVol = this.getBgmVolumeForMood(mood);
+    const ctx = this.ensureAudioContext();
+
+    const startWebAudioLoop = (audioBuf: AudioBuffer) => {
+      if (token !== this.bgmSwitchToken || this.muted || this.currentMood !== mood) return;
+      if (!ctx || ctx.state !== 'running') {
+        startHtmlFallback();
+        return;
       }
+      this.stopAllBgmImmediate();
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.loop = true;
+        const gain = ctx.createGain();
+        const tNow = ctx.currentTime;
+        gain.gain.setValueAtTime(0.001, tNow);
+        gain.gain.linearRampToValueAtTime(targetVol, tNow + 0.18);
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0);
+        this.bgmNode = src;
+        this.bgmGain = gain;
+      } catch {
+        startHtmlFallback();
+      }
+    };
+
+    const startHtmlFallback = () => {
+      if (token !== this.bgmSwitchToken || this.muted || this.currentMood !== mood) return;
+      this.stopAllBgmImmediate();
+      if (!this.bgmEl) {
+        this.bgmEl = new Audio();
+        this.bgmEl.loop = true;
+      }
+      this.bgmEl.src = url;
+      this.bgmEl.currentTime = 0;
+      this.bgmEl.volume = targetVol;
+      this.bgmEl.muted = this.muted;
+      this.bgmEl.play().catch(() => {});
+    };
+
+    if (ctx) {
+      const cached = this.decodedBuffers.get(url);
+      if (cached && ctx.state === 'running') {
+        startWebAudioLoop(cached);
+        return;
+      }
+      fetch(url)
+        .then((res) => res.arrayBuffer())
+        .then((buf) => ctx.decodeAudioData(buf))
+        .then((decoded) => {
+          this.decodedBuffers.set(url, decoded);
+          if (token === this.bgmSwitchToken && !this.muted && this.currentMood === mood) {
+            if (ctx.state === 'running') {
+              startWebAudioLoop(decoded);
+            } else {
+              startHtmlFallback();
+            }
+          }
+        })
+        .catch(() => {
+          startHtmlFallback();
+        });
       return;
     }
 
-    const url =
-      this.currentMood === 'BOSS'
-        ? bank.bgmBoss
-        : this.currentMood === 'VICTORY'
-        ? bank.bgmVictory
-        : bank.bgmMeadow;
-
-    if (!this.bgmEl) {
-      this.bgmEl = new Audio();
-      this.bgmEl.loop = true;
-    }
-
-    if (this.bgmEl.src !== url) {
-      this.bgmEl.src = url;
-      this.bgmEl.currentTime = 0;
-    }
-
-    this.bgmEl.volume = this.currentMood === 'BOSS' ? 0.38 : 0.34;
-    this.bgmEl.muted = this.muted;
-
-    if (!this.muted && this.unlocked) {
-      this.bgmEl.play().catch(() => {});
-    }
+    startHtmlFallback();
   }
 
   private playSfxUrl(

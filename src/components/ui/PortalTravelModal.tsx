@@ -2,7 +2,7 @@ import { Compass, Lock, MapPin, Sparkles, X } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { buildOpenWorldPortals } from '../../data/portals';
-import { tr } from '../../i18n/translations';
+import { tr, getLocalizedBossName } from '../../i18n/translations';
 
 export function PortalTravelModal() {
   const portalModalOpen = useGameStore((s) => s.portalModalOpen);
@@ -104,7 +104,7 @@ export function PortalTravelModal() {
                     </div>
                     <div className="text-[10px] font-mono text-stone-400">
                       {portal.bossName
-                        ? `${portal.bossName} • ${dist}m`
+                        ? `${getLocalizedBossName(portal.bossName, language)} • ${dist}m`
                         : `${tr(language, 'Điểm tập kết & Bàn Rèn', 'Safe Hub & Forge')} • ${dist}m`}
                     </div>
                   </div>

@@ -13,6 +13,7 @@ import { AnimStateName, CrossfadeAnimator, slerpYaw } from '../../utils/animatio
 import { getOrCreateEnemyRuntime, stepHostEnemyAi } from '../../utils/enemyAi';
 import { detectTouchDevice } from '../../utils/mobile';
 import { getStreamConfig, isWithinStreamRadius } from '../../utils/mapStreamer';
+import { getLocalizedEnemyName } from '../../i18n/translations';
 
 const IS_MOBILE_TOUCH = detectTouchDevice();
 const ENEMY_SHADOW_CULL_DIST_SQ = 22 * 22;
@@ -60,6 +61,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
   const tpl = ENEMY_TEMPLATES[enemy.kind];
   const resetCounter = useGameStore((s) => s.resetCounter);
   const isNight = useGameStore((s) => s.isNight);
+  const language = useGameStore((s) => s.language);
 
   const {
     clonedScene,
@@ -524,7 +526,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
               <span className="font-mono font-extrabold text-amber-300">
                 Lv.{enemy.level ?? 1}
               </span>
-              <span>{enemy.name}</span>
+              <span>{getLocalizedEnemyName(enemy.kind || enemy.name, language)}</span>
               {isNight && (
                 <span className="text-rose-400 font-extrabold" title="Ban Đêm: +25% Sát thương">
                   ☾

@@ -170,6 +170,60 @@ function synthVictoryBgm(): string {
   return encodeWavBlobUrl(buf);
 }
 
+/**
+ * Eerie nocturnal horror-ambient BGM for Nighttime:
+ * - Ominous sub-bass dissonant drone (C2 + slight detuned tritone F#2)
+ * - Hollow distant wind gusts sweeping through dark forest
+ * - Haunting sparse music-box / ghostly tritone bell notes with eerie downward drift
+ * - Soft slow hollow heartbeat pulse (lub-dub)
+ */
+function synthNightBgm(): string {
+  const totalSec = 9.6;
+  const buf = makeSamples(totalSec);
+
+  // 1. Deep eerie brooding drone with slow eerie volume swell across loop
+  const n = buf.length;
+  for (let i = 0; i < n; i++) {
+    const t = i / SAMPLE_RATE;
+    const loopEnv = Math.sin((t / totalSec) * Math.PI);
+    const swell = 0.55 + 0.45 * Math.sin(t * 0.65);
+    const d1 = Math.sin(2 * Math.PI * 65.41 * t) * 0.13; // C2
+    const d2 = Math.sin(2 * Math.PI * 66.15 * t) * 0.07; // Subtle creepy beating
+    const d3 = Math.sin(2 * Math.PI * 92.5 * t) * 0.055 * swell; // F#2 tritone tension
+    const d4 = Math.sin(2 * Math.PI * 155.56 * t + Math.sin(t * 1.4) * 0.4) * 0.032; // Eb3 eerie shimmer
+    buf[i] += (d1 + d2 + d3 + d4) * (0.4 + 0.6 * loopEnv);
+  }
+
+  // 2. Ghostly howling wind sweeps
+  addFilteredNoise(buf, 0.2, 4.0, 0.12, 0.03, 0.09, false);
+  addFilteredNoise(buf, 4.6, 4.5, 0.14, 0.08, 0.025, false);
+
+  // 3. Slow distant ominous heartbeat ("lub-dub") every 2.4s
+  for (let b = 0; b < 4; b++) {
+    const t0 = b * 2.4 + 0.35;
+    addTone(buf, t0, 0.24, 58, 28, 0.24, 'sine');
+    addTone(buf, t0 + 0.28, 0.20, 50, 26, 0.17, 'sine');
+  }
+
+  // 4. Haunting detuned music-box / ghostly chime notes (C minor + tritone F#)
+  const spookyNotes: Array<[number, number, number]> = [
+    [0.6, 523.25, 1.45], // C5
+    [1.8, 622.25, 1.35], // Eb5
+    [3.0, 739.99, 1.65], // F#5 (eerie tritone!)
+    [4.4, 493.88, 1.50], // B4
+    [5.8, 523.25, 1.30], // C5
+    [6.7, 554.37, 1.45], // C#5 (dissonant semitone chill)
+    [8.0, 392.0, 1.45],  // G4
+  ];
+  for (const [start, freq, dur] of spookyNotes) {
+    // Slight downward pitch drift gives an authentic haunted-music-box feel
+    addTone(buf, start, dur, freq, freq * 0.988, 0.095, 'sine');
+    addTone(buf, start + 0.02, dur * 0.72, freq * 2.005, freq * 1.985, 0.028, 'triangle');
+  }
+
+  return encodeWavBlobUrl(buf);
+}
+
 function addFilteredNoise(
   buf: Float32Array,
   startSec: number,
@@ -209,6 +263,7 @@ function addFilteredNoise(
 
 export interface SynthBank {
   bgmMeadow: string;
+  bgmNight: string;
   bgmBoss: string;
   bgmVictory: string;
   testChime: string;
@@ -327,6 +382,7 @@ export function createSynthBank(): SynthBank {
 
   return {
     bgmMeadow: synthMeadowBgm(),
+    bgmNight: synthNightBgm(),
     bgmBoss: synthBossBgm(),
     bgmVictory: synthVictoryBgm(),
     testChime: encodeWavBlobUrl(testChime),

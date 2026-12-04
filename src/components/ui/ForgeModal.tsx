@@ -90,7 +90,7 @@ export function ForgeModal() {
   }[] = [
     {
       id: 'UPGRADE_MELEE',
-      title: `${tr(language, 'Cường hóa', 'Upgrade')}: ${getWeaponDisplayName(meleeW)}`,
+      title: `${tr(language, 'Cường hóa', 'Upgrade')}: ${getWeaponDisplayName(meleeW, language)}`,
       subtitle: meleeMax
         ? tr(language, `Đã đạt cấp tối đa (+3) • +${meleeW.damageBonus} ATK`, `Max level (+3) • +${meleeW.damageBonus} ATK`)
         : tr(
@@ -111,7 +111,7 @@ export function ForgeModal() {
     },
     {
       id: 'UPGRADE_BOW',
-      title: `${tr(language, 'Cường hóa', 'Upgrade')}: ${getWeaponDisplayName(bowW)}`,
+      title: `${tr(language, 'Cường hóa', 'Upgrade')}: ${getWeaponDisplayName(bowW, language)}`,
       subtitle: bowMax
         ? tr(language, `Đã đạt cấp tối đa (+3) • +${bowW.damageBonus} ATK`, `Max level (+3) • +${bowW.damageBonus} ATK`)
         : tr(

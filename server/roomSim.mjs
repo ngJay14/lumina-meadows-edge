@@ -839,11 +839,16 @@ export class RoomSimulation {
       respectBushStealth: true,
     });
 
-    // Server Open World CPU Optimization: hibernate wild mobs > 58m from ALL living players!
-    if (!e.isMinion && (!nearest.player || nearest.dist > 58) && e.state !== 'HURT') {
-      e.vx = 0;
-      e.vz = 0;
-      return;
+    // Server Open World CPU Optimization: hibernate wild mobs ONLY when physically > 58m from ALL living players
+    // (ignoring bush stealth so nearby monsters drop aggro & keep patrolling when a player hides in a bush!)
+    if (!e.isMinion && e.state !== 'HURT') {
+      const rawNearest =
+        nearest ?? this.findNearestLivingPlayer(e.x, e.z, { respectBushStealth: false });
+      if (!rawNearest || rawNearest.dist > 58) {
+        e.vx = 0;
+        e.vz = 0;
+        return;
+      }
     }
 
     const hasTarget = Boolean(nearest);
@@ -885,6 +890,10 @@ export class RoomSimulation {
         if (!hasTarget || (!e.isMinion && distToPlayer > tpl.aggroRange * 1.9)) {
           e.state = 'PATROL';
           e.stateTimer = 0;
+          const angle = Math.random() * Math.PI * 2;
+          const rad = 1.8 + Math.random() * 2.8;
+          e.patrolX = e.spawnX + Math.cos(angle) * rad;
+          e.patrolZ = e.spawnZ + Math.sin(angle) * rad;
           break;
         }
         e.yaw = Math.atan2(dirX, dirZ);
@@ -1148,13 +1157,27 @@ export class RoomSimulation {
     if (b.aiPhase === 'CHASE') {
       b.state = 'CHASE';
       b.skill = 'NONE';
-      const moveSpeed = 2.5 * speedFactor;
-      if (dist > 3.1) {
-        targetVx = dirX * moveSpeed;
-        targetVz = dirZ * moveSpeed;
+      const strafeDir = b.strafeDir || 1;
+      const perpX = -dirZ * strafeDir;
+      const perpZ = dirX * strafeDir;
+      const moveSpeed = (dist > 6.8 ? 3.45 : 2.75) * speedFactor;
+      if (dist > 3.6) {
+        const weave = Math.sin(now * 0.00155 + (b.arenaIndex || 0) * 1.3) * 0.34;
+        const mx = dirX + perpX * weave;
+        const mz = dirZ + perpZ * weave;
+        const mLen = Math.hypot(mx, mz) || 1;
+        targetVx = (mx / mLen) * moveSpeed;
+        targetVz = (mz / mLen) * moveSpeed;
+      } else if (dist > 2.15) {
+        targetVx = (perpX * 0.78 + dirX * 0.25) * moveSpeed * 0.62;
+        targetVz = (perpZ * 0.78 + dirZ * 0.25) * moveSpeed * 0.62;
+      } else {
+        targetVx = (perpX * 0.75 - dirX * 0.35) * moveSpeed * 0.48;
+        targetVz = (perpZ * 0.75 - dirZ * 0.35) * moveSpeed * 0.48;
       }
       if (b.timer >= 1.55) {
         b.timer = 0;
+        b.strafeDir = Math.random() < 0.5 ? -strafeDir : strafeDir;
         b.aiPhase = 'TELEGRAPH';
         b.state = 'TELEGRAPH';
 

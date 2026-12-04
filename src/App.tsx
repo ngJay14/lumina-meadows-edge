@@ -31,6 +31,7 @@ function GameApp() {
   const gameOver = useGameStore((s) => s.gameOver);
   const inBossFight = useGameStore((s) => s.localInActiveBossFight);
   const shrineLit = useGameStore((s) => s.shrineLit);
+  const isNight = useGameStore((s) => s.isNight);
 
   // Load persisted live GameConfig & 3D Asset Skin Manifest from server on boot + unlock audio on user gesture
   useEffect(() => {
@@ -39,7 +40,7 @@ function GameApp() {
     void fetchAndApplyAssetManifest();
   }, []);
 
-  // Dynamically switch procedural background music & meadow wind ambience
+  // Dynamically switch strictly mutually-exclusive BGM (Boss > Victory > Night Eerie > Meadow Day)
   useEffect(() => {
     if (!started) {
       soundEngine.setBgmMood('OFF');
@@ -49,10 +50,12 @@ function GameApp() {
       soundEngine.setBgmMood('BOSS');
     } else if (shrineLit) {
       soundEngine.setBgmMood('VICTORY');
+    } else if (isNight) {
+      soundEngine.setBgmMood('NIGHT');
     } else {
       soundEngine.setBgmMood('MEADOW');
     }
-  }, [started, gameOver, inBossFight, shrineLit]);
+  }, [started, gameOver, inBossFight, shrineLit, isNight]);
 
   return (
     <main

@@ -1,5 +1,6 @@
 import { GameMode, PerkId, TacticalItemKind, WeaponArtKind, WeaponData } from '../types/game';
 import { getLiveGameConfig } from './gameConfig';
+import { getLocalizedWeaponBaseName, Language } from '../i18n/translations';
 
 export interface PerkDefinition {
   id: PerkId;
@@ -195,7 +196,8 @@ export const TACTICAL_ITEM_META: Record<
   },
 };
 
-export function getWeaponDisplayName(w: WeaponData): string {
+export function getWeaponDisplayName(w: WeaponData, lang: Language = 'vi'): string {
+  const base = getLocalizedWeaponBaseName(w.id || w.name, lang);
   const lv = w.upgradeLevel ?? 0;
-  return lv > 0 ? `${w.name} +${lv}` : w.name;
+  return lv > 0 ? `${base} +${lv}` : base;
 }

@@ -177,7 +177,7 @@ export function InventoryModal() {
                   <button
                     key={weapon.id}
                     type="button"
-                    title={getWeaponDisplayName(weapon)}
+                    title={getWeaponDisplayName(weapon, language)}
                     onClick={() =>
                       setSelected(isSelected ? null : { kind: 'WEAPON', id: weapon.id })
                     }
@@ -327,7 +327,7 @@ export function InventoryModal() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-display font-bold text-xs sm:text-sm truncate" style={{ color }}>
-                          {getWeaponDisplayName(selectedWeapon)}
+                          {getWeaponDisplayName(selectedWeapon, language)}
                         </span>
                         <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-stone-900 text-amber-200/75">
                           {RARITY_LABELS_I18N[language][selectedWeapon.rarity]}

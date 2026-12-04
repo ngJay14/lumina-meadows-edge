@@ -51,6 +51,8 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   const posRef = useRef(new THREE.Vector3(initCenter[0], 0, initCenter[1] - 2.5));
   const velRef = useRef(new THREE.Vector2(0, 0));
   const yawRef = useRef(0);
+  const stridePhaseRef = useRef(0);
+  const strafeDirRef = useRef(1);
   const aiPhaseRef = useRef<'CHASE' | 'TELEGRAPH' | 'COOLDOWN'>('CHASE');
   const timerRef = useRef(0);
   const skillRef = useRef<BossSkill>('NONE');
@@ -318,15 +320,31 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       let targetVz = 0;
 
       if (aiPhaseRef.current === 'CHASE') {
-        const moveSpeed = 2.5 * speedFactor;
-        if (dist > 3.1) {
-          targetVx = dirX * moveSpeed;
-          targetVz = dirZ * moveSpeed;
+        const baseSpeed = (dist > 6.8 ? 3.45 : 2.75) * speedFactor;
+        const perpX = -dirZ * strafeDirRef.current;
+        const perpZ = dirX * strafeDirRef.current;
+        if (dist > 3.6) {
+          // Organic predatory approach with subtle weaving strafe so Boss never walks on rigid rails
+          const weave = Math.sin(t * 1.55 + (b.arenaIndex ?? 0) * 1.3) * 0.34;
+          const mx = dirX + perpX * weave;
+          const mz = dirZ + perpZ * weave;
+          const mLen = Math.hypot(mx, mz) || 1;
+          targetVx = (mx / mLen) * baseSpeed;
+          targetVz = (mz / mLen) * baseSpeed;
+        } else if (dist > 2.15) {
+          // Close-range menacing flank orbit instead of stopping dead stiff
+          targetVx = (perpX * 0.78 + dirX * 0.25) * baseSpeed * 0.62;
+          targetVz = (perpZ * 0.78 + dirZ * 0.25) * baseSpeed * 0.62;
+        } else {
+          // Slight step-back/orbit to maintain heroic melee spacing
+          targetVx = (perpX * 0.75 - dirX * 0.35) * baseSpeed * 0.48;
+          targetVz = (perpZ * 0.75 - dirZ * 0.35) * baseSpeed * 0.48;
         }
 
         if (timerRef.current >= 1.55) {
           timerRef.current = 0;
           aiPhaseRef.current = 'TELEGRAPH';
+          if (Math.random() < 0.5) strafeDirRef.current *= -1;
 
           // Priority trigger for MIRE_SPIT when off cooldown (10-12s / bossSpeedMult) and target at 5m-14m
           const canUseMireSpit =
@@ -606,7 +624,13 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           timerRef.current = 0;
         }
       } else if (aiPhaseRef.current === 'COOLDOWN') {
-        if (timerRef.current >= 1.15) {
+        // Active tactical circle-step recovery so Boss stays alive & fluid between skills
+        const recoverSpeed = 1.25 * speedFactor;
+        const perpX = -dirZ * strafeDirRef.current;
+        const perpZ = dirX * strafeDirRef.current;
+        targetVx = perpX * recoverSpeed + (dist > 5.5 ? dirX * recoverSpeed * 0.55 : 0);
+        targetVz = perpZ * recoverSpeed + (dist > 5.5 ? dirZ * recoverSpeed * 0.55 : 0);
+        if (timerRef.current >= 1.05) {
           aiPhaseRef.current = 'CHASE';
           timerRef.current = 0;
         }
@@ -647,41 +671,99 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       (!useNetSim && aiPhaseRef.current === 'TELEGRAPH') || (useNetSim && b.currentSkill !== 'NONE');
     const isSlammingDown = now < slamFollowThroughUntilRef.current;
 
+    // Advance weighted walking stride phase proportionally to actual speed
+    const walkNorm = Math.min(1.35, movingSpeed / 2.6);
+    if (walkNorm > 0.08 && !isTelegraphAny && !isSlammingDown) {
+      stridePhaseRef.current += dt * (4.2 + walkNorm * 2.4) * (b.phase === 2 ? 1.18 : 1.0);
+    }
+    const sp = stridePhaseRef.current;
+    const strideSin = Math.sin(sp);
+    const strideAbs = Math.abs(strideSin);
+
     // Crossfade THREE.AnimationMixer across IDLE <-> RUN <-> ATTACK
     const animState: AnimStateName =
-      isTelegraphAny || isSlammingDown ? 'ATTACK' : movingSpeed > 0.3 ? 'RUN' : 'IDLE';
-    animatorRef.current?.transitionTo(animState, 0.15);
+      isTelegraphAny || isSlammingDown ? 'ATTACK' : movingSpeed > 0.28 ? 'RUN' : 'IDLE';
+    animatorRef.current?.transitionTo(animState, 0.14);
     animatorRef.current?.update(dt);
 
-    // Subtle rear-back torso anticipation during MIRE_SPIT telegraph (on inner mesh so slerpYaw stays pure)
-    const targetPitch = isTelegraphMire ? -0.22 : 0;
-    clonedScene.rotation.x = THREE.MathUtils.damp(clonedScene.rotation.x, targetPitch, 10, dt);
+    // Dynamic torso lean, shoulder roll, twist & footstep heave on inner mesh (keeps slerpYaw pure!)
+    const isMovingVisually = walkNorm > 0.12 && !isTelegraphAny && !isSlammingDown;
+    const targetPitch = isTelegraphMire
+      ? -0.24
+      : isTelegraphSlam
+      ? -0.18
+      : isSlammingDown
+      ? 0.24
+      : isMovingVisually
+      ? 0.085 * walkNorm
+      : 0;
+    const targetRoll = isMovingVisually
+      ? strideSin * 0.075 * Math.min(1, walkNorm)
+      : isTelegraphAny
+      ? Math.sin(t * 22) * 0.025
+      : 0;
+    const targetTwist = isMovingVisually ? -strideSin * 0.11 * Math.min(1, walkNorm) : 0;
+    const targetBounceY = isMovingVisually ? strideAbs * 0.14 * Math.min(1, walkNorm) : 0;
 
-    // Frame-rate independent damp on shoulder-pivoted Boss_Arm_L & Boss_Arm_R
+    clonedScene.rotation.x = THREE.MathUtils.damp(clonedScene.rotation.x, targetPitch, 11, dt);
+    clonedScene.rotation.z = THREE.MathUtils.damp(clonedScene.rotation.z, targetRoll, 11, dt);
+    clonedScene.rotation.y = THREE.MathUtils.damp(clonedScene.rotation.y, targetTwist, 11, dt);
+    clonedScene.position.y = THREE.MathUtils.damp(clonedScene.position.y, targetBounceY, 13, dt);
+
+    // Alternating heavy stride arm swing & dramatic skill wind-up/slam on Boss_Arm_L & Boss_Arm_R
     if (armL && armR) {
-      const targetRotX = isTelegraphSlam
-        ? -2.35
-        : isTelegraphMire
-        ? -1.65
-        : isSlammingDown
-        ? -0.35
-        : isTelegraphAny
-        ? -1.25
-        : -0.18 + Math.sin(t * 2.4) * 0.14;
+      let targetRotXL = -0.14 + Math.sin(t * 2.2) * 0.08;
+      let targetRotXR = -0.14 + Math.cos(t * 2.2) * 0.08;
+      let targetRotZL = 0.06;
+      let targetRotZR = -0.06;
+      let targetYL = armBaseY + Math.sin(t * 2.2) * 0.10;
+      let targetYR = armBaseY + Math.cos(t * 2.2) * 0.10;
 
-      const armLambda = isSlammingDown ? 18 : 8.5;
-      armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, targetRotX, armLambda, dt);
-      armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetRotX, armLambda, dt);
+      if (isTelegraphSlam) {
+        targetRotXL = -2.42;
+        targetRotXR = -2.42;
+        targetRotZL = 0.22;
+        targetRotZR = -0.22;
+        targetYL = armBaseY + 0.56;
+        targetYR = armBaseY + 0.56;
+      } else if (isTelegraphMire) {
+        targetRotXL = -1.68;
+        targetRotXR = -1.68;
+        targetRotZL = 0.42;
+        targetRotZR = -0.42;
+        targetYL = armBaseY + 0.36;
+        targetYR = armBaseY + 0.36;
+      } else if (isSlammingDown) {
+        targetRotXL = 0.32;
+        targetRotXR = 0.32;
+        targetRotZL = -0.12;
+        targetRotZR = 0.12;
+        targetYL = armBaseY - 0.38;
+        targetYR = armBaseY - 0.38;
+      } else if (isTelegraphAny) {
+        targetRotXL = -1.32;
+        targetRotXR = -1.32;
+        targetRotZL = 0.32;
+        targetRotZR = -0.32;
+        targetYL = armBaseY + 0.28;
+        targetYR = armBaseY + 0.28;
+      } else if (isMovingVisually) {
+        const swingAmp = 0.58 * Math.min(1.1, walkNorm);
+        targetRotXL = -0.16 + strideSin * swingAmp;
+        targetRotXR = -0.16 - strideSin * swingAmp;
+        targetRotZL = 0.10 + Math.max(0, strideSin) * 0.12;
+        targetRotZR = -0.10 - Math.max(0, -strideSin) * 0.12;
+        targetYL = armBaseY + Math.max(0, strideSin) * 0.18;
+        targetYR = armBaseY + Math.max(0, -strideSin) * 0.18;
+      }
 
-      const targetY = isTelegraphSlam
-        ? armBaseY + 0.55
-        : isTelegraphMire
-        ? armBaseY + 0.35
-        : isSlammingDown
-        ? armBaseY - 0.35
-        : armBaseY + Math.sin(t * 2.4) * 0.16;
-      armL.position.y = THREE.MathUtils.damp(armL.position.y, targetY, armLambda, dt);
-      armR.position.y = THREE.MathUtils.damp(armR.position.y, targetY, armLambda, dt);
+      const armLambda = isSlammingDown ? 20 : 10.5;
+      armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, targetRotXL, armLambda, dt);
+      armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetRotXR, armLambda, dt);
+      armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, targetRotZL, armLambda, dt);
+      armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, targetRotZR, armLambda, dt);
+      armL.position.y = THREE.MathUtils.damp(armL.position.y, targetYL, armLambda, dt);
+      armR.position.y = THREE.MathUtils.damp(armR.position.y, targetYR, armLambda, dt);
     }
 
     const enraged = b.phase === 2;

@@ -6,6 +6,7 @@ import { DroppedItem, WeaponData } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { RARITY_COLORS } from '../../data/weapons';
+import { getWeaponDisplayName } from '../../data/perks';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
 
 function DroppedWeaponGlb({ weapon, beamColor }: { weapon: WeaponData; beamColor: string }) {
@@ -62,6 +63,7 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
   const pickedRef = useRef(false);
 
   const nearbyLootId = useGameStore((s) => s.nearbyLootId);
+  const language = useGameStore((s) => s.language);
 
   const beamColor =
     item.type === 'WEAPON' && item.weapon
@@ -194,7 +196,7 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
             <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-500/25 border border-amber-400 text-amber-200 font-bold">
               F
             </span>
-            <span style={{ color: beamColor }}>{item.weapon.name}</span>
+            <span style={{ color: beamColor }}>{getWeaponDisplayName(item.weapon, language)}</span>
             <span className="ml-1.5 text-stone-300">(+{item.weapon.damageBonus} ATK)</span>
           </div>
         </Html>

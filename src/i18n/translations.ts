@@ -261,7 +261,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'Welcome to Lumina: Meadow\'s Edge!',
     },
     body: {
-      vi: 'Đây là khu vực mô phỏng an toàn giúp bạn làm quen toàn bộ nút bấm, vũ khí và vật thể trên bản đồ. Thanh trên cùng bên trái hiển thị Máu (HP), Kinh nghiệm (XP), Cấp độ và lượng Embers.',
+      vi: 'Đây là khu vực mô phỏng an toàn giúp bạn làm quen toàn bộ nút bấm, vũ khí và vật thể trên bản đồ. Thanh trên cùng bên trái hiển thị Máu (HP), Kinh nghiệm (XP), Cấp độ và lượng Tàn Lửa.',
       en: 'This safe simulation teaches all controls, weapons, and map objects. The top-left panel shows your Health (HP), Experience (XP), Level, and Embers.',
     },
     tip: {
@@ -371,7 +371,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'Map Monsters & Level-Up Perks',
     },
     body: {
-      vi: 'Trên bản đồ có 3 loại quái thường: Slime (nhảy vồ), Wisp (bắn cầu phép) và Sói Rừng (áp sát nhanh). Hạ quái nhận XP, Embers và có cơ hội rơi vũ khí xịn. Tại LV.3 / 6 / 9 / 12, bạn được chọn 1 trong 3 thẻ Perk Roguelike!',
+      vi: 'Trên bản đồ có 3 loại quái thường: Slime Bóng Tối (nhảy vồ), Tinh Linh Đá (bắn cầu phép) và Sói Hắc Ám (áp sát nhanh). Hạ quái nhận XP, Tàn Lửa và có cơ hội rơi vũ khí xịn. Tại LV.3 / 6 / 9 / 12, bạn được chọn 1 trong 3 thẻ Perk Roguelike!',
       en: 'Three mob types roam the wilds: Slime (leaping melee), Wisp (ranged bolts), and Wolf (fast hunter). Slaying mobs yields XP, Embers, and weapon drops. At LV.3 / 6 / 9 / 12, pick 1 of 3 Roguelike Perks!',
     },
     tip: {
@@ -464,11 +464,11 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'Forge Altar, Shop & Tactical Gadgets',
     },
     body: {
-      vi: 'Nhấn [B] bất cứ lúc nào (hoặc [F] gần Bàn Rèn) để dùng Embers cường hóa vũ khí +1 → +3, mua Bình Máu [Q], Mũi Tên, Đuốc [T] và 2 vật phẩm chiến thuật dùng bằng phím [G]: Bom Khói (tàng hình) & Bẫy Gấu (trói chân 2s)!',
+      vi: 'Nhấn [B] bất cứ lúc nào (hoặc [F] gần Bàn Rèn) để dùng Tàn Lửa cường hóa vũ khí +1 → +3, mua Bình Máu [Q], Mũi Tên, Đuốc [T] và 2 vật phẩm chiến thuật dùng bằng phím [G]: Bom Khói (tàng hình) & Bẫy Gấu (trói chân 2s)!',
       en: 'Press [B] anytime (or [F] near a Forge Altar) to spend Embers on +1 → +3 weapon upgrades, Potions [Q], Arrows, Torches [T], and tactical gadgets [G]: Smoke Bomb (stealth) & Bear Trap (2s root)!',
     },
     tip: {
-      vi: 'Bạn đã được cấp sẵn 150 Embers & Bom Khói — hãy thử bấm [B] hoặc [G]!',
+      vi: 'Bạn đã được cấp sẵn 150 Tàn Lửa & Bom Khói — hãy thử bấm [B] hoặc [G]!',
       en: 'You start with 150 Embers & a Smoke Bomb — try pressing [B] or [G]!',
     },
   },
@@ -515,3 +515,72 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     },
   },
 ];
+
+// ============================================================================
+// Centralized Localization Helpers for Weapons, Enemies, Bosses & Currencies
+// ============================================================================
+
+const WEAPON_NAMES_VI: Record<string, string> = {
+  'rusty-short-sword': 'Kiếm Ngắn Cũ',
+  'meadow-blade': 'Kiếm Đồng Cỏ',
+  'sunfire-claymore': 'Đại Kiếm Thái Dương',
+  'luminas-lightbringer': 'Thánh Kiếm Ánh Sáng Lumina',
+  'hunters-shortbow': 'Cung Ngắn Thợ Săn',
+  'starlight-longbow': 'Trường Cung Ánh Sao',
+};
+
+const WEAPON_NAMES_EN: Record<string, string> = {
+  'rusty-short-sword': 'Rusty Short Sword',
+  'meadow-blade': 'Meadow Blade',
+  'sunfire-claymore': 'Sunfire Claymore',
+  'luminas-lightbringer': "Lumina's Lightbringer",
+  'hunters-shortbow': "Hunter's Shortbow",
+  'starlight-longbow': 'Starlight Longbow',
+};
+
+export function getLocalizedWeaponBaseName(idOrName: string, lang: Language): string {
+  const lower = idOrName.toLowerCase();
+  const table = lang === 'en' ? WEAPON_NAMES_EN : WEAPON_NAMES_VI;
+  for (const key of Object.keys(table)) {
+    if (lower.startsWith(key)) return table[key];
+  }
+  if (lower.includes('rusty short sword')) return table['rusty-short-sword'];
+  if (lower.includes('meadow blade')) return table['meadow-blade'];
+  if (lower.includes('sunfire claymore')) return table['sunfire-claymore'];
+  if (lower.includes('lightbringer')) return table['luminas-lightbringer'];
+  if (lower.includes('shortbow')) return table['hunters-shortbow'];
+  if (lower.includes('longbow')) return table['starlight-longbow'];
+  return idOrName;
+}
+
+export function getLocalizedEnemyName(kindOrName: string, lang: Language): string {
+  const lower = kindOrName.toLowerCase();
+  if (lower === 'slime' || lower.includes('slime')) {
+    return lang === 'en' ? 'Shadow Slime' : 'Slime Bóng Tối';
+  }
+  if (lower === 'wisp' || lower.includes('wisp')) {
+    return lang === 'en' ? 'Stone Wisp' : 'Tinh Linh Đá';
+  }
+  if (lower === 'wolf' || lower.includes('wolf')) {
+    return lang === 'en' ? 'Blight Wolf' : 'Sói Hắc Ám';
+  }
+  return kindOrName;
+}
+
+export function getLocalizedBossName(rawName: string, lang: Language): string {
+  if (lang === 'en') return rawName;
+  const trimmed = rawName.trim();
+  const romanMatch = trimmed.match(/\s+(I|II|III|IV|V|VI)$/);
+  const suffix = romanMatch ? ` ${romanMatch[1]}` : '';
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('ancient forest guardian')) return `Thần Rừng Cổ Đại${suffix}`;
+  if (lower.includes('elder root warden')) return `Cổ Thụ Thủ Hộ${suffix}`;
+  if (lower.includes('blighted grove titan')) return `Khổng Lồ Rừng Hắc Ám${suffix}`;
+  if (lower.includes('mossbound colossus')) return `Cự Nhân Rêu Phong${suffix}`;
+  if (lower.includes('shadowheart sovereign')) return `Chúa Tể Hắc Tâm${suffix}`;
+  return rawName;
+}
+
+export function getCurrencyLabel(lang: Language): string {
+  return lang === 'en' ? 'Embers' : 'Tàn Lửa';
+}

@@ -43,6 +43,9 @@ import {
   Wind,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
+  MapPin,
 } from 'lucide-react';
 import { PVP_MAX_LEVEL, useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
@@ -64,12 +67,15 @@ import {
   getActiveMudPuddles,
   getActiveWorldHalfSize,
   isPointInSpecificBossArena,
+  OPEN_WORLD_BOSS_META,
   ZONE_LABELS,
 } from '../../data/worldLayout';
 import { multiplayerClient } from '../../net/multiplayerClient';
 import { soundEngine } from '../../utils/audio';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import {
+  getCurrencyLabel,
+  getLocalizedBossName,
   PERK_TEXT_I18N,
   TACTICAL_TEXT_I18N,
   tr,
@@ -89,390 +95,1039 @@ function formatMmSs(totalSec: number): string {
   return `${m}:${rem.toString().padStart(2, '0')}`;
 }
 
-function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targetFps?: number }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const size = compact ? 84 : 120;
+interface MapPoiItem {
+  id: string;
+  kind: 'PLAYER' | 'ALLY' | 'BOSS' | 'PORTAL' | 'FORGE' | 'SHRINE' | 'SANCTUARY' | 'AIRDROP';
+  x: number;
+  z: number;
+  shortLabel: string;
+  title: string;
+  subtitle: string;
+  statusText: string;
+  detailText: string;
+  accentColor: string;
+}
 
+const MINIMAP_ZOOM_STEPS = [1, 1.5, 2.2, 3.0] as const;
+
+function drawMapCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  zoom: number,
+  isExpanded: boolean,
+  selectedPoiId: string | null,
+  nowMs: number,
+  outPois?: MapPoiItem[]
+): void {
+  const halfSize = getActiveWorldHalfSize();
+  const worldSpan = halfSize * 2;
+  const store = useGameStore.getState();
+  const lang = store.language;
+  const isPvp = store.mode === 'PVP';
+
+  const specTarget =
+    gameRefs.isSpectating && gameRefs.spectatingPlayerId
+      ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)
+      : undefined;
+  const obs = specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerPosition;
+
+  // Camera window on map: at zoom=1 show entire map centered at (0,0); when zoomed in, follow player cleanly clamped to map edges
+  const viewSpan = worldSpan / Math.max(1, zoom);
+  const halfView = viewSpan / 2;
+  const maxCenter = Math.max(0, halfSize - halfView);
+  const viewCenterX = zoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.x));
+  const viewCenterZ = zoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.z));
+
+  const toMap = (wx: number, wz: number): [number, number] => [
+    ((wx - (viewCenterX - halfView)) / viewSpan) * w,
+    ((wz - (viewCenterZ - halfView)) / viewSpan) * h,
+  ];
+  const pxScale = (w / 120) * (isExpanded ? 0.62 : 1.0);
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Clean high-contrast dark meadow terrain background
+  ctx.fillStyle = store.isNight ? '#0e1d16' : '#162d1a';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle coordinate grid lines for spatial clarity
+  const gridStep = halfSize >= 90 ? 36 : 24;
+  ctx.strokeStyle = 'rgba(134, 239, 172, 0.07)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let gx = -halfSize; gx <= halfSize; gx += gridStep) {
+    const [mx] = toMap(gx, 0);
+    ctx.moveTo(mx, 0);
+    ctx.lineTo(mx, h);
+  }
+  for (let gz = -halfSize; gz <= halfSize; gz += gridStep) {
+    const [, mz] = toMap(0, gz);
+    ctx.moveTo(0, mz);
+    ctx.lineTo(w, mz);
+  }
+  ctx.stroke();
+
+  // Start Clearing Safe Sanctuary ring (non-PvP)
+  if (!isPvp) {
+    const [scx, scz] = toMap(0, 27.5);
+    const scR = Math.max(6, (11.2 / viewSpan) * w);
+    ctx.beginPath();
+    ctx.arc(scx, scz, scR, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(134, 239, 172, 0.45)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    if (outPois) {
+      outPois.push({
+        id: 'sanctuary-clearing',
+        kind: 'SANCTUARY',
+        x: 0,
+        z: 27.5,
+        shortLabel: tr(lang, 'Khởi Đầu', 'Start'),
+        title: tr(lang, 'Bãi Cỏ Khởi Đầu (Thánh Địa)', 'Start Clearing (Safe Sanctuary)'),
+        subtitle: tr(lang, 'Vùng an toàn • Rương & Cổng Trung Tâm', 'Safe Zone • Starter Chest & Hub Portal'),
+        statusText: tr(lang, 'An toàn — Quái không tấn công', 'Safe — Monsters cannot enter'),
+        detailText: tr(
+          lang,
+          'Điểm khởi hành an toàn, có Cổng Dịch Chuyển trung tâm để di chuyển nhanh tới mọi phòng Boss đã mở khóa.',
+          'Safe starting haven featuring the Hub Teleport Portal to fast-travel to any unlocked Boss Sanctum.'
+        ),
+        accentColor: '#4ade80',
+      });
+    }
+  }
+
+  // Multi-Boss Spirit Shrine Arenas
+  const arenas = store.bossArenas.length > 0 ? store.bossArenas : getActiveBossArenas();
+  for (let i = 0; i < arenas.length; i++) {
+    const arena = arenas[i];
+    const bossEntry = store.bosses.find((b) => b.id === arena.arenaId);
+    const isCleared = Boolean(bossEntry?.defeated || arena.isCleared);
+    const isAwakened = Boolean(bossEntry?.active && !isCleared);
+    const [sx, sz] = toMap(arena.center[0], arena.center[1]);
+    const shrinePxR = Math.max(8, (arena.radius / viewSpan) * w);
+    ctx.beginPath();
+    ctx.arc(sx, sz, shrinePxR, 0, Math.PI * 2);
+    ctx.fillStyle = isCleared
+      ? 'rgba(250, 204, 21, 0.24)'
+      : isAwakened
+      ? 'rgba(239, 68, 68, 0.34)'
+      : 'rgba(248, 113, 113, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = isCleared ? '#facc15' : isAwakened ? '#ef4444' : 'rgba(248, 113, 113, 0.72)';
+    ctx.lineWidth = isCleared || isAwakened ? 1.6 : 1.1;
+    ctx.stroke();
+  }
+
+  if (!isPvp) {
+    // Meadow Road center path
+    ctx.beginPath();
+    for (let z = 30; z >= -15; z -= 3) {
+      const roadX =
+        Math.sin(z * 0.13 + 0.4) *
+        5.2 *
+        Math.max(0, Math.min(1, (24 - z) / 8)) *
+        Math.max(0, Math.min(1, (z + 15) / 7));
+      const [rx, rz] = toMap(roadX, z);
+      if (z === 30) ctx.moveTo(rx, rz);
+      else ctx.lineTo(rx, rz);
+    }
+    ctx.strokeStyle = 'rgba(217, 174, 118, 0.52)';
+    ctx.lineWidth = Math.max(2.5, (3.4 / viewSpan) * w);
+    ctx.stroke();
+  }
+
+  // Stealth Bushes (softer visual weight so key icons stay crystal clear!)
+  const bushR = Math.max(1.8, (2.2 / viewSpan) * w);
+  ctx.fillStyle = 'rgba(22, 101, 52, 0.72)';
+  for (const b of getActiveBushes()) {
+    const [bx, bz] = toMap(b.x, b.z);
+    if (bx < -8 || bx > w + 8 || bz < -8 || bz > h + 8) continue;
+    ctx.beginPath();
+    ctx.arc(bx, bz, bushR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Mud Puddles
+  ctx.fillStyle = 'rgba(92, 64, 42, 0.65)';
+  for (const m of getActiveMudPuddles()) {
+    const [mx, mz] = toMap(m.x, m.z);
+    if (mx < -10 || mx > w + 10 || mz < -10 || mz > h + 10) continue;
+    const rPx = Math.max(1.5, (m.radius / viewSpan) * w);
+    ctx.beginPath();
+    ctx.arc(mx, mz, rPx, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ancient Forge Altars (orange diamond)
+  const forgeAltars = getActiveForgeAltars();
+  for (let i = 0; i < forgeAltars.length; i++) {
+    const fa = forgeAltars[i];
+    const [fx, fz] = toMap(fa.x, fa.z);
+    const sz = isExpanded ? 4.8 : 2.8;
+    ctx.save();
+    ctx.translate(fx, fz);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(-sz, -sz, sz * 2, sz * 2);
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = isExpanded ? 1.4 : 0.9;
+    ctx.strokeRect(-sz, -sz, sz * 2, sz * 2);
+    ctx.restore();
+
+    if (outPois) {
+      outPois.push({
+        id: `forge-${fa.id}`,
+        kind: 'FORGE',
+        x: fa.x,
+        z: fa.z,
+        shortLabel: tr(lang, 'Bàn Rèn', 'Forge'),
+        title: tr(lang, `Bàn Rèn Cổ #${i + 1}`, `Ancient Forge Altar #${i + 1}`),
+        subtitle: tr(lang, 'Cường hóa vũ khí & Cửa hàng', 'Weapon Upgrades & Shop'),
+        statusText: tr(lang, 'Đang hoạt động', 'Active'),
+        detailText: tr(
+          lang,
+          'Đứng gần Bàn Rèn (nhấn F hoặc B) để cường hóa vũ khí +1 → +3, mua Bình Máu, Mũi Tên, Đuốc, Bom Khói và Bẫy Gấu.',
+          'Approach this Forge (press F or B) to upgrade weapons +1 → +3 and buy Potions, Arrows, Torches, Smoke Bombs & Bear Traps.'
+        ),
+        accentColor: '#f97316',
+      });
+    }
+  }
+
+  // Wind Shrines (sky blue circle)
+  for (let i = 0; i < store.windShrines.length; i++) {
+    const ws = store.windShrines[i];
+    const [wx, wz] = toMap(ws.x, ws.z);
+    const ready = nowMs >= ws.cooldownUntil;
+    ctx.beginPath();
+    ctx.arc(wx, wz, isExpanded ? 4.4 : 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = ready ? '#38bdf8' : '#475569';
+    ctx.fill();
+    if (isExpanded) {
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+    if (outPois) {
+      const remSec = Math.max(0, Math.ceil((ws.cooldownUntil - nowMs) / 1000));
+      outPois.push({
+        id: `wind-${ws.id}`,
+        kind: 'SHRINE',
+        x: ws.x,
+        z: ws.z,
+        shortLabel: tr(lang, 'Đền Gió', 'Wind'),
+        title: tr(lang, `Đền Thờ Gió #${i + 1}`, `Wind Shrine #${i + 1}`),
+        subtitle: tr(lang, 'Tăng tốc chạy & Hồi chiêu lướt', 'Speed Boost & Dash Buff'),
+        statusText: ready
+          ? tr(lang, 'Sẵn sàng kích hoạt', 'Ready to activate')
+          : tr(lang, `Đang hồi (${remSec}s)`, `Recharging (${remSec}s)`),
+        detailText: tr(
+          lang,
+          'Chạm vào Đền Gió để nhận luồng gió tăng mạnh tốc độ di chuyển trong vài giây, rất hữu ích khi vượt map rộng hoặc né địch.',
+          'Touch a Wind Shrine to gain a burst of movement speed for traversing the Open World or escaping danger.'
+        ),
+        accentColor: '#38bdf8',
+      });
+    }
+  }
+
+  // Unopened PvP Airdrop Chests (glowing gold/purple Star)
+  for (let i = 0; i < store.airdropChests.length; i++) {
+    const ac = store.airdropChests[i];
+    if (ac.opened) continue;
+    const [ax, az] = toMap(ac.x, ac.z);
+    const starR = isExpanded ? 7.2 : 5.2;
+    ctx.save();
+    ctx.translate(ax, az);
+    ctx.beginPath();
+    for (let s = 0; s < 5; s++) {
+      const a1 = (s * 4 * Math.PI) / 5 - Math.PI / 2;
+      const px = Math.cos(a1) * starR;
+      const py = Math.sin(a1) * starR;
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#fef08a';
+    ctx.fill();
+    ctx.strokeStyle = '#a855f7';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+
+    if (outPois) {
+      outPois.push({
+        id: `airdrop-${ac.id}`,
+        kind: 'AIRDROP',
+        x: ac.x,
+        z: ac.z,
+        shortLabel: tr(lang, 'Rương Hiếm', 'Airdrop'),
+        title: tr(lang, 'Rương Thiên Thạch', 'Airdrop Supply Chest'),
+        subtitle: tr(lang, 'Vũ khí Sử Thi / Huyền Thoại', 'Epic / Legendary Loot'),
+        statusText: tr(lang, 'Chưa mở', 'Unopened'),
+        detailText: tr(
+          lang,
+          'Giữ phím F cạnh rương để mở và nhận trang bị cấp cao.',
+          'Hold F next to the chest to open and claim high-tier gear.'
+        ),
+        accentColor: '#c084fc',
+      });
+    }
+  }
+
+  // Living visible enemies (crisp small dots, non-blinking so players/allies always pop)
+  for (const enemy of store.enemies) {
+    if (enemy.state === 'DEAD') continue;
+    const ep = gameRefs.enemyPositions.get(enemy.id);
+    const wx = ep ? ep.x : enemy.position[0];
+    const wz = ep ? ep.z : enemy.position[2];
+    if (!canObserverSeeTarget(obs.x, obs.z, wx, wz)) continue;
+    const [ex, ez] = toMap(wx, wz);
+    if (ex < -6 || ex > w + 6 || ez < -6 || ez > h + 6) continue;
+    ctx.beginPath();
+    ctx.arc(ex, ez, isExpanded ? 3.0 : 2.0, 0, Math.PI * 2);
+    ctx.fillStyle =
+      enemy.kind === 'WOLF' ? '#c084fc' : enemy.kind === 'WISP' ? '#22d3ee' : '#fb7185';
+    ctx.fill();
+  }
+
+  // Multi-Boss Arena Markers
+  const showNumerals = arenas.length > 1;
+  for (let i = 0; i < arenas.length; i++) {
+    const arena = arenas[i];
+    const bossEntry = store.bosses.find((b) => b.id === arena.arenaId);
+    const isCleared = Boolean(bossEntry?.defeated || arena.isCleared);
+    const meta = OPEN_WORLD_BOSS_META[i];
+    const localizedBoss = getLocalizedBossName(
+      bossEntry?.name ?? meta?.bossName ?? `Ancient Forest Guardian ${arena.romanNumeral}`,
+      lang
+    );
+    const zoneName = lang === 'en' ? meta?.zoneNameEn : meta?.zoneNameVi;
+
+    const livePos = gameRefs.bossPositions.get(arena.arenaId);
+    const bxWorld = isCleared
+      ? arena.center[0]
+      : livePos
+      ? livePos.x
+      : bossEntry?.position[0] ?? arena.center[0];
+    const bzWorld = isCleared
+      ? arena.center[1]
+      : livePos
+      ? livePos.z
+      : bossEntry?.position[2] ?? arena.center[1];
+    const [bx, bz] = toMap(bxWorld, bzWorld);
+
+    if (isCleared) {
+      ctx.save();
+      ctx.translate(bx, bz);
+      const r = isExpanded ? 7.2 : 5.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.32)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.78);
+      ctx.lineTo(r * 0.58, 0);
+      ctx.lineTo(0, r * 0.78);
+      ctx.lineTo(-r * 0.58, 0);
+      ctx.closePath();
+      ctx.fillStyle = '#fef08a';
+      ctx.fill();
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.translate(bx, bz);
+      const scaleB = isExpanded ? 1.38 : 1.0;
+      ctx.scale(scaleB, scaleB);
+      ctx.beginPath();
+      ctx.arc(0, -0.5, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = bossEntry?.active ? '#dc2626' : '#ef4444';
+      ctx.fill();
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#1c1917';
+      ctx.fillRect(-2.1, -1.6, 1.4, 1.4);
+      ctx.fillRect(0.7, -1.6, 1.4, 1.4);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(-1.5, 1.4, 3.0, 1.2);
+      if (showNumerals) {
+        ctx.font = 'bold 7.5px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText(arena.romanNumeral, 0, -6.5);
+      }
+      ctx.restore();
+    }
+
+    if (outPois) {
+      outPois.push({
+        id: `boss-${arena.arenaId}`,
+        kind: 'BOSS',
+        x: bxWorld,
+        z: bzWorld,
+        shortLabel: showNumerals ? `Boss ${arena.romanNumeral}` : 'Boss',
+        title: localizedBoss,
+        subtitle: zoneName || tr(lang, `Phòng Boss ${arena.romanNumeral}`, `Boss Sanctum ${arena.romanNumeral}`),
+        statusText: isCleared
+          ? tr(lang, 'Đã hạ gục • Cổng Dịch Chuyển đã mở', 'Defeated • Teleport Portal unlocked')
+          : bossEntry?.active
+          ? tr(lang, `Đang giao chiến (${bossEntry.hp}/${bossEntry.maxHp} HP)`, `In Combat (${bossEntry.hp}/${bossEntry.maxHp} HP)`)
+          : tr(lang, `Chưa khiêu chiến (${bossEntry?.maxHp ?? 0} HP)`, `Awaiting Challenger (${bossEntry?.maxHp ?? 0} HP)`),
+        detailText: isCleared
+          ? tr(
+              lang,
+              'Boss tại khu vực này đã bị đánh bại. Bạn có thể dịch chuyển nhanh đến cổng tại đây bất cứ lúc nào.',
+              'This Sanctum Boss has been defeated. You can fast-travel here via its Teleport Portal anytime.'
+            )
+          : tr(
+              lang,
+              'Bước vào vòng Đền Thờ để khiêu chiến Boss. Hạ gục Boss để nhận trang bị Huyền Thoại và mở khóa Cổng Dịch Chuyển.',
+              'Step inside the Shrine ring to challenge the Boss. Defeat it for Legendary loot and to unlock a Teleport Portal.'
+            ),
+        accentColor: isCleared ? '#facc15' : '#ef4444',
+      });
+    }
+  }
+
+  // Unlocked Open World Teleport Portals (glowing cyan diamonds)
+  if (!isPvp && !store.tutorialMode) {
+    const portals = buildOpenWorldPortals(
+      store.mode,
+      store.tutorialMode,
+      arenas,
+      store.bosses,
+      store.unlockedPortals
+    );
+    for (let i = 0; i < portals.length; i++) {
+      const pt = portals[i];
+      if (!pt.visibleInWorld) continue;
+      const [px, pz] = toMap(pt.x, pt.z);
+      const r = isExpanded ? 6.5 : 4.5;
+      ctx.save();
+      ctx.translate(px, pz);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.35, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.30)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r * 0.85, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r * 0.85, 0);
+      ctx.closePath();
+      ctx.fillStyle = pt.isHub ? '#7dd3fc' : pt.accentColor || '#38bdf8';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = isExpanded ? 1.4 : 1.0;
+      ctx.stroke();
+      ctx.restore();
+
+      if (outPois) {
+        outPois.push({
+          id: `portal-${pt.id}`,
+          kind: 'PORTAL',
+          x: pt.x,
+          z: pt.z,
+          shortLabel: pt.isHub ? tr(lang, 'Cổng Chính', 'Hub') : tr(lang, 'Cổng', 'Portal'),
+          title: lang === 'en' ? pt.nameEn : pt.nameVi,
+          subtitle: tr(lang, 'Cổng Dịch Chuyển Thế Giới Mở', 'Open World Teleport Portal'),
+          statusText: tr(lang, 'Đã mở khóa', 'Unlocked'),
+          detailText: tr(
+            lang,
+            'Đến gần cổng và nhấn F để mở bản đồ dịch chuyển tức thì giữa các phòng Boss và Khu Khởi Đầu.',
+            'Walk near any unlocked portal and press F to instantly teleport between Boss Sanctums and the Start Clearing.'
+          ),
+          accentColor: pt.accentColor || '#38bdf8',
+        });
+      }
+    }
+  }
+
+  // Remote players (teammates in Co-op with distinct pulsing emerald ally ring; visible rivals in PvP)
+  const pulseCycle = (nowMs * 0.0022) % 1;
+  const allyBlink = 0.55 + 0.45 * Math.sin(nowMs * 0.009);
+  for (const rp of gameRefs.remotePlayers.values()) {
+    if (isPvp && (!rp.alive || rp.hp <= 0)) continue;
+    const isSpecSelf = gameRefs.isSpectating && gameRefs.spectatingPlayerId === rp.id;
+    const dist = Math.hypot(rp.currentPos.x - obs.x, rp.currentPos.z - obs.z);
+    const pvpVision = gameRefs.isNight
+      ? rp.torchActive
+        ? PVP_MINIMAP_VISION_RANGE_NIGHT_TORCH
+        : PVP_MINIMAP_VISION_RANGE_NIGHT_DARK
+      : PVP_MINIMAP_VISION_RANGE_DAY;
+    if (isPvp && !isSpecSelf && dist > pvpVision) continue;
+    if (
+      !isSpecSelf &&
+      !canObserverSeeTarget(obs.x, obs.z, rp.currentPos.x, rp.currentPos.z, rp.stealthBroken)
+    ) {
+      continue;
+    }
+    const [tx, tz] = toMap(rp.currentPos.x, rp.currentPos.z);
+    const isRpDowned = !isPvp && Boolean(rp.isDowned || rp.playerState === 'DOWNED');
+    if (isRpDowned) {
+      const blinkPhase = (nowMs * 0.004) % 1;
+      const blinkOn = Math.floor(nowMs / 260) % 2 === 0;
+      ctx.beginPath();
+      ctx.arc(tx, tz, (isExpanded ? 6 : 4.2) + blinkPhase * 8.5, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(244, 63, 94, ${(1 - blinkPhase) * 0.95})`;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(tx, tz, isExpanded ? 5.6 : 4.0, 0, Math.PI * 2);
+      ctx.fillStyle = blinkOn ? '#fb7185' : '#fde047';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (!isPvp) {
+      // Co-op Teammate: pulsing emerald ally radar halo so teammates are unmistakably distinct!
+      const baseR = isExpanded ? 5.5 : 3.8;
+      ctx.beginPath();
+      ctx.arc(tx, tz, baseR + pulseCycle * (isExpanded ? 9 : 5.5), 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - pulseCycle) * 0.85})`;
+      ctx.lineWidth = isExpanded ? 2.0 : 1.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(tx, tz, baseR, 0, Math.PI * 2);
+      ctx.fillStyle = rp.cloakColor || '#34d399';
+      ctx.fill();
+      ctx.strokeStyle = `rgba(110, 231, 183, ${allyBlink})`;
+      ctx.lineWidth = isExpanded ? 2.2 : 1.6;
+      ctx.stroke();
+    } else {
+      // PvP Rival marker (sharp crimson outline)
+      ctx.beginPath();
+      ctx.arc(tx, tz, isSpecSelf ? 5.2 : isExpanded ? 4.8 : 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = isSpecSelf ? '#fef08a' : '#f43f5e';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    }
+
+    if (outPois && !isPvp) {
+      outPois.push({
+        id: `ally-${rp.id}`,
+        kind: 'ALLY',
+        x: rp.currentPos.x,
+        z: rp.currentPos.z,
+        shortLabel: rp.name || tr(lang, 'Đồng đội', 'Ally'),
+        title: `${tr(lang, 'Đồng đội', 'Teammate')}: ${rp.name}`,
+        subtitle: `LV.${rp.level}`,
+        statusText: isRpDowned
+          ? tr(lang, 'ĐANG GỤC NGÃ — Cần cứu gấp!', 'DOWNED — Needs rescue!')
+          : `${Math.round(rp.hp)}/${Math.round(rp.maxHp)} HP`,
+        detailText: isRpDowned
+          ? tr(lang, 'Chạy lại gần và giữ phím F để hồi sinh đồng đội!', 'Run close and hold F to revive your teammate!')
+          : tr(lang, 'Đồng đội đang chiến đấu cùng bạn trong Thế Giới Mở.', 'Your teammate exploring the Open World with you.'),
+        accentColor: '#34d399',
+      });
+    }
+  }
+
+  // Local Living Player Highlight: Blinking Golden-Cyan Radar Pulse + Directional Facing Cone!
+  if (!gameRefs.isSpectating) {
+    const [px, pz] = toMap(gameRefs.playerPosition.x, gameRefs.playerPosition.z);
+    const userPulse = (nowMs * 0.0026) % 1;
+    const userBlinkOn = Math.floor(nowMs / 360) % 2 === 0;
+    const coreR = isExpanded ? 6.2 : 4.4;
+
+    // 1. Expanding radar pulse ring
+    ctx.beginPath();
+    ctx.arc(px, pz, coreR + userPulse * (isExpanded ? 14 : 9.5), 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(250, 204, 21, ${(1 - userPulse) * 0.95})`;
+    ctx.lineWidth = isExpanded ? 2.4 : 1.8;
+    ctx.stroke();
+
+    // 2. Soft glow halo
+    ctx.beginPath();
+    ctx.arc(px, pz, coreR * 1.65, 0, Math.PI * 2);
+    ctx.fillStyle = userBlinkOn ? 'rgba(254, 240, 138, 0.38)' : 'rgba(56, 189, 248, 0.34)';
+    ctx.fill();
+
+    // 3. Directional facing triangle pointing along playerYaw
+    const dirX = Math.sin(gameRefs.playerYaw);
+    const dirZ = Math.cos(gameRefs.playerYaw);
+    const tipDist = coreR * 2.15;
+    const sideDist = coreR * 0.9;
+    const tipX = px + dirX * tipDist;
+    const tipZ = pz + dirZ * tipDist;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipZ);
+    ctx.lineTo(px - dirZ * sideDist, pz + dirX * sideDist);
+    ctx.lineTo(px + dirZ * sideDist, pz - dirX * sideDist);
+    ctx.closePath();
+    ctx.fillStyle = '#fef08a';
+    ctx.fill();
+    ctx.strokeStyle = '#0c0a09';
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    // 4. Blinking bright core dot
+    ctx.beginPath();
+    ctx.arc(px, pz, coreR, 0, Math.PI * 2);
+    ctx.fillStyle = userBlinkOn ? '#fef08a' : '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = userBlinkOn ? '#0c0a09' : '#0284c7';
+    ctx.lineWidth = isExpanded ? 2.2 : 1.7;
+    ctx.stroke();
+
+    if (outPois) {
+      outPois.push({
+        id: 'local-player',
+        kind: 'PLAYER',
+        x: gameRefs.playerPosition.x,
+        z: gameRefs.playerPosition.z,
+        shortLabel: tr(lang, 'Bạn', 'You'),
+        title: tr(lang, 'Vị trí của bạn', 'Your Position'),
+        subtitle: `LV.${store.player.level} • ${store.player.currentHp}/${store.player.maxHp} HP`,
+        statusText: store.inStealthBush
+          ? tr(lang, 'Đang ẩn thân trong bụi rậm', 'Hidden in stealth bush')
+          : tr(lang, 'Đang thám hiểm', 'Exploring'),
+        detailText: tr(
+          lang,
+          'Chấm vàng/trắng nhấp nháy kèm mũi tên hướng nhìn biểu thị vị trí trực tiếp của bạn trên bản đồ.',
+          'The blinking yellow/white beacon with a facing arrow shows your live position and heading.'
+        ),
+        accentColor: '#facc15',
+      });
+    }
+  }
+
+  // Draw crisp short labels & selected highlight ring ONLY when map is expanded!
+  if (isExpanded && outPois) {
+    ctx.textAlign = 'center';
+    for (let i = 0; i < outPois.length; i++) {
+      const poi = outPois[i];
+      const [mx, mz] = toMap(poi.x, poi.z);
+      if (mx < 10 || mx > w - 10 || mz < 10 || mz > h - 10) continue;
+
+      if (selectedPoiId === poi.id) {
+        ctx.beginPath();
+        ctx.arc(mx, mz, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+
+      // Compact dark pill label under landmark
+      ctx.font = `bold ${Math.round(10 * Math.max(0.95, pxScale))}px sans-serif`;
+      const tw = ctx.measureText(poi.shortLabel).width;
+      const ly = mz + 16;
+      ctx.fillStyle = 'rgba(12, 10, 9, 0.78)';
+      ctx.fillRect(mx - tw / 2 - 4, ly - 9, tw + 8, 12);
+      ctx.fillStyle = poi.accentColor;
+      ctx.fillText(poi.shortLabel, mx, ly);
+    }
+  }
+
+  // Toxic Fog Safe-Zone Overlay in PvP Mode
+  if (isPvp && store.pvpFog.active) {
+    const [fcx, fcz] = toMap(store.pvpFog.centerX, store.pvpFog.centerZ);
+    const rPx = Math.max(0, (store.pvpFog.radius / viewSpan) * w);
+    const nextRPx = Math.max(0, (store.pvpFog.nextRadius / viewSpan) * w);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    if (rPx > 0.5) {
+      ctx.arc(fcx, fcz, rPx, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.28)';
+    ctx.fill('evenodd');
+    ctx.restore();
+
+    if (nextRPx > 1 && Math.abs(nextRPx - rPx) > 1.5) {
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(fcx, fcz, nextRPx, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (rPx > 0.5) {
+      ctx.beginPath();
+      ctx.arc(fcx, fcz, rPx, 0, Math.PI * 2);
+      ctx.strokeStyle = store.pvpFog.shrinking ? '#86efac' : '#4ade80';
+      ctx.lineWidth = isExpanded ? 2.4 : 1.8;
+      ctx.stroke();
+    }
+  }
+}
+
+function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targetFps?: number }) {
+  const language = useGameStore((s) => s.language);
+  const mode = useGameStore((s) => s.mode);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const expandedCanvasRef = useRef<HTMLCanvasElement>(null);
+  const latestPoisRef = useRef<MapPoiItem[]>([]);
+
+  const [zoomIdx, setZoomIdx] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const [expandedZoomIdx, setExpandedZoomIdx] = useState(0);
+  const [selectedPoi, setSelectedPoi] = useState<MapPoiItem | null>(null);
+
+  const size = compact ? 94 : 136;
+  const zoom = MINIMAP_ZOOM_STEPS[zoomIdx];
+  const expandedZoom = MINIMAP_ZOOM_STEPS[expandedZoomIdx];
+
+  // Keyboard shortcut [M] toggles expanded map modal
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'KeyM') {
+        setExpanded((v) => {
+          const next = !v;
+          if (!next) setSelectedPoi(null);
+          return next;
+        });
+      } else if (e.code === 'Escape' && expanded) {
+        setExpanded(false);
+        setSelectedPoi(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
+
+  // Draw corner minimap
   useEffect(() => {
     let rafId = 0;
     let lastDrawAt = 0;
-    const minIntervalMs = 1000 / Math.max(8, targetFps);
+    const minIntervalMs = 1000 / Math.max(10, targetFps);
 
     const draw = (ts: number) => {
       rafId = requestAnimationFrame(draw);
       if (document.hidden || ts - lastDrawAt < minIntervalMs) return;
       lastDrawAt = ts;
+      const nowMs = performance.now();
+
       const canvas = canvasRef.current;
-      if (canvas) {
+      if (canvas && !expanded) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          const w = canvas.width;
-          const h = canvas.height;
-          const halfSize = getActiveWorldHalfSize();
-          const worldSpan = halfSize * 2;
-          const toMap = (wx: number, wz: number): [number, number] => [
-            ((wx + halfSize) / worldSpan) * w,
-            ((wz + halfSize) / worldSpan) * h,
-          ];
-
-          ctx.clearRect(0, 0, w, h);
-
-          // Meadow background
-          ctx.fillStyle = '#1f3a1f';
-          ctx.fillRect(0, 0, w, h);
-
-          const store = useGameStore.getState();
-          const isPvp = store.mode === 'PVP';
-
-          // Multi-Boss Spirit Shrine Arenas (1–3 arenas depending on player count)
-          const arenas = store.bossArenas.length > 0 ? store.bossArenas : getActiveBossArenas();
-          for (let i = 0; i < arenas.length; i++) {
-            const arena = arenas[i];
-            const bossEntry = store.bosses.find((b) => b.id === arena.arenaId);
-            const isCleared = Boolean(bossEntry?.defeated || arena.isCleared);
-            const isAwakened = Boolean(bossEntry?.active && !isCleared);
-            const [sx, sz] = toMap(arena.center[0], arena.center[1]);
-            const shrinePxR = Math.max(9, (arena.radius / worldSpan) * w);
-            ctx.beginPath();
-            ctx.arc(sx, sz, shrinePxR, 0, Math.PI * 2);
-            ctx.fillStyle = isCleared
-              ? 'rgba(250, 204, 21, 0.34)'
-              : isAwakened
-              ? 'rgba(239, 68, 68, 0.36)'
-              : 'rgba(148, 163, 184, 0.24)';
-            ctx.fill();
-            ctx.strokeStyle = isCleared ? '#facc15' : isAwakened ? '#f87171' : '#94a3b8';
-            ctx.lineWidth = isCleared || isAwakened ? 1.4 : 1.1;
-            ctx.stroke();
-          }
-
-          if (!isPvp) {
-            // Road center line
-            ctx.beginPath();
-            for (let z = 30; z >= -15; z -= 3) {
-              const roadX =
-                Math.sin(z * 0.13 + 0.4) *
-                5.2 *
-                Math.max(0, Math.min(1, (24 - z) / 8)) *
-                Math.max(0, Math.min(1, (z + 15) / 7));
-              const [rx, rz] = toMap(roadX, z);
-              if (z === 30) ctx.moveTo(rx, rz);
-              else ctx.lineTo(rx, rz);
-            }
-            ctx.strokeStyle = 'rgba(200, 157, 102, 0.65)';
-            ctx.lineWidth = 4;
-            ctx.stroke();
-          }
-
-          // Dynamic Stealth Bushes on Minimap
-          for (const b of getActiveBushes()) {
-            const [bx, bz] = toMap(b.x, b.z);
-            ctx.beginPath();
-            ctx.arc(bx, bz, 3.2, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(22, 101, 52, 0.85)';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
-            ctx.lineWidth = 0.7;
-            ctx.stroke();
-          }
-
-          // Natural Mud Puddles on Minimap (sized proportionally to each puddle's actual radius!)
-          for (const m of getActiveMudPuddles()) {
-            const [mx, mz] = toMap(m.x, m.z);
-            const rPx = Math.max(1.8, (m.radius / worldSpan) * w * 1.15);
-            ctx.beginPath();
-            ctx.arc(mx, mz, rPx, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(92, 64, 42, 0.85)';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(180, 130, 82, 0.6)';
-            ctx.lineWidth = 0.7;
-            ctx.stroke();
-          }
-
-          // Ancient Forge Altars on Minimap (warm orange diamond)
-          for (const fa of getActiveForgeAltars()) {
-            const [fx, fz] = toMap(fa.x, fa.z);
-            ctx.save();
-            ctx.translate(fx, fz);
-            ctx.rotate(Math.PI / 4);
-            ctx.fillStyle = '#f97316';
-            ctx.fillRect(-2.6, -2.6, 5.2, 5.2);
-            ctx.strokeStyle = '#fef08a';
-            ctx.lineWidth = 0.9;
-            ctx.strokeRect(-2.6, -2.6, 5.2, 5.2);
-            ctx.restore();
-          }
-
-          // Wind Shrines on Minimap (cyan ring)
-          for (const ws of store.windShrines) {
-            const [wx, wz] = toMap(ws.x, ws.z);
-            ctx.beginPath();
-            ctx.arc(wx, wz, 2.4, 0, Math.PI * 2);
-            ctx.fillStyle = performance.now() >= ws.cooldownUntil ? '#38bdf8' : '#475569';
-            ctx.fill();
-          }
-
-          // Unopened PvP Airdrop Chests on Minimap (glowing gold/purple Star!)
-          for (const ac of store.airdropChests) {
-            if (ac.opened) continue;
-            const [ax, az] = toMap(ac.x, ac.z);
-            ctx.save();
-            ctx.translate(ax, az);
-            ctx.beginPath();
-            for (let s = 0; s < 5; s++) {
-              const a1 = (s * 4 * Math.PI) / 5 - Math.PI / 2;
-              const px = Math.cos(a1) * 5.2;
-              const py = Math.sin(a1) * 5.2;
-              if (s === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
-            }
-            ctx.closePath();
-            ctx.fillStyle = '#fef08a';
-            ctx.fill();
-            ctx.strokeStyle = '#a855f7';
-            ctx.lineWidth = 1.1;
-            ctx.stroke();
-            ctx.restore();
-          }
-
-          // Determine observer (follows spectated player in Spectator Mode)
-          const specTarget =
-            gameRefs.isSpectating && gameRefs.spectatingPlayerId
-              ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)
-              : undefined;
-          const obs = specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerPosition;
-
-          // Living visible enemies (hidden if inside a stealth bush out of reveal range)
-          for (const enemy of store.enemies) {
-            if (enemy.state === 'DEAD') continue;
-            const ep = gameRefs.enemyPositions.get(enemy.id);
-            const wx = ep ? ep.x : enemy.position[0];
-            const wz = ep ? ep.z : enemy.position[2];
-            if (!canObserverSeeTarget(obs.x, obs.z, wx, wz)) continue;
-            const [ex, ez] = toMap(wx, wz);
-            ctx.beginPath();
-            ctx.arc(ex, ez, 2.3, 0, Math.PI * 2);
-            ctx.fillStyle =
-              enemy.kind === 'WOLF' ? '#c084fc' : enemy.kind === 'WISP' ? '#22d3ee' : '#f43f5e';
-            ctx.fill();
-          }
-
-          // Multi-Boss Arena Markers: Red Skull when Boss is alive, Golden Lantern when cleared!
-          const showNumerals = arenas.length > 1;
-          for (let i = 0; i < arenas.length; i++) {
-            const arena = arenas[i];
-            const bossEntry = store.bosses.find((b) => b.id === arena.arenaId);
-            const isCleared = Boolean(bossEntry?.defeated || arena.isCleared);
-            if (isCleared) {
-              // Golden Spirit Lantern icon at arena center
-              const [lx, lz] = toMap(arena.center[0], arena.center[1]);
-              ctx.save();
-              ctx.translate(lx, lz);
-              ctx.beginPath();
-              ctx.arc(0, 0, 5.4, 0, Math.PI * 2);
-              ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
-              ctx.fill();
-              ctx.beginPath();
-              ctx.moveTo(0, -4.2);
-              ctx.lineTo(3.1, 0);
-              ctx.lineTo(0, 4.2);
-              ctx.lineTo(-3.1, 0);
-              ctx.closePath();
-              ctx.fillStyle = '#fef08a';
-              ctx.fill();
-              ctx.strokeStyle = '#d97706';
-              ctx.lineWidth = 1.1;
-              ctx.stroke();
-              ctx.restore();
-            } else {
-              // Crimson Boss Skull marker at live Boss position
-              const livePos = gameRefs.bossPositions.get(arena.arenaId);
-              const bxWorld = livePos ? livePos.x : bossEntry?.position[0] ?? arena.center[0];
-              const bzWorld = livePos ? livePos.z : bossEntry?.position[2] ?? arena.center[1];
-              const [bx, bz] = toMap(bxWorld, bzWorld);
-              ctx.save();
-              ctx.translate(bx, bz);
-              // Skull cranium
-              ctx.beginPath();
-              ctx.arc(0, -0.5, 4.3, 0, Math.PI * 2);
-              ctx.fillStyle = bossEntry?.active ? '#dc2626' : '#ef4444';
-              ctx.fill();
-              ctx.strokeStyle = '#fef08a';
-              ctx.lineWidth = 1.1;
-              ctx.stroke();
-              // Two dark eye sockets for crisp skull silhouette
-              ctx.fillStyle = '#1c1917';
-              ctx.fillRect(-2.1, -1.6, 1.4, 1.4);
-              ctx.fillRect(0.7, -1.6, 1.4, 1.4);
-              // Jaw notches
-              ctx.fillStyle = '#fef08a';
-              ctx.fillRect(-1.5, 1.4, 3.0, 1.2);
-              if (showNumerals) {
-                ctx.font = 'bold 7px monospace';
-                ctx.textAlign = 'center';
-                ctx.fillStyle = '#fef08a';
-                ctx.fillText(arena.romanNumeral, 0, -6.2);
-              }
-              ctx.restore();
-            }
-          }
-
-          // Unlocked Open World Teleport Portals (glowing cyan diamonds)
-          if (!isPvp && !store.tutorialMode) {
-            const portals = buildOpenWorldPortals(
-              store.mode,
-              store.tutorialMode,
-              arenas,
-              store.bosses,
-              store.unlockedPortals
-            );
-            for (let i = 0; i < portals.length; i++) {
-              const pt = portals[i];
-              if (!pt.visibleInWorld) continue;
-              const [px, pz] = toMap(pt.x, pt.z);
-              ctx.save();
-              ctx.translate(px, pz);
-              ctx.beginPath();
-              ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
-              ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
-              ctx.fill();
-              ctx.beginPath();
-              ctx.moveTo(0, -3.6);
-              ctx.lineTo(3.2, 0);
-              ctx.lineTo(0, 3.6);
-              ctx.lineTo(-3.2, 0);
-              ctx.closePath();
-              ctx.fillStyle = pt.isHub ? '#7dd3fc' : pt.accentColor || '#38bdf8';
-              ctx.fill();
-              ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 1.0;
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-
-          // Remote players (teammates in Co-op, visible living rivals within vision in PvP)
-          for (const rp of gameRefs.remotePlayers.values()) {
-            if (isPvp && (!rp.alive || rp.hp <= 0)) continue;
-            const isSpecSelf =
-              gameRefs.isSpectating && gameRefs.spectatingPlayerId === rp.id;
-            const dist = Math.hypot(rp.currentPos.x - obs.x, rp.currentPos.z - obs.z);
-            const pvpVision = gameRefs.isNight
-              ? rp.torchActive
-                ? PVP_MINIMAP_VISION_RANGE_NIGHT_TORCH
-                : PVP_MINIMAP_VISION_RANGE_NIGHT_DARK
-              : PVP_MINIMAP_VISION_RANGE_DAY;
-            if (isPvp && !isSpecSelf && dist > pvpVision) continue;
-            if (
-              !isSpecSelf &&
-              !canObserverSeeTarget(
-                obs.x,
-                obs.z,
-                rp.currentPos.x,
-                rp.currentPos.z,
-                rp.stealthBroken
-              )
-            ) {
-              continue;
-            }
-            const [tx, tz] = toMap(rp.currentPos.x, rp.currentPos.z);
-            const isRpDowned = !isPvp && Boolean(rp.isDowned || rp.playerState === 'DOWNED');
-            if (isRpDowned) {
-              // Blinking expanding SOS rescue ring on Minimap so teammates spot downed allies immediately
-              const tNow = performance.now();
-              const blinkPhase = (tNow * 0.004) % 1;
-              const blinkOn = Math.floor(tNow / 260) % 2 === 0;
-              ctx.beginPath();
-              ctx.arc(tx, tz, 4.2 + blinkPhase * 7.5, 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(244, 63, 94, ${(1 - blinkPhase) * 0.95})`;
-              ctx.lineWidth = 1.6;
-              ctx.stroke();
-
-              ctx.beginPath();
-              ctx.arc(tx, tz, 4.0, 0, Math.PI * 2);
-              ctx.fillStyle = blinkOn ? '#fb7185' : '#fde047';
-              ctx.fill();
-              ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 1.3;
-              ctx.stroke();
-            } else {
-              ctx.beginPath();
-              ctx.arc(tx, tz, isSpecSelf ? 3.8 : 3.2, 0, Math.PI * 2);
-              ctx.fillStyle = isSpecSelf ? '#fef08a' : rp.cloakColor;
-              ctx.fill();
-              ctx.strokeStyle = isSpecSelf ? '#1c1917' : isPvp ? '#fda4af' : '#ffffff';
-              ctx.lineWidth = 1.2;
-              ctx.stroke();
-            }
-          }
-
-          // Local living player marker
-          if (!gameRefs.isSpectating) {
-            const [px, pz] = toMap(gameRefs.playerPosition.x, gameRefs.playerPosition.z);
-            ctx.beginPath();
-            ctx.arc(px, pz, 3.8, 0, Math.PI * 2);
-            ctx.fillStyle = '#fef08a';
-            ctx.fill();
-            ctx.strokeStyle = '#1c1917';
-            ctx.lineWidth = 1.2;
-            ctx.stroke();
-          }
-
-          // Toxic Fog Safe-Zone Overlay on Minimap in PvP Mode
-          if (isPvp && store.pvpFog.active) {
-            const [fcx, fcz] = toMap(store.pvpFog.centerX, store.pvpFog.centerZ);
-            const rPx = Math.max(0, (store.pvpFog.radius / worldSpan) * w);
-            const nextRPx = Math.max(0, (store.pvpFog.nextRadius / worldSpan) * w);
-
-            // Pale toxic poison-green cloud overlay outside the safe zone using even-odd fill
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(0, 0, w, h);
-            if (rPx > 0.5) {
-              ctx.arc(fcx, fcz, rPx, 0, Math.PI * 2);
-            }
-            ctx.fillStyle = 'rgba(74, 222, 128, 0.30)';
-            ctx.fill('evenodd');
-            ctx.restore();
-
-            // Next target circle (dashed white)
-            if (nextRPx > 1 && Math.abs(nextRPx - rPx) > 1.5) {
-              ctx.save();
-              ctx.setLineDash([3, 3]);
-              ctx.beginPath();
-              ctx.arc(fcx, fcz, nextRPx, 0, Math.PI * 2);
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-              ctx.lineWidth = 1;
-              ctx.stroke();
-              ctx.restore();
-            }
-
-            // Active Toxic Fog ring border
-            if (rPx > 0.5) {
-              ctx.beginPath();
-              ctx.arc(fcx, fcz, rPx, 0, Math.PI * 2);
-              ctx.strokeStyle = store.pvpFog.shrinking ? '#86efac' : '#4ade80';
-              ctx.lineWidth = 1.8;
-              ctx.stroke();
-            }
-          }
+          drawMapCanvas(ctx, canvas.width, canvas.height, zoom, false, null, nowMs);
+        }
+      }
+      const expCanvas = expandedCanvasRef.current;
+      if (expCanvas && expanded) {
+        const ctx = expCanvas.getContext('2d');
+        if (ctx) {
+          const pois: MapPoiItem[] = [];
+          drawMapCanvas(
+            ctx,
+            expCanvas.width,
+            expCanvas.height,
+            expandedZoom,
+            true,
+            selectedPoi?.id ?? null,
+            nowMs,
+            pois
+          );
+          latestPoisRef.current = pois;
         }
       }
     };
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [targetFps]);
+  }, [targetFps, zoom, expanded, expandedZoom, selectedPoi?.id]);
+
+  const handleExpandedCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = expandedCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const clickX = ((e.clientX - rect.left) / rect.width) * canvas.width;
+    const clickY = ((e.clientY - rect.top) / rect.height) * canvas.height;
+
+    const halfSize = getActiveWorldHalfSize();
+    const worldSpan = halfSize * 2;
+    const viewSpan = worldSpan / Math.max(1, expandedZoom);
+    const halfView = viewSpan / 2;
+    const maxCenter = Math.max(0, halfSize - halfView);
+    const obs = gameRefs.playerPosition;
+    const viewCenterX = expandedZoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.x));
+    const viewCenterZ = expandedZoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.z));
+
+    let best: MapPoiItem | null = null;
+    let bestDistPx = 28;
+    for (const poi of latestPoisRef.current) {
+      const mx = ((poi.x - (viewCenterX - halfView)) / viewSpan) * canvas.width;
+      const mz = ((poi.z - (viewCenterZ - halfView)) / viewSpan) * canvas.height;
+      const d = Math.hypot(mx - clickX, mz - clickY);
+      if (d < bestDistPx) {
+        bestDistPx = d;
+        best = poi;
+      }
+    }
+    setSelectedPoi(best);
+  };
+
+  const selectedDistM = selectedPoi
+    ? Math.round(
+        Math.hypot(
+          selectedPoi.x - gameRefs.playerPosition.x,
+          selectedPoi.z - gameRefs.playerPosition.z
+        )
+      )
+    : 0;
 
   return (
-    <div
-      data-tour="minimap"
-      className="relative rounded-xl overflow-hidden border-2 border-amber-500/45 bg-stone-950/80 shadow-lg"
-    >
-      <canvas ref={canvasRef} width={size} height={size} className="block" />
-      <div className="absolute bottom-0.5 right-1 text-[8px] font-bold text-amber-200/80 tracking-widest">
-        N ↑
+    <>
+      <div
+        data-tour="minimap"
+        className="relative rounded-xl overflow-hidden border-2 border-amber-500/55 bg-stone-950/90 shadow-xl pointer-events-auto group"
+      >
+        <canvas
+          ref={canvasRef}
+          width={size}
+          height={size}
+          onClick={() => {
+            setExpanded(true);
+            setSelectedPoi(null);
+          }}
+          title={tr(language, 'Nhấn để phóng to bản đồ [M]', 'Click to expand map [M]')}
+          className="block cursor-pointer"
+        />
+
+        {/* Top-left quick Zoom -/+ controls */}
+        <div className="absolute top-1 left-1 flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setZoomIdx((i) => Math.max(0, i - 1));
+            }}
+            disabled={zoomIdx === 0}
+            title={tr(language, 'Thu nhỏ', 'Zoom Out')}
+            className="w-4 h-4 rounded bg-stone-950/85 hover:bg-stone-800 disabled:opacity-35 border border-amber-500/40 flex items-center justify-center text-amber-200"
+          >
+            <ZoomOut className="w-2.5 h-2.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setZoomIdx((i) => Math.min(MINIMAP_ZOOM_STEPS.length - 1, i + 1));
+            }}
+            disabled={zoomIdx === MINIMAP_ZOOM_STEPS.length - 1}
+            title={tr(language, 'Phóng to', 'Zoom In')}
+            className="w-4 h-4 rounded bg-stone-950/85 hover:bg-stone-800 disabled:opacity-35 border border-amber-500/40 flex items-center justify-center text-amber-200"
+          >
+            <ZoomIn className="w-2.5 h-2.5" />
+          </button>
+        </div>
+
+        {/* Top-right Expand Full Map button */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(true);
+            setSelectedPoi(null);
+          }}
+          title={tr(language, 'Mở rộng bản đồ [M]', 'Expand World Map [M]')}
+          className="absolute top-1 right-1 w-4 h-4 rounded bg-stone-950/85 hover:bg-amber-600/80 border border-amber-400/50 flex items-center justify-center text-amber-200 hover:text-stone-950 transition"
+        >
+          <Maximize2 className="w-2.5 h-2.5" />
+        </button>
+
+        {/* Bottom-left zoom badge + Bottom-right compass */}
+        <div className="absolute bottom-0.5 left-1 text-[8px] font-mono font-bold text-amber-200/85 bg-stone-950/65 px-1 rounded">
+          {zoom}×
+        </div>
+        <div className="absolute bottom-0.5 right-1 text-[8px] font-bold text-amber-200/85 tracking-widest pointer-events-none">
+          N ↑
+        </div>
       </div>
-    </div>
+
+      {/* Expanded Interactive World Map Modal (labels shown; detail card opens ONLY on click!) */}
+      {expanded && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 pointer-events-auto"
+          onClick={() => {
+            setExpanded(false);
+            setSelectedPoi(null);
+          }}
+        >
+          <div
+            className="w-full max-w-xl rounded-2xl bg-stone-950/95 border-2 border-amber-500/55 shadow-[0_0_50px_rgba(245,158,11,0.22)] p-3.5 sm:p-4 text-stone-100 flex flex-col gap-3 max-h-[92dvh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Compass className="w-5 h-5 text-amber-300 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-display font-extrabold text-sm sm:text-base text-amber-200 truncate">
+                    {tr(language, 'BẢN ĐỒ THẾ GIỚI', 'WORLD MAP')}
+                  </h3>
+                  <p className="text-[10px] sm:text-[11px] text-stone-400">
+                    {tr(
+                      language,
+                      'Nhấn vào bất kỳ biểu tượng vị trí nào trên bản đồ để xem thông tin chi tiết',
+                      'Click any location icon on the map to inspect detailed info'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setExpandedZoomIdx((i) => Math.max(0, i - 1))}
+                  disabled={expandedZoomIdx === 0}
+                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-35 border border-stone-700 text-amber-200"
+                  title={tr(language, 'Thu nhỏ', 'Zoom Out')}
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <span className="font-mono text-xs font-bold text-amber-200 min-w-[34px] text-center">
+                  {expandedZoom}×
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedZoomIdx((i) => Math.min(MINIMAP_ZOOM_STEPS.length - 1, i + 1))
+                  }
+                  disabled={expandedZoomIdx === MINIMAP_ZOOM_STEPS.length - 1}
+                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-35 border border-stone-700 text-amber-200"
+                  title={tr(language, 'Phóng to', 'Zoom In')}
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpanded(false);
+                    setSelectedPoi(null);
+                  }}
+                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-rose-900/70 border border-stone-700 text-stone-300 hover:text-white ml-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive Map Canvas */}
+            <div className="relative mx-auto w-full max-w-[440px] aspect-square rounded-xl overflow-hidden border border-amber-500/40 bg-stone-900 shadow-inner">
+              <canvas
+                ref={expandedCanvasRef}
+                width={440}
+                height={440}
+                onClick={handleExpandedCanvasClick}
+                className="w-full h-full block cursor-crosshair"
+              />
+              <div className="absolute top-2 right-2.5 text-[10px] font-extrabold text-amber-200/85 bg-stone-950/75 px-1.5 py-0.5 rounded border border-amber-500/30 pointer-events-none">
+                {tr(language, 'BẮC ↑', 'N ↑')}
+              </div>
+
+              {/* Detail Info Card — ONLY shown when the user clicks a marker! */}
+              {selectedPoi && (
+                <div className="absolute bottom-2.5 left-2.5 right-2.5 rounded-xl bg-stone-950/95 border border-amber-400/65 p-3 shadow-2xl backdrop-blur-md">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <div
+                        className="w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 mt-0.5"
+                        style={{
+                          backgroundColor: `${selectedPoi.accentColor}22`,
+                          borderColor: `${selectedPoi.accentColor}88`,
+                        }}
+                      >
+                        <MapPin className="w-4 h-4" style={{ color: selectedPoi.accentColor }} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-extrabold text-stone-100 leading-tight">
+                          {selectedPoi.title}
+                        </div>
+                        <div className="text-[10px] text-amber-200/85 font-semibold mt-0.5">
+                          {selectedPoi.subtitle}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPoi(null)}
+                      className="p-1 rounded-md bg-stone-900 hover:bg-stone-800 text-stone-400 hover:text-white shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                    <span
+                      className="px-2 py-0.5 rounded-md border font-bold"
+                      style={{
+                        color: selectedPoi.accentColor,
+                        borderColor: `${selectedPoi.accentColor}66`,
+                        backgroundColor: `${selectedPoi.accentColor}1a`,
+                      }}
+                    >
+                      {selectedPoi.statusText}
+                    </span>
+                    {selectedPoi.kind !== 'PLAYER' && (
+                      <span className="text-stone-300">
+                        {tr(language, `Cách bạn ${selectedDistM}m`, `${selectedDistM}m away`)}
+                      </span>
+                    )}
+                    <span className="text-stone-500">
+                      ({Math.round(selectedPoi.x)}, {Math.round(selectedPoi.z)})
+                    </span>
+                  </div>
+
+                  <p className="mt-1.5 text-[11px] text-stone-300 leading-relaxed">
+                    {selectedPoi.detailText}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Compact Map Legend */}
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-stone-300 pt-1 border-t border-stone-800">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-yellow-300 ring-2 ring-sky-400 animate-pulse" />
+                {tr(language, 'Bạn (nhấp nháy)', 'You (blinking)')}
+              </span>
+              {mode === 'COOP' && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-emerald-300/60" />
+                  {tr(language, 'Đồng đội', 'Teammate')}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500 border border-yellow-300" />
+                {tr(language, 'Phòng Boss', 'Boss')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rotate-45 bg-sky-400 border border-white" />
+                {tr(language, 'Cổng Dịch Chuyển', 'Portal')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rotate-45 bg-orange-500 border border-yellow-200" />
+                {tr(language, 'Bàn Rèn Cổ', 'Forge')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-sky-300" />
+                {tr(language, 'Đền Gió', 'Wind Shrine')}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1675,7 +2330,9 @@ export function HUD() {
                 {/* HP Bar */}
                 <div className="flex items-center justify-between text-[11px] mb-0.5">
                   <span className="font-semibold text-stone-200 tracking-wide truncate">
-                    {mode === 'COOP' || mode === 'PVP' ? playerName : 'WARDEN'}
+                    {mode === 'COOP' || mode === 'PVP'
+                      ? playerName
+                      : tr(language, 'HIỆP SĨ RỪNG', 'WARDEN')}
                   </span>
                   <span
                     className={`font-mono font-bold shrink-0 ${hpTextColorCls} ${
@@ -1746,7 +2403,9 @@ export function HUD() {
                 <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
                   <Flame className="w-4 h-4 text-orange-400 fill-orange-400/40" />
                   <span>{player.embers}</span>
-                  <span className="text-stone-400 font-normal text-[11px]">Embers</span>
+                  <span className="text-stone-400 font-normal text-[11px]">
+                    {getCurrencyLabel(language)}
+                  </span>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-stone-300">
                   <span className="flex items-center gap-1">
@@ -1778,7 +2437,7 @@ export function HUD() {
                 <div className="flex items-center gap-1 min-w-0">
                   <Skull className="w-3 h-3 text-red-400 shrink-0" />
                   <span className="font-display text-[10px] font-bold tracking-wide text-amber-100 uppercase truncate">
-                    {contextualBoss.name}
+                    {getLocalizedBossName(contextualBoss.name, language)}
                   </span>
                 </div>
                 <span
@@ -2026,7 +2685,7 @@ export function HUD() {
                 <div className="flex items-center gap-2">
                   <Skull className="w-4 h-4 text-red-400" />
                   <span className="font-display text-sm sm:text-base font-bold tracking-wider text-amber-100 uppercase">
-                    {contextualBoss.name}
+                    {getLocalizedBossName(contextualBoss.name, language)}
                   </span>
                 </div>
                 <span
@@ -2036,7 +2695,9 @@ export function HUD() {
                       : 'bg-amber-500/20 border-amber-400/60 text-amber-200'
                   }`}
                 >
-                  {contextualBoss.phase === 2 ? 'Phase II • Enraged' : 'Phase I'}
+                  {contextualBoss.phase === 2
+                    ? tr(language, 'Giai đoạn II • Cuồng Nộ', 'Phase II • Enraged')
+                    : tr(language, 'Giai đoạn I', 'Phase I')}
                 </span>
               </div>
               <div className="w-full h-4 rounded-full bg-stone-900 border border-red-900/80 overflow-hidden relative">
@@ -2115,7 +2776,7 @@ export function HUD() {
                   title={
                     isPvp && !nearbyForge
                       ? tr(language, 'PvP: Lại gần Bàn Rèn Cổ để mở', 'PvP: Approach a Forge Altar to open')
-                      : tr(language, 'Bàn Rèn & Cửa hàng Embers', 'Forge & Embers Shop')
+                      : tr(language, 'Bàn Rèn & Cửa hàng Tàn Lửa', 'Forge & Embers Shop')
                   }
                   className={`pointer-events-auto relative p-2 rounded-xl bg-stone-950/88 active:scale-95 border text-amber-200 transition shadow-lg ${
                     isPvp && !nearbyForge
@@ -2219,11 +2880,15 @@ export function HUD() {
           <div className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-amber-950/90 via-amber-800/90 to-amber-950/90 border-2 border-amber-300 shadow-[0_0_30px_rgba(250,204,21,0.55)] text-center">
             <div className="flex items-center justify-center gap-2 font-display text-2xl font-extrabold text-amber-200 tracking-widest">
               <Sparkles className="w-6 h-6 text-amber-300" />
-              LEVEL UP! LV.{lastLevelReached}
+              {tr(language, `LÊN CẤP! CẤP ${lastLevelReached}`, `LEVEL UP! LV.${lastLevelReached}`)}
               <Sparkles className="w-6 h-6 text-amber-300" />
             </div>
             <div className="text-xs text-amber-100/90 font-medium">
-              +20 Max HP (Full Heal) • +4 Base ATK • +1 DEF
+              {tr(
+                language,
+                '+20 Máu tối đa (Hồi đầy) • +4 Sức đánh • +1 Giáp',
+                '+20 Max HP (Full Heal) • +4 Base ATK • +1 DEF'
+              )}
             </div>
           </div>
         </div>
@@ -2586,7 +3251,7 @@ export function HUD() {
                 data-tour="skill-melee"
                 className="relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden"
                 style={{ borderColor: meleeColor }}
-                title={`${getWeaponDisplayName(player.equippedMelee)} (+${player.equippedMelee.damageBonus} ATK)`}
+                title={`${getWeaponDisplayName(player.equippedMelee, language)} (+${player.equippedMelee.damageBonus} ATK)`}
               >
                 <DesktopMeleeLiveOverlay />
                 <Sword className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
@@ -2606,7 +3271,7 @@ export function HUD() {
                 data-tour="skill-bow"
                 className="relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden"
                 style={{ borderColor: bowColor }}
-                title={`${getWeaponDisplayName(player.equippedBow)} (+${player.equippedBow.damageBonus} ATK)`}
+                title={`${getWeaponDisplayName(player.equippedBow, language)} (+${player.equippedBow.damageBonus} ATK)`}
               >
                 {bowShotCdPct > 0 && (
                   <div
@@ -2791,7 +3456,7 @@ export function HUD() {
                         'Chế độ PvP: Chỉ mở Cửa hàng khi đứng gần Bàn Rèn Cổ (phát sáng cam)!',
                         'PvP Rule: Walk up to a glowing Ancient Forge Altar to open the Shop!'
                       )
-                    : tr(language, 'Bàn Rèn Cổ & Cửa hàng Embers [B / F]', 'Ancient Forge & Embers Shop [B / F]')
+                    : tr(language, 'Bàn Rèn Cổ & Cửa hàng Tàn Lửa [B / F]', 'Ancient Forge & Embers Shop [B / F]')
                 }
               >
                 <Hammer className="w-4 h-4 xl:w-5 xl:h-5 text-orange-400" />
