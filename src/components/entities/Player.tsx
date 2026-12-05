@@ -1129,6 +1129,7 @@ export function Player() {
     const store = useGameStore.getState();
 
     // Sync local overhead Level & HP bar via direct DOM refs (zero React re-renders!)
+    // Always compare against actual DOM style so React re-renders (e.g. joining Co-op/PvP room) never hide the bar!
     if (overheadWrapRef.current) {
       const showOverhead =
         store.started &&
@@ -1137,24 +1138,27 @@ export function Player() {
         !store.pvpMatchEnded &&
         !store.gameOver &&
         store.playerState !== 'DEAD';
-      if (lastOverheadVisibleRef.current !== showOverhead) {
+      const desiredDisplay = showOverhead ? 'flex' : 'none';
+      if (overheadWrapRef.current.style.display !== desiredDisplay) {
         lastOverheadVisibleRef.current = showOverhead;
-        overheadWrapRef.current.style.display = showOverhead ? 'flex' : 'none';
+        overheadWrapRef.current.style.display = desiredDisplay;
       }
       if (showOverhead) {
         const pl = store.player;
-        if (overheadLvRef.current && pl.level !== lastOverheadLvRef.current) {
+        const lvTxt = `LV.${pl.level}`;
+        if (overheadLvRef.current && overheadLvRef.current.textContent !== lvTxt) {
           lastOverheadLvRef.current = pl.level;
-          overheadLvRef.current.textContent = `LV.${pl.level}`;
+          overheadLvRef.current.textContent = lvTxt;
         }
         const hpPct = Math.round(
           Math.max(0, Math.min(100, (pl.currentHp / Math.max(1, pl.maxHp)) * 100))
         );
         const isCriticalLow = hpPct <= 25 && pl.currentHp > 0;
         if (overheadHpBarRef.current) {
-          if (hpPct !== lastOverheadHpPctRef.current) {
+          const widthStr = `${hpPct}%`;
+          if (overheadHpBarRef.current.style.width !== widthStr) {
             lastOverheadHpPctRef.current = hpPct;
-            overheadHpBarRef.current.style.width = `${hpPct}%`;
+            overheadHpBarRef.current.style.width = widthStr;
           }
           const hpTone =
             hpPct <= 25
@@ -1164,12 +1168,16 @@ export function Player() {
               : hpPct <= 60
               ? 'linear-gradient(90deg, #d97706, #f59e0b, #facc15)'
               : 'linear-gradient(90deg, #059669, #10b981, #a3e635)';
-          if (hpTone !== lastOverheadHpToneRef.current) {
+          if (hpTone !== lastOverheadHpToneRef.current || !overheadHpBarRef.current.style.background) {
             lastOverheadHpToneRef.current = hpTone;
             overheadHpBarRef.current.style.background = hpTone;
           }
         }
-        if (isCriticalLow !== lastOverheadLowHpRef.current) {
+        const warnDisplay = isCriticalLow ? 'inline-flex' : 'none';
+        if (
+          isCriticalLow !== lastOverheadLowHpRef.current ||
+          (overheadLowHpWarnRef.current && overheadLowHpWarnRef.current.style.display !== warnDisplay)
+        ) {
           lastOverheadLowHpRef.current = isCriticalLow;
           if (overheadHpBarRef.current) {
             overheadHpBarRef.current.classList.toggle('animate-hp-critical', isCriticalLow);
@@ -1183,12 +1191,16 @@ export function Player() {
               : '';
           }
           if (overheadLowHpWarnRef.current) {
-            overheadLowHpWarnRef.current.style.display = isCriticalLow ? 'inline-flex' : 'none';
+            overheadLowHpWarnRef.current.style.display = warnDisplay;
+            const warnLabel = store.language === 'en' ? '⚠ LOW HP' : '⚠ MÁU THẤP';
+            if (overheadLowHpWarnRef.current.textContent !== warnLabel) {
+              overheadLowHpWarnRef.current.textContent = warnLabel;
+            }
           }
         }
         if (overheadHpTextRef.current) {
           const hpTxt = `${Math.max(0, Math.ceil(pl.currentHp))}/${pl.maxHp}`;
-          if (hpTxt !== lastOverheadHpTextRef.current) {
+          if (overheadHpTextRef.current.textContent !== hpTxt) {
             lastOverheadHpTextRef.current = hpTxt;
             overheadHpTextRef.current.textContent = hpTxt;
           }
@@ -1197,9 +1209,10 @@ export function Player() {
           const expPct = Math.round(
             Math.max(0, Math.min(100, (pl.exp / Math.max(1, pl.expToNextLevel)) * 100))
           );
-          if (expPct !== lastOverheadExpPctRef.current) {
+          const expWidth = `${expPct}%`;
+          if (overheadExpBarRef.current.style.width !== expWidth) {
             lastOverheadExpPctRef.current = expPct;
-            overheadExpBarRef.current.style.width = `${expPct}%`;
+            overheadExpBarRef.current.style.width = expWidth;
           }
         }
       }
@@ -1891,7 +1904,7 @@ export function Player() {
           animInputRef={animInputRef}
         />
 
-        {/* Local Player Overhead Level, HP & EXP Micro-Bar (anchored strictly ABOVE head so it never occludes character on mobile) */}
+        {/* Local Player Overhead Level, HP & EXP Micro-Bar (anchored strictly ABOVE head; no inline style resets on re-render!) */}
         <Html
           position={[0, IS_MOBILE_TOUCH ? 2.75 : 2.55, 0]}
           center
@@ -1900,20 +1913,17 @@ export function Player() {
         >
           <div
             ref={overheadWrapRef}
-            style={{ display: 'none' }}
             className={`flex flex-col items-center gap-0.5 select-none -translate-y-1/2 ${
               IS_MOBILE_TOUCH ? 'pb-2.5' : 'pb-1.5'
             }`}
           >
             <div
               ref={overheadLowHpWarnRef}
-              style={{ display: 'none' }}
-              className={`items-center gap-0.5 rounded-full bg-red-600/95 border border-rose-200 font-extrabold text-white whitespace-nowrap animate-hp-critical shadow-[0_0_8px_rgba(239,68,68,0.9)] ${
+              className={`hidden items-center gap-0.5 rounded-full bg-red-600/95 border border-rose-200 font-extrabold text-white whitespace-nowrap animate-hp-critical shadow-[0_0_8px_rgba(239,68,68,0.9)] ${
                 IS_MOBILE_TOUCH ? 'px-1 py-0 text-[7px] leading-tight' : 'px-1.5 py-0.5 text-[8px] leading-none'
               }`}
             >
-              <span>⚠</span>
-              <span>LOW HP</span>
+              ⚠ MÁU THẤP
             </div>
             <div
               className={`flex items-center rounded bg-stone-950/82 border border-amber-400/45 leading-none whitespace-nowrap shadow ${
@@ -1935,11 +1945,7 @@ export function Player() {
             >
               <div
                 ref={overheadHpBarRef}
-                className="h-full transition-[width] duration-75"
-                style={{
-                  width: '100%',
-                  background: 'linear-gradient(90deg, #059669, #10b981, #a3e635)',
-                }}
+                className="h-full w-full transition-[width] duration-75 bg-emerald-500"
               />
             </div>
             <div
@@ -1949,8 +1955,7 @@ export function Player() {
             >
               <div
                 ref={overheadExpBarRef}
-                className="h-full bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-[width] duration-150"
-                style={{ width: '0%' }}
+                className="h-full w-0 bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-[width] duration-150"
               />
             </div>
           </div>

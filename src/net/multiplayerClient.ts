@@ -15,7 +15,13 @@ import { sanitizeDifficultyConfig } from '../data/difficulty';
 import { gameRefs } from '../store/gameRefs';
 import { useGameStore } from '../store/useGameStore';
 import { isPointInBossArena, isPointInSpecificBossArena, PLAYER_SPAWN } from '../data/worldLayout';
-import { clearLocalAuthSession, getOrCreateProfileId, getStoredAuthToken } from './dbClient';
+import {
+  clearLocalAuthSession,
+  getOrCreateProfileId,
+  getStoredAuthToken,
+  OpenWorldSaveData,
+  SavedPlayerProgress,
+} from './dbClient';
 import { applyLiveGameConfig } from '../data/gameConfig';
 import { applyAssetManifest } from '../store/useAssetStore';
 import { AssetOverrideEntry } from '../data/assetCatalog';
@@ -243,8 +249,24 @@ class MultiplayerClient {
     useGameStore.getState().leaveCoopRoom();
   }
 
-  public startRoomGame(): void {
-    this.sendRaw({ type: 'START_GAME' });
+  public startRoomGame(resumeSave?: OpenWorldSaveData | null): void {
+    this.sendRaw(resumeSave ? { type: 'START_GAME', resumeSave } : { type: 'START_GAME' });
+  }
+
+  public sendPlayerProgressSnapshot(snapshot: SavedPlayerProgress): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.ws.bufferedAmount > 48 * 1024) return;
+    this.ws.send(JSON.stringify({ type: 'PLAYER_PROGRESS_SNAPSHOT', snapshot }));
+  }
+
+  public requestCoopSave(payload: {
+    snapshot: SavedPlayerProgress;
+    unlockedPortals: string[];
+    chestOpened: boolean;
+    silent?: boolean;
+  }): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'REQUEST_COOP_SAVE', ...payload }));
   }
 
   public sendPvpEliminated(
@@ -517,12 +539,26 @@ class MultiplayerClient {
         // Co-op drop-in join if already started
         if (room.started && roomMode === 'COOP' && !store.started) {
           const initialSim = (msg.initialSim as Record<string, unknown> | undefined) ?? null;
+          const resumedPlayer = (msg.resumedPlayer as SavedPlayerProgress | null | undefined) ?? null;
+          const resumedWorld =
+            (msg.resumedWorld as {
+              defeatedBossIds?: string[];
+              unlockedPortals?: string[];
+              chestOpened?: boolean;
+              shrineLit?: boolean;
+            } | null | undefined) ?? null;
+          const mySpawn =
+            resumedPlayer?.playerPos && resumedPlayer.playerPos.length >= 3
+              ? resumedPlayer.playerPos
+              : myId
+              ? room.spawns?.[myId]
+              : undefined;
           gameRefs.serverAuthoritativeSim = Boolean(msg.serverAuthoritative || initialSim);
           void store
             .launchWithGeneratedMap(
               'COOP',
               room.mapSeed,
-              undefined,
+              mySpawn,
               undefined,
               room.players.length,
               undefined,
@@ -531,6 +567,9 @@ class MultiplayerClient {
             .then(() => {
               if (initialSim) {
                 useGameStore.getState().applyInitialServerSim(initialSim);
+              }
+              if (resumedPlayer || resumedWorld) {
+                useGameStore.getState().applyCoopResumedState(resumedPlayer, resumedWorld);
               }
             });
         }
@@ -553,12 +592,21 @@ class MultiplayerClient {
 
       case 'PLAYER_JOINED': {
         const room = msg.room as RoomSnapshot;
+        const lang = store.language;
+        const joinedName = String(msg.playerName ?? 'Warden');
         this.syncRoomPlayers(room, store.myPlayerId);
+        const joinNotice =
+          lang === 'en'
+            ? `✨ ${joinedName} joined the room (${room.players.length}/${room.maxPlayers})`
+            : `✨ ${joinedName} đã vào phòng (${room.players.length}/${room.maxPlayers})`;
         store.setMultiplayerPatch({
           roomPlayers: room.players,
           isHost: room.hostId === store.myPlayerId,
-          roomNotice: `${String(msg.playerName ?? 'Warden')} đã vào phòng (${room.players.length}/${room.maxPlayers})`,
+          roomNotice: joinNotice,
         });
+        if (store.started) {
+          store.showEventBanner(joinNotice, 3400);
+        }
         if (room.hostId === store.myPlayerId && store.started) {
           useGameStore.getState().syncEnemiesToTotalPlayerLevel();
         }
@@ -567,26 +615,75 @@ class MultiplayerClient {
 
       case 'PLAYER_LEFT': {
         const room = msg.room as RoomSnapshot;
+        const lang = store.language;
         const leftId = String(msg.playerId ?? '');
         const leftName = String(msg.playerName ?? 'Warden');
         const reason = String(msg.reason ?? 'LEAVE');
+        const isDisconnect = reason === 'DISCONNECT';
+        const isPvpRoom = (msg.roomMode ?? room.roomMode) === 'PVP';
+        const wasInMatch = Boolean(msg.wasInMatch ?? store.started);
+        const aliveCount =
+          typeof msg.aliveCount === 'number'
+            ? msg.aliveCount
+            : room.players.filter((p) => p.alive).length;
+        const newHostName = String(msg.newHostName ?? 'Warden');
+
         gameRefs.remotePlayers.delete(leftId);
         this.syncRoomPlayers(room, store.myPlayerId);
         const nowHost = room.hostId === store.myPlayerId;
-        const actionLabel = reason === 'DISCONNECT' ? 'đã mất kết nối' : 'đã rời phòng';
-        const notice = msg.hostChanged
-          ? `${leftName} ${actionLabel} • ${nowHost ? 'Bạn trở thành Chủ phòng!' : 'Đã chuyển Chủ phòng'}`
-          : `${leftName} ${actionLabel} (${room.players.length}/${room.maxPlayers})`;
+        const icon = isDisconnect ? '📡' : '🚪';
+
+        const actionLabel =
+          lang === 'en'
+            ? isDisconnect
+              ? 'disconnected'
+              : isPvpRoom && wasInMatch
+              ? 'left the PvP match'
+              : 'left the room'
+            : isDisconnect
+            ? 'đã mất kết nối'
+            : isPvpRoom && wasInMatch
+            ? 'đã rời trận PvP'
+            : 'đã rời phòng';
+
+        const countSuffix =
+          isPvpRoom && wasInMatch
+            ? lang === 'en'
+              ? `• ${aliveCount} alive`
+              : `• Còn ${aliveCount} người sống sót`
+            : `(${room.players.length}/${room.maxPlayers})`;
+
+        const hostSuffix = msg.hostChanged
+          ? lang === 'en'
+            ? nowHost
+              ? ' • 👑 You are now the Host!'
+              : ` • 👑 ${newHostName} is now Host`
+            : nowHost
+            ? ' • 👑 Bạn trở thành Chủ phòng!'
+            : ` • 👑 ${newHostName} trở thành Chủ phòng`
+          : '';
+
+        const notice = `${icon} ${leftName} ${actionLabel} ${countSuffix}${hostSuffix}`;
+
         store.setMultiplayerPatch({
           roomPlayers: room.players,
           isHost: nowHost,
           roomNotice: notice,
         });
         if (store.started) {
-          store.showEventBanner(
-            reason === 'DISCONNECT' ? `⚠️ ${notice}` : `🚪 ${notice}`,
-            4200
-          );
+          store.showEventBanner(notice, 5000);
+          if (isPvpRoom) {
+            useGameStore.setState((s) => ({
+              killFeed: [
+                {
+                  id: `left-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  text: notice,
+                  createdAt: performance.now(),
+                },
+                ...s.killFeed,
+              ].slice(0, 6),
+            }));
+          }
         }
         if (nowHost && store.started) {
           useGameStore.getState().syncEnemiesToTotalPlayerLevel();
@@ -632,6 +729,34 @@ class MultiplayerClient {
         const mySpawn = store.myPlayerId ? room.spawns?.[store.myPlayerId] : undefined;
         const allSpawns = room.spawns ? Object.values(room.spawns) : [];
         const initialSim = (msg.initialSim as Record<string, unknown> | undefined) ?? null;
+        const resumedPlayersMap =
+          (msg.resumedPlayers as Record<string, SavedPlayerProgress> | null | undefined) ?? null;
+        const resumedWorld =
+          (msg.resumedWorld as {
+            defeatedBossIds?: string[];
+            unlockedPortals?: string[];
+            chestOpened?: boolean;
+            shrineLit?: boolean;
+          } | null | undefined) ?? null;
+
+        // Pre-position remote teammates to their exact saved positions/stats when resuming Co-op
+        if (resumedPlayersMap) {
+          for (const [pid, sp] of Object.entries(resumedPlayersMap)) {
+            if (pid === store.myPlayerId) continue;
+            const rp = gameRefs.remotePlayers.get(pid);
+            if (rp && Array.isArray(sp.playerPos) && sp.playerPos.length >= 3) {
+              rp.currentPos.set(sp.playerPos[0], 0, sp.playerPos[2]);
+              rp.targetPos.set(sp.playerPos[0], 0, sp.playerPos[2]);
+              rp.currentYaw = Number(sp.yaw) || 0;
+              rp.targetYaw = Number(sp.yaw) || 0;
+              rp.hp = Number(sp.currentHp) || rp.hp;
+              rp.maxHp = Number(sp.maxHp) || rp.maxHp;
+              rp.level = Number(sp.level) || rp.level;
+              rp.cloakColor = sp.cloakColor || rp.cloakColor;
+            }
+          }
+        }
+
         gameRefs.serverAuthoritativeSim = Boolean(msg.serverAuthoritative || initialSim);
         void store
           .launchWithGeneratedMap(
@@ -647,7 +772,48 @@ class MultiplayerClient {
             if (initialSim) {
               useGameStore.getState().applyInitialServerSim(initialSim);
             }
+            const mySaved =
+              resumedPlayersMap && store.myPlayerId
+                ? resumedPlayersMap[store.myPlayerId] ?? null
+                : null;
+            if (mySaved || resumedWorld) {
+              useGameStore.getState().applyCoopResumedState(mySaved, resumedWorld);
+            }
           });
+        break;
+      }
+
+      case 'COOP_PROGRESS_SAVED': {
+        const ok = Boolean(msg.ok);
+        const silent = Boolean(msg.silent);
+        const savedAt = msg.savedAt ? String(msg.savedAt) : new Date().toISOString();
+        const savedBy = String(msg.savedBy ?? 'Host');
+        const playerCount = Number(msg.playerCount ?? 1);
+        useGameStore.setState({
+          isSavingProgress: false,
+          ...(ok ? { lastSavedAt: savedAt } : {}),
+        });
+        if (!silent) {
+          const lang = useGameStore.getState().language;
+          if (ok) {
+            useGameStore.getState().showEventBanner(
+              lang === 'en'
+                ? `💾 Co-op progress saved by ${savedBy} (${playerCount} players)!`
+                : `💾 ${savedBy} đã lưu tiến trình Co-op (toàn bộ ${playerCount} người chơi)!`,
+              3200
+            );
+          } else {
+            useGameStore.getState().showEventBanner(
+              String(
+                msg.error ||
+                  (lang === 'en'
+                    ? '⚠️ Failed to save Co-op progress'
+                    : '⚠️ Không thể lưu tiến trình Co-op')
+              ),
+              3200
+            );
+          }
+        }
         break;
       }
 

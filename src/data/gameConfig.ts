@@ -7,6 +7,11 @@ export interface GameBalanceConfig {
   map: {
     baseHalfSize: number;
     halfSizePerPlayer: number;
+    soloHalfSize: number;
+    coopBaseHalfSize: number;
+    coopHalfSizePerPlayer: number;
+    soloBossCount: number;
+    coopBossCount: number;
   };
   mobs: {
     soloCount: number;
@@ -77,6 +82,11 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
   map: {
     baseHalfSize: 48,
     halfSizePerPlayer: 8,
+    soloHalfSize: 108,
+    coopBaseHalfSize: 108,
+    coopHalfSizePerPlayer: 8,
+    soloBossCount: 5,
+    coopBossCount: 5,
   },
   mobs: {
     soloCount: 22,
@@ -178,6 +188,16 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
     map: {
       baseHalfSize: clampInt(map.baseHalfSize, d.map.baseHalfSize, 32, 96),
       halfSizePerPlayer: clampInt(map.halfSizePerPlayer, d.map.halfSizePerPlayer, 0, 20),
+      soloHalfSize: clampInt(map.soloHalfSize, d.map.soloHalfSize, 48, 180),
+      coopBaseHalfSize: clampInt(map.coopBaseHalfSize, d.map.coopBaseHalfSize, 48, 180),
+      coopHalfSizePerPlayer: clampInt(
+        map.coopHalfSizePerPlayer,
+        d.map.coopHalfSizePerPlayer,
+        0,
+        24
+      ),
+      soloBossCount: clampInt(map.soloBossCount, d.map.soloBossCount, 1, 5),
+      coopBossCount: clampInt(map.coopBossCount, d.map.coopBossCount, 1, 5),
     },
     mobs: {
       soloCount: clampInt(mobs.soloCount, d.mobs.soloCount, 0, 80),

@@ -24,6 +24,7 @@ import {
   getDbStatus,
   getLeaderboard,
   getPlayerOpenWorldSave,
+  getPlayerOpenWorldSaves,
   getPlayerProfile,
   getRecentMatches,
   getUserBySessionToken,
@@ -100,13 +101,16 @@ function randomMapSeed(previousSeed = 0) {
 }
 
 function getWorldHalfSizeForPlayers(playerCount, roomMode = 'COOP') {
-  const cfg = getActiveGameConfig();
+  const cfg = getActiveGameConfig().map;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
   if (roomMode === 'PVP') {
-    return cfg.map.baseHalfSize + (clamped - 1) * cfg.map.halfSizePerPlayer;
+    return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
   }
-  // Open World mode exclusively for Co-op (108m..140m halfSize = 216x216m..280x280m)
-  return Math.max(108, cfg.map.baseHalfSize * 2 + (clamped - 1) * cfg.map.halfSizePerPlayer);
+  // Open World Co-op uses admin-configurable coopBaseHalfSize + coopHalfSizePerPlayer
+  return Math.max(
+    48,
+    Math.min(240, cfg.coopBaseHalfSize + (clamped - 1) * cfg.coopHalfSizePerPlayer)
+  );
 }
 
 const DIFFICULTY_PRESETS = {
@@ -760,6 +764,7 @@ export function startMultiplayerServer(port = PORT) {
 
     const leavingName = leaving?.name ?? 'Warden';
     const nextHostName = room.players.get(room.hostId)?.name ?? 'Warden';
+    const aliveRemaining = Array.from(room.players.values()).filter((p) => p.alive).length;
     syncActiveRoomToDb(room);
 
     broadcastRoom(room, {
@@ -767,6 +772,11 @@ export function startMultiplayerServer(port = PORT) {
       playerId: client.id,
       playerName: leavingName,
       reason,
+      roomMode: room.roomMode,
+      wasInMatch: Boolean(room.started),
+      remainingCount: room.players.size,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      aliveCount: aliveRemaining,
       room: serializeRoom(room),
       hostChanged,
       newHostId: room.hostId,
@@ -774,14 +784,16 @@ export function startMultiplayerServer(port = PORT) {
     });
 
     // Also broadcast a clear room-wide system notice in Chat so nobody misses disconnects/leaves
+    const pvpSuffix =
+      room.roomMode === 'PVP' && room.started ? ` (Còn ${aliveRemaining} người sống sót)` : '';
     const sysText =
       reason === 'DISCONNECT'
         ? hostChanged
-          ? `⚠️ ${leavingName} đã mất kết nối! ${nextHostName} trở thành Chủ phòng mới.`
-          : `⚠️ ${leavingName} đã mất kết nối khỏi phòng.`
+          ? `📡 ${leavingName} đã mất kết nối${pvpSuffix}! 👑 ${nextHostName} trở thành Chủ phòng mới.`
+          : `📡 ${leavingName} đã mất kết nối khỏi phòng${pvpSuffix}.`
         : hostChanged
-        ? `🚪 ${leavingName} đã rời phòng. ${nextHostName} trở thành Chủ phòng mới.`
-        : `🚪 ${leavingName} đã rời phòng.`;
+        ? `🚪 ${leavingName} đã rời phòng${pvpSuffix}. 👑 ${nextHostName} trở thành Chủ phòng mới.`
+        : `🚪 ${leavingName} đã rời phòng${pvpSuffix}.`;
     broadcastRoom(room, {
       type: 'CHAT_MESSAGE',
       id: `sys-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1335,7 +1347,7 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
-    // 5b. Registered Player Open World Progress Save / Load / Reset (Solo & Co-op)
+    // 5b. Registered Player Open World Progress Save / Load / Reset (Separate Solo & Co-op slots)
     if (pathname === '/api/progress' && req.method === 'GET') {
       const token = extractBearerToken(req);
       const authUser = token ? await getUserBySessionToken(token) : null;
@@ -1346,8 +1358,10 @@ export function startMultiplayerServer(port = PORT) {
         });
         return;
       }
-      const save = await getPlayerOpenWorldSave(authUser.profileId);
-      sendHttpJson(res, 200, { ok: true, save });
+      const saves = await getPlayerOpenWorldSaves(authUser.profileId);
+      const requestedMode = (urlObj.searchParams.get('mode') || '').toUpperCase();
+      const singleSave = requestedMode === 'COOP' ? saves.coop : saves.solo;
+      sendHttpJson(res, 200, { ok: true, saves, save: singleSave });
       return;
     }
 
@@ -1362,8 +1376,11 @@ export function startMultiplayerServer(port = PORT) {
         return;
       }
       try {
-        const body = await readJsonBody(req, 48 * 1024);
-        const result = await upsertPlayerOpenWorldSave(authUser.profileId, body.save ?? body);
+        const body = await readJsonBody(req, 160 * 1024);
+        const rawSave = body.save ?? body;
+        const mode =
+          String(body.mode || rawSave?.mode || 'SOLO').toUpperCase() === 'COOP' ? 'COOP' : 'SOLO';
+        const result = await upsertPlayerOpenWorldSave(authUser.profileId, rawSave, mode);
         sendHttpJson(res, result.ok ? 200 : 400, result);
       } catch (err) {
         sendHttpJson(res, 400, { ok: false, error: err.message });
@@ -1381,7 +1398,17 @@ export function startMultiplayerServer(port = PORT) {
         sendHttpJson(res, 401, { ok: false, error: 'Chưa đăng nhập tài khoản.' });
         return;
       }
-      const result = await deletePlayerOpenWorldSave(authUser.profileId);
+      let mode = (urlObj.searchParams.get('mode') || '').toUpperCase();
+      if (!mode && req.method === 'POST') {
+        try {
+          const body = await readJsonBody(req, 4096);
+          mode = String(body?.mode || 'SOLO').toUpperCase();
+        } catch {
+          mode = 'SOLO';
+        }
+      }
+      const normalizedMode = mode === 'COOP' ? 'COOP' : mode === 'ALL' ? 'ALL' : 'SOLO';
+      const result = await deletePlayerOpenWorldSave(authUser.profileId, normalizedMode);
       sendHttpJson(res, result.ok ? 200 : 400, result);
       return;
     }
@@ -1667,7 +1694,10 @@ export function startMultiplayerServer(port = PORT) {
               }
               client.profileId = authUser.profileId;
               const m = room.players.get(client.id);
-              if (m) m.profileId = authUser.profileId;
+              if (m) {
+                m.profileId = authUser.profileId;
+                m.isRegistered = Boolean(authUser.isRegistered);
+              }
             });
           } else if (profileId) {
             void isProfileLocked(profileId).then(({ locked, reason }) => {
@@ -1765,7 +1795,10 @@ export function startMultiplayerServer(port = PORT) {
               }
               client.profileId = authUser.profileId;
               const m = room.players.get(client.id);
-              if (m) m.profileId = authUser.profileId;
+              if (m) {
+                m.profileId = authUser.profileId;
+                m.isRegistered = Boolean(authUser.isRegistered);
+              }
             });
           } else if (profileId) {
             void isProfileLocked(profileId).then(({ locked, reason }) => {
@@ -1782,12 +1815,51 @@ export function startMultiplayerServer(port = PORT) {
             });
           }
 
+          // If joining a resumed Co-op room mid-match, match this player to their saved snapshot
+          let lateResumedPlayer = null;
+          let lateResumedWorld = null;
+          if (room.started && room.roomMode === 'COOP' && room.resumedCoopSave) {
+            const savedList = Array.isArray(room.resumedCoopSave.players)
+              ? room.resumedCoopSave.players
+              : [];
+            lateResumedPlayer =
+              savedList.find((sp) => profileId && sp.profileId === profileId) ||
+              savedList.find(
+                (sp) => sp.name && sp.name.toLowerCase() === name.toLowerCase()
+              ) ||
+              null;
+            if (lateResumedPlayer) {
+              const m = room.players.get(client.id);
+              if (m) {
+                m.progressSnapshot = lateResumedPlayer;
+                m.level = Math.max(1, Number(lateResumedPlayer.level) || 1);
+                m.hp = Math.max(1, Number(lateResumedPlayer.currentHp) || joinBaseHp);
+                m.maxHp = Math.max(80, Number(lateResumedPlayer.maxHp) || joinBaseHp);
+                if (Array.isArray(lateResumedPlayer.playerPos) && lateResumedPlayer.playerPos.length >= 3) {
+                  m.x = Number(lateResumedPlayer.playerPos[0]) || 0;
+                  m.z = Number(lateResumedPlayer.playerPos[2]) || 29;
+                  room.spawns[client.id] = [m.x, 1.35, m.z];
+                }
+              }
+            }
+            lateResumedWorld = {
+              defeatedBossIds: room.sim
+                ? room.sim.bosses.filter((b) => b.defeated).map((b) => b.id)
+                : room.resumedCoopSave.defeatedBossIds || [],
+              unlockedPortals: room.resumedCoopSave.unlockedPortals || [],
+              chestOpened: room.sim ? room.sim.chestOpened : Boolean(room.resumedCoopSave.chestOpened),
+              shrineLit: room.sim ? room.sim.shrineLit : Boolean(room.resumedCoopSave.shrineLit),
+            };
+          }
+
           const serialized = serializeRoom(room);
           sendJson(ws, {
             type: 'ROOM_JOINED',
             playerId: client.id,
             room: serialized,
             initialSim: room.sim ? room.sim.getInitialRosterPayload() : null,
+            resumedPlayer: lateResumedPlayer,
+            resumedWorld: lateResumedWorld,
           });
           if (room.sim) {
             room.sim.syncEnemiesToTotalPlayerLevel();
@@ -1840,22 +1912,106 @@ export function startMultiplayerServer(port = PORT) {
             break;
           }
 
+          const resumeSave =
+            room.roomMode === 'COOP' && msg.resumeSave && typeof msg.resumeSave === 'object'
+              ? msg.resumeSave
+              : null;
+
           room.started = true;
           room.matchEnded = false;
           room.matchRecorded = false;
           room.matchStartedAt = now;
           room.lastActivityAt = now;
           room.initialPlayerCount = room.players.size;
-          room.worldHalfSize = getWorldHalfSizeForPlayers(room.players.size, room.roomMode);
-          room.mapSeed = randomMapSeed(room.mapSeed);
+          room.resumedCoopSave = resumeSave;
+
+          if (resumeSave) {
+            if (resumeSave.difficultyPreset && DIFFICULTY_PRESETS[resumeSave.difficultyPreset]) {
+              room.difficultyConfig = { ...DIFFICULTY_PRESETS[resumeSave.difficultyPreset] };
+            }
+            const savedHalf = Number(resumeSave.worldHalfSize);
+            room.worldHalfSize =
+              Number.isFinite(savedHalf) && savedHalf >= 48 && savedHalf <= 240
+                ? Math.round(savedHalf)
+                : getWorldHalfSizeForPlayers(room.players.size, room.roomMode);
+            const savedSeed = Number(resumeSave.worldSeed);
+            room.mapSeed =
+              Number.isFinite(savedSeed) && savedSeed > 0
+                ? Math.round(savedSeed)
+                : randomMapSeed(room.mapSeed);
+          } else {
+            room.worldHalfSize = getWorldHalfSizeForPlayers(room.players.size, room.roomMode);
+            room.mapSeed = randomMapSeed(room.mapSeed);
+          }
           markRoomListDirty();
           syncActiveRoomToDb(room);
 
+          const resumedPlayers = {};
+          const savedRoster = Array.isArray(resumeSave?.players) ? resumeSave.players : [];
+          const usedSavedIndices = new Set();
+
+          const matchSavedPlayer = (p) => {
+            if (!resumeSave) return null;
+            // 1. Exact profileId match
+            if (p.profileId) {
+              const idx = savedRoster.findIndex(
+                (sp, i) => !usedSavedIndices.has(i) && sp.profileId === p.profileId
+              );
+              if (idx >= 0) {
+                usedSavedIndices.add(idx);
+                return savedRoster[idx];
+              }
+            }
+            // 2. Case-insensitive name match
+            const lowerName = (p.name || '').trim().toLowerCase();
+            if (lowerName) {
+              const idx = savedRoster.findIndex(
+                (sp, i) =>
+                  !usedSavedIndices.has(i) && (sp.name || '').trim().toLowerCase() === lowerName
+              );
+              if (idx >= 0) {
+                usedSavedIndices.add(idx);
+                return savedRoster[idx];
+              }
+            }
+            // 3. Fallback for host if legacy save had no players[] array
+            if (p.id === room.hostId && savedRoster.length === 0) {
+              return {
+                profileId: p.profileId || '',
+                name: p.name,
+                cloakColor: p.cloakColor,
+                playerPos: resumeSave.playerPos || [0, 1.35, 29],
+                yaw: Number(resumeSave.yaw) || 0,
+                level: resumeSave.level || 1,
+                exp: resumeSave.exp || 0,
+                maxHp: resumeSave.maxHp || 100,
+                currentHp: resumeSave.currentHp || 100,
+                baseAttack: resumeSave.baseAttack || 15,
+                defense: resumeSave.defense || 2,
+                moveSpeed: resumeSave.moveSpeed || 6,
+                critChance: resumeSave.critChance ?? 0.1,
+                critMultiplier: resumeSave.critMultiplier ?? 1.5,
+                embers: resumeSave.embers || 0,
+                potions: resumeSave.potions ?? 2,
+                arrows: resumeSave.arrows ?? 18,
+                maxArrows: resumeSave.maxArrows ?? 30,
+                torches: resumeSave.torches ?? 1,
+                tacticalItems: resumeSave.tacticalItems || [],
+                perks: resumeSave.perks || [],
+                equippedMelee: resumeSave.equippedMelee,
+                equippedBow: resumeSave.equippedBow,
+                inventory: resumeSave.inventory || [],
+              };
+            }
+            return null;
+          };
+
           for (const p of room.players.values()) {
+            const matched = matchSavedPlayer(p);
             p.alive = true;
-            p.hp = 100;
-            p.maxHp = 100;
-            p.level = 1;
+            p.hp = matched ? Math.max(1, Math.round(Number(matched.currentHp) || 100)) : 100;
+            p.maxHp = matched ? Math.max(80, Math.round(Number(matched.maxHp) || 100)) : 100;
+            p.level = matched ? Math.max(1, Math.round(Number(matched.level) || 1)) : 1;
             p.kills = 0;
             p.deaths = 0;
             p.assists = 0;
@@ -1866,6 +2022,10 @@ export function startMultiplayerServer(port = PORT) {
             p.healingDone = 0;
             p.deathCause = null;
             p.recentDamagers.clear();
+            if (matched) {
+              p.progressSnapshot = matched;
+              resumedPlayers[p.id] = matched;
+            }
           }
 
           if (room.roomMode === 'PVP') {
@@ -1880,13 +2040,27 @@ export function startMultiplayerServer(port = PORT) {
           } else {
             room.spawns = {};
             room.fogCenter = [0, 0];
+            for (const p of room.players.values()) {
+              const matched = resumedPlayers[p.id];
+              if (matched && Array.isArray(matched.playerPos) && matched.playerPos.length >= 3) {
+                const sx = Number.isFinite(Number(matched.playerPos[0]))
+                  ? Number(matched.playerPos[0])
+                  : 0;
+                const sz = Number.isFinite(Number(matched.playerPos[2]))
+                  ? Number(matched.playerPos[2])
+                  : 29;
+                room.spawns[p.id] = [sx, 1.35, sz];
+              }
+            }
           }
 
           // Initialize player live coords for Server-Authoritative 20Hz Simulation
           for (const p of room.players.values()) {
             const sp = room.spawns[p.id];
+            const matched = resumedPlayers[p.id];
             p.x = sp ? sp[0] : 0;
             p.z = sp ? sp[2] : 29;
+            p.yaw = matched ? Number(matched.yaw) || 0 : 0;
             p.vx = 0;
             p.vz = 0;
             p.playerState = 'IDLE';
@@ -1920,12 +2094,194 @@ export function startMultiplayerServer(port = PORT) {
           const initialSim = room.sim.getInitialRosterPayload();
           room.sim.start();
 
+          const resumedWorld = resumeSave
+            ? {
+                defeatedBossIds: room.sim.bosses.filter((b) => b.defeated).map((b) => b.id),
+                unlockedPortals: Array.from(
+                  new Set([
+                    ...(Array.isArray(resumeSave.unlockedPortals) ? resumeSave.unlockedPortals : []),
+                    ...room.sim.bosses.filter((b) => b.defeated).map((b) => b.id),
+                  ])
+                ),
+                chestOpened: room.sim.chestOpened,
+                shrineLit: room.sim.shrineLit,
+              }
+            : null;
+
           broadcastRoom(room, {
             type: 'GAME_STARTED',
             room: serializeRoom(room),
             leaderboard: buildLeaderboard(room),
             initialSim,
             serverAuthoritative: true,
+            resumedPlayers: resumeSave ? resumedPlayers : null,
+            resumedWorld,
+          });
+          break;
+        }
+
+        case 'PLAYER_PROGRESS_SNAPSHOT': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.roomMode !== 'COOP' || !room.started) break;
+          const member = room.players.get(client.id);
+          if (!member || !msg.snapshot || typeof msg.snapshot !== 'object') break;
+          member.progressSnapshot = {
+            ...msg.snapshot,
+            profileId: member.profileId || String(msg.snapshot.profileId || ''),
+            name: member.name,
+            cloakColor: member.cloakColor,
+          };
+          break;
+        }
+
+        case 'REQUEST_COOP_SAVE': {
+          if (!client.roomCode) break;
+          const room = rooms.get(client.roomCode);
+          if (!room || room.roomMode !== 'COOP' || !room.started || room.matchEnded) break;
+          const requester = room.players.get(client.id);
+          if (!requester) break;
+
+          if (msg.snapshot && typeof msg.snapshot === 'object') {
+            requester.progressSnapshot = {
+              ...msg.snapshot,
+              profileId: requester.profileId || String(msg.snapshot.profileId || ''),
+              name: requester.name,
+              cloakColor: requester.cloakColor,
+            };
+          }
+
+          // Assemble full Co-op progress snapshot containing EVERY player in the room
+          const playersList = [];
+          for (const p of room.players.values()) {
+            const snap = p.progressSnapshot && typeof p.progressSnapshot === 'object' ? p.progressSnapshot : {};
+            const px = Number.isFinite(Number(p.x)) ? Number(Number(p.x).toFixed(2)) : 0;
+            const pz = Number.isFinite(Number(p.z)) ? Number(Number(p.z).toFixed(2)) : 29;
+            playersList.push({
+              profileId: p.profileId || String(snap.profileId || ''),
+              name: p.name || String(snap.name || 'Warden'),
+              cloakColor: p.cloakColor || String(snap.cloakColor || '#2563eb'),
+              playerPos: [px, 1.35, pz],
+              yaw: Number.isFinite(Number(p.yaw)) ? Number(Number(p.yaw).toFixed(3)) : Number(snap.yaw) || 0,
+              level: Math.max(1, Math.round(Number(p.level ?? snap.level ?? 1))),
+              exp: Math.max(0, Math.round(Number(snap.exp ?? 0))),
+              maxHp: Math.max(80, Math.round(Number(p.maxHp ?? snap.maxHp ?? 100))),
+              currentHp: Math.max(1, Math.round(Number(p.hp ?? snap.currentHp ?? 100))),
+              baseAttack: Number(snap.baseAttack ?? 15),
+              defense: Number(snap.defense ?? 2),
+              moveSpeed: Number(snap.moveSpeed ?? 6.0),
+              critChance: Number(snap.critChance ?? 0.1),
+              critMultiplier: Number(snap.critMultiplier ?? 1.5),
+              embers: Math.max(0, Math.round(Number(snap.embers ?? 0))),
+              potions: Math.max(0, Math.round(Number(snap.potions ?? 2))),
+              arrows: Math.max(0, Math.round(Number(snap.arrows ?? 18))),
+              maxArrows: Math.max(10, Math.round(Number(snap.maxArrows ?? 30))),
+              torches: Math.max(0, Math.round(Number(snap.torches ?? 1))),
+              tacticalItems: Array.isArray(snap.tacticalItems) ? snap.tacticalItems : [],
+              perks: Array.isArray(snap.perks) ? snap.perks : [],
+              equippedMelee: snap.equippedMelee || {},
+              equippedBow: snap.equippedBow || {},
+              inventory: Array.isArray(snap.inventory) ? snap.inventory : [],
+              isDowned: Boolean(p.isDowned),
+            });
+          }
+
+          const defeatedBossIds = room.sim
+            ? room.sim.bosses.filter((b) => b.defeated).map((b) => b.id)
+            : [];
+          const reqEntry =
+            playersList.find((pl) => pl.profileId && pl.profileId === requester.profileId) ||
+            playersList[0];
+
+          const coopSavePayload = {
+            version: 2,
+            mode: 'COOP',
+            worldSeed: room.mapSeed,
+            worldHalfSize: room.worldHalfSize,
+            bossCount: room.sim ? room.sim.bosses.length : 5,
+            difficultyPreset: room.difficultyConfig?.preset || 'NORMAL',
+            playerPos: reqEntry?.playerPos || [0, 1.35, 29],
+            yaw: reqEntry?.yaw || 0,
+            level: reqEntry?.level || 1,
+            exp: reqEntry?.exp || 0,
+            maxHp: reqEntry?.maxHp || 100,
+            currentHp: reqEntry?.currentHp || 100,
+            baseAttack: reqEntry?.baseAttack || 15,
+            defense: reqEntry?.defense || 2,
+            moveSpeed: reqEntry?.moveSpeed || 6,
+            critChance: reqEntry?.critChance ?? 0.1,
+            critMultiplier: reqEntry?.critMultiplier ?? 1.5,
+            embers: reqEntry?.embers || 0,
+            potions: reqEntry?.potions ?? 2,
+            arrows: reqEntry?.arrows ?? 18,
+            maxArrows: reqEntry?.maxArrows ?? 30,
+            torches: reqEntry?.torches ?? 1,
+            tacticalItems: reqEntry?.tacticalItems || [],
+            perks: reqEntry?.perks || [],
+            equippedMelee: reqEntry?.equippedMelee || {},
+            equippedBow: reqEntry?.equippedBow || {},
+            inventory: reqEntry?.inventory || [],
+            defeatedBossIds,
+            unlockedPortals: Array.from(
+              new Set([
+                ...(Array.isArray(msg.unlockedPortals) ? msg.unlockedPortals : []),
+                ...defeatedBossIds,
+              ])
+            ),
+            chestOpened: room.sim ? Boolean(room.sim.chestOpened) : Boolean(msg.chestOpened),
+            shrineLit: room.sim ? Boolean(room.sim.shrineLit) : false,
+            isNight: room.sim ? Boolean(room.sim.isNight) : false,
+            players: playersList,
+            savedBy: requester.name,
+          };
+
+          // Persist to the 'COOP' save slot for EVERY registered player in the room
+          const targetProfileIds = new Set();
+          for (const p of room.players.values()) {
+            if (p.profileId && p.isRegistered) {
+              targetProfileIds.add(p.profileId);
+            }
+          }
+          if (requester.profileId && requester.isRegistered) {
+            targetProfileIds.add(requester.profileId);
+          }
+
+          if (targetProfileIds.size === 0) {
+            sendJson(ws, {
+              type: 'COOP_PROGRESS_SAVED',
+              ok: false,
+              silent: Boolean(msg.silent),
+              error: 'Chỉ tài khoản đã đăng ký mới lưu được tiến trình Co-op.',
+            });
+            break;
+          }
+
+          void Promise.all(
+            Array.from(targetProfileIds).map((pid) => {
+              const mine = playersList.find((pl) => pl.profileId === pid) || reqEntry;
+              const personalized = {
+                ...coopSavePayload,
+                playerPos: mine?.playerPos || coopSavePayload.playerPos,
+                yaw: mine?.yaw || 0,
+                level: mine?.level || 1,
+                exp: mine?.exp || 0,
+                maxHp: mine?.maxHp || 100,
+                currentHp: mine?.currentHp || 100,
+                embers: mine?.embers || 0,
+              };
+              return upsertPlayerOpenWorldSave(pid, personalized, 'COOP');
+            })
+          ).then((results) => {
+            const firstOk = results.find((r) => r?.ok);
+            const savedAt = firstOk?.savedAt || new Date().toISOString();
+            broadcastRoom(room, {
+              type: 'COOP_PROGRESS_SAVED',
+              ok: Boolean(firstOk),
+              silent: Boolean(msg.silent),
+              savedAt,
+              savedBy: requester.name,
+              playerCount: playersList.length,
+            });
           });
           break;
         }
@@ -2045,6 +2401,9 @@ export function startMultiplayerServer(port = PORT) {
           if (Array.isArray(msg.velocity) && msg.velocity.length >= 2) {
             member.vx = Number(msg.velocity[0]) || 0;
             member.vz = Number(msg.velocity[1]) || 0;
+          }
+          if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) {
+            member.yaw = msg.yaw;
           }
           if (typeof msg.playerState === 'string') member.playerState = msg.playerState;
           member.isDowned = Boolean(msg.isDowned);

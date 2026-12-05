@@ -36,8 +36,9 @@ export const MUD_SPAWN_SAFE_RADIUS = 6.0;
 
 /**
  * Dynamic map half-size:
- * - Open World (SOLO & COOP): 1p -> 108m (216x216m) .. 5p -> 140m (280x280m)
- * - Battle Royale Arena (PVP): 1p -> 48m .. 5p -> 80m (unchanged compact PvP ring)
+ * - Solo Open World: admin-configurable `soloHalfSize` (default 108m -> 216x216m)
+ * - Co-op Open World: admin-configurable `coopBaseHalfSize + (players - 1) * coopHalfSizePerPlayer`
+ * - Battle Royale Arena (PVP): `baseHalfSize + (players - 1) * halfSizePerPlayer`
  */
 export function getWorldHalfSizeForPlayers(playerCount: number, mode: GameMode = 'SOLO'): number {
   const cfg = getLiveGameConfig().map;
@@ -45,7 +46,13 @@ export function getWorldHalfSizeForPlayers(playerCount: number, mode: GameMode =
   if (mode === 'PVP') {
     return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
   }
-  return Math.max(108, cfg.baseHalfSize * 2 + (clamped - 1) * cfg.halfSizePerPlayer);
+  if (mode === 'SOLO') {
+    return Math.max(48, Math.min(180, cfg.soloHalfSize));
+  }
+  return Math.max(
+    48,
+    Math.min(240, cfg.coopBaseHalfSize + (clamped - 1) * cfg.coopHalfSizePerPlayer)
+  );
 }
 
 export function getRoadCenterX(z: number): number {
@@ -144,10 +151,9 @@ export function computeBossArenasForWorld(
 
   let centers: [number, number][];
   if (count === 1) {
-    const northZ =
-      tutorialMode || mode === 'SOLO'
-        ? -27.5
-        : -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.6)));
+    const northZ = tutorialMode
+      ? -27.5
+      : -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.56)));
     centers = [[0, Number(northZ.toFixed(1))]];
   } else if (count === 2) {
     const cx = Math.min(maxEdge - 2, Math.max(21, Math.round(halfSize * 0.44)));
@@ -166,19 +172,20 @@ export function computeBossArenasForWorld(
       [sideX, southZ],
     ];
   } else {
-    // 5 Open World Boss Sanctums (North, West, East, South-West, South-East)
-    const northZ = -Math.min(maxEdge - 2, Math.max(46, Math.round(halfSize * 0.48)));
-    const sideX = Math.min(maxEdge - 2, Math.max(60, Math.round(halfSize * 0.62)));
+    // 4 or 5 Open World Boss Sanctums (North, West, East, South-West, South-East)
+    const northZ = -Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.48)));
+    const sideX = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.62)));
     const sideZ = -Math.round(halfSize * 0.16);
-    const southX = Math.min(maxEdge - 4, Math.max(52, Math.round(halfSize * 0.54)));
-    const southZ = Math.min(maxEdge - 2, Math.max(54, Math.round(halfSize * 0.54)));
-    centers = [
+    const southX = Math.min(maxEdge - 4, Math.max(26, Math.round(halfSize * 0.54)));
+    const southZ = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.54)));
+    const allFive: [number, number][] = [
       [0, northZ],
       [-sideX, sideZ],
       [sideX, sideZ],
       [-southX, southZ],
       [southX, southZ],
     ];
+    centers = allFive.slice(0, Math.min(5, count));
   }
 
   return centers.map((center, index) => ({

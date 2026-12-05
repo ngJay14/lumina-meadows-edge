@@ -369,11 +369,43 @@ export async function fetchMatchHistory(
   }
 }
 
+export interface SavedPlayerProgress {
+  profileId: string;
+  name: string;
+  cloakColor: string;
+  playerPos: [number, number, number];
+  yaw: number;
+  level: number;
+  exp: number;
+  maxHp: number;
+  currentHp: number;
+  baseAttack: number;
+  defense: number;
+  moveSpeed: number;
+  critChance: number;
+  critMultiplier: number;
+  embers: number;
+  potions: number;
+  arrows: number;
+  maxArrows: number;
+  torches: number;
+  tacticalItems: string[];
+  perks: string[];
+  equippedMelee: Record<string, unknown>;
+  equippedBow: Record<string, unknown>;
+  inventory: Record<string, unknown>[];
+  isDowned?: boolean;
+}
+
 export interface OpenWorldSaveData {
   version: number;
+  mode?: 'SOLO' | 'COOP';
   worldSeed: number;
+  worldHalfSize?: number;
+  bossCount?: number;
   difficultyPreset: string;
   playerPos: [number, number, number];
+  yaw?: number;
   level: number;
   exp: number;
   maxHp: number;
@@ -396,26 +428,55 @@ export interface OpenWorldSaveData {
   defeatedBossIds: string[];
   unlockedPortals: string[];
   chestOpened: boolean;
+  shrineLit?: boolean;
+  isNight?: boolean;
+  /** Full roster of every player in a Co-op save */
+  players?: SavedPlayerProgress[];
+  savedBy?: string;
   savedAt?: string;
 }
 
-export async function fetchOpenWorldSave(): Promise<OpenWorldSaveData | null> {
-  if (!getStoredAuthToken()) return null;
+export interface OpenWorldSaveSlots {
+  solo: OpenWorldSaveData | null;
+  coop: OpenWorldSaveData | null;
+}
+
+export async function fetchOpenWorldSaves(): Promise<OpenWorldSaveSlots> {
+  if (!getStoredAuthToken()) return { solo: null, coop: null };
   try {
     const res = await fetch('/api/progress', {
       headers: buildAuthHeaders(),
       cache: 'no-store',
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { ok?: boolean; save?: OpenWorldSaveData | null };
-    return data.ok && data.save ? data.save : null;
+    if (!res.ok) return { solo: null, coop: null };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      saves?: OpenWorldSaveSlots;
+      save?: OpenWorldSaveData | null;
+    };
+    if (!data.ok) return { solo: null, coop: null };
+    if (data.saves) {
+      return {
+        solo: data.saves.solo ?? null,
+        coop: data.saves.coop ?? null,
+      };
+    }
+    return { solo: data.save ?? null, coop: null };
   } catch {
-    return null;
+    return { solo: null, coop: null };
   }
 }
 
+export async function fetchOpenWorldSave(
+  mode: 'SOLO' | 'COOP' = 'SOLO'
+): Promise<OpenWorldSaveData | null> {
+  const slots = await fetchOpenWorldSaves();
+  return mode === 'COOP' ? slots.coop : slots.solo;
+}
+
 export async function saveOpenWorldProgress(
-  save: OpenWorldSaveData
+  save: OpenWorldSaveData,
+  mode: 'SOLO' | 'COOP' = 'SOLO'
 ): Promise<{ ok: boolean; savedAt?: string; error?: string }> {
   if (!getStoredAuthToken()) {
     return { ok: false, error: 'Chưa đăng nhập tài khoản.' };
@@ -424,7 +485,7 @@ export async function saveOpenWorldProgress(
     const res = await fetch('/api/progress', {
       method: 'POST',
       headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ save }),
+      body: JSON.stringify({ mode, save: { ...save, mode } }),
     });
     return await res.json();
   } catch {
@@ -432,13 +493,13 @@ export async function saveOpenWorldProgress(
   }
 }
 
-export async function clearOpenWorldSave(): Promise<boolean> {
+export async function clearOpenWorldSave(mode: 'SOLO' | 'COOP' = 'SOLO'): Promise<boolean> {
   if (!getStoredAuthToken()) return false;
   try {
     const res = await fetch('/api/progress/reset', {
       method: 'POST',
       headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({}),
+      body: JSON.stringify({ mode }),
     });
     const data = await res.json();
     return Boolean(data.ok);

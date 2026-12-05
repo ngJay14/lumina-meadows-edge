@@ -1115,37 +1115,97 @@ export function AdminPage() {
             </div>
 
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-              {/* 1. Map Width */}
+              {/* 1. Map Width & Boss Count */}
               {renderSectionCard(
                 'map',
-                'Độ rộng Bản đồ (Map Size)',
-                `Nhấn vào biểu tượng (i) ở từng ô để xem giải thích chi tiết & ví dụ thực tế`,
+                'Độ rộng Bản đồ & Số lượng Boss',
+                `Solo: ${config.map.soloHalfSize * 2}×${config.map.soloHalfSize * 2}m (${config.map.soloBossCount} Boss) • Co-op 1p→5p: ${config.map.coopBaseHalfSize * 2}m→${(config.map.coopBaseHalfSize + config.map.coopHalfSizePerPlayer * 4) * 2}m (${config.map.coopBossCount} Boss)`,
                 <MapIcon className="w-4 h-4 text-emerald-300" />,
                 'bg-emerald-500/15 border-emerald-500/40',
                 [
                   {
+                    key: 'soloHalfSize',
+                    label: 'Bán kính bản đồ Chơi Đơn (Solo)',
+                    unit: 'm',
+                    min: 48,
+                    max: 180,
+                    step: 4,
+                    detail:
+                      'Quy định một nửa chiều rộng bản đồ Thế Giới Mở ở chế độ Chơi Đơn (Solo). Chiều dài mỗi cạnh = Bán kính × 2. Áp dụng ngay cho trận Solo tiếp theo.',
+                    example:
+                      'Mặc định 108m → bản đồ Solo rộng 216×216m. Giảm xuống 72m → bản đồ gọn 144×144m để chạy nhanh tới các phòng Boss hơn.',
+                  },
+                  {
+                    key: 'soloBossCount',
+                    label: 'Số lượng Boss chế độ Chơi Đơn (Solo)',
+                    unit: 'Boss',
+                    min: 1,
+                    max: 5,
+                    step: 1,
+                    detail:
+                      'Tổng số Đền Thờ Boss & Boss canh giữ sẽ xuất hiện trên bản đồ ở chế độ Solo (từ 1 đến 5 Boss). Hạ gục hết toàn bộ Boss để chiến thắng.',
+                    example:
+                      'Đặt 3 Boss → bản đồ Solo chỉ sinh 3 phòng Boss (Bắc, Tây Nam, Đông Nam). Đặt 5 Boss → đầy đủ 5 Thánh Địa Thế Giới Mở.',
+                  },
+                  {
+                    key: 'coopBaseHalfSize',
+                    label: 'Bán kính bản đồ nền Hợp Tác (Co-op 1p)',
+                    unit: 'm',
+                    min: 48,
+                    max: 180,
+                    step: 4,
+                    detail:
+                      'Bán kính bản đồ Thế Giới Mở khởi điểm của chế độ Co-op (tính cho 1 người). Chiều rộng bản đồ = Bán kính × 2.',
+                    example:
+                      'Đặt 108m → phòng Co-op 1 người rộng 216×216m. Nếu đặt 80m → bản đồ Co-op nhỏ gọn 160×160m.',
+                  },
+                  {
+                    key: 'coopHalfSizePerPlayer',
+                    label: 'Độ mở rộng Co-op thêm mỗi đồng đội',
+                    unit: 'm',
+                    min: 0,
+                    max: 24,
+                    step: 2,
+                    detail:
+                      'Mỗi khi phòng Co-op có thêm đồng đội (từ người thứ 2 đến người thứ 5), bán kính bản đồ sẽ tự động cộng thêm số mét này.',
+                    example:
+                      'Nền 108m + 8m/người → phòng Co-op 5 người có bán kính 108 + 8×4 = 140m (280×280m). Đặt 0m để cố định kích thước map.',
+                  },
+                  {
+                    key: 'coopBossCount',
+                    label: 'Số lượng Boss chế độ Hợp Tác (Co-op)',
+                    unit: 'Boss',
+                    min: 1,
+                    max: 5,
+                    step: 1,
+                    detail:
+                      'Tổng số Đền Thờ Boss & Boss canh giữ trong mỗi trận Co-op (từ 1 đến 5 Boss). Server và Client tự đồng bộ đúng số Boss này khi bắt đầu trận.',
+                    example:
+                      'Đặt 2 Boss → trận Co-op nhanh gọn chỉ cần diệt 2 Boss. Đặt 5 Boss → hành trình Thế Giới Mở dài đầy đủ 5 Boss.',
+                  },
+                  {
                     key: 'baseHalfSize',
-                    label: 'Bán kính bản đồ đấu trường cơ bản',
+                    label: 'Bán kính bản đồ nền Đối Kháng (PvP 1p)',
                     unit: 'm',
                     min: 32,
                     max: 96,
                     step: 2,
                     detail:
-                      'Quy định một nửa chiều rộng bản đồ ở chế độ PvP (và làm mốc nền cho bản đồ Thế Giới Mở Solo/Co-op). Chiều dài mỗi cạnh bản đồ = Bán kính × 2.',
+                      'Quy định một nửa chiều rộng đấu trường ở chế độ Đối Kháng (PvP). Chiều dài mỗi cạnh = Bán kính × 2.',
                     example:
-                      'Đặt 48m → bản đồ PvP 1 người rộng 96×96m. Nếu tăng lên 60m → đấu trường mở rộng thành 120×120m.',
+                      'Đặt 48m → đấu trường PvP 1 người rộng 96×96m. Tăng lên 60m → đấu trường rộng 120×120m.',
                   },
                   {
                     key: 'halfSizePerPlayer',
-                    label: 'Độ mở rộng bản đồ theo mỗi người chơi thêm',
+                    label: 'Độ mở rộng PvP thêm mỗi người chơi',
                     unit: 'm',
                     min: 0,
                     max: 20,
                     step: 1,
                     detail:
-                      'Mỗi khi phòng có thêm thành viên (từ người thứ 2 đến người thứ 5), bán kính bản đồ sẽ tự động cộng thêm số mét này để tránh chật chội.',
+                      'Số mét bán kính cộng thêm cho mỗi người chơi trong phòng PvP (từ người thứ 2 đến người thứ 5).',
                     example:
-                      'Bán kính gốc 48m + cộng thêm 8m/người → phòng 5 người sẽ có bán kính 48 + 8×4 = 80m (bản đồ 160×160m).',
+                      'Nền 48m + 8m/người → phòng PvP 5 người có bán kính 48 + 8×4 = 80m (160×160m).',
                   },
                 ]
               )}

@@ -8,6 +8,7 @@ import { gameRefs } from '../../store/gameRefs';
 import { canObserverSeeTarget } from '../../data/worldLayout';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
+import { getStreamConfig } from '../../utils/mapStreamer';
 import { WardenAnimInput, WardenModel } from './WardenModel';
 
 const PVP_VISION_RANGE_DAY = 26;
@@ -85,8 +86,8 @@ const RemoteWarden = memo(function RemoteWarden({
     const prevZ = rp.currentPos.z;
     const netVel = netVelRef.current;
 
-    // Entity Interpolation Ring Buffer (85ms delay, Spec A.3) with smooth Velocity Dead-Reckoning fallback!
-    const INTERP_DELAY_MS = 85;
+    // Entity Interpolation Ring Buffer (100ms delay absorbs Render ping jitter cleanly without rubber-banding!)
+    const INTERP_DELAY_MS = 100;
     const renderTime = now - INTERP_DELAY_MS;
     let targetX = rp.targetPos.x;
     let targetY = rp.targetPos.y;
@@ -159,7 +160,10 @@ const RemoteWarden = memo(function RemoteWarden({
         ? PVP_VISION_RANGE_NIGHT_TORCH
         : PVP_VISION_RANGE_NIGHT_DARK
       : PVP_VISION_RANGE_DAY;
-    const inVisionRange = !isPvp || isSpectatedSelf || distToObs <= pvpMaxVision;
+    const streamCullR = getStreamConfig(store.graphicsQuality, IS_MOBILE_TOUCH).entityCullRadius + 8;
+    const inVisionRange =
+      isSpectatedSelf ||
+      (isPvp ? distToObs <= pvpMaxVision : distToObs <= streamCullR);
     const canSeeBush =
       isSpectatedSelf ||
       canObserverSeeTarget(obs.x, obs.z, rp.currentPos.x, rp.currentPos.z, rp.stealthBroken);
@@ -171,12 +175,14 @@ const RemoteWarden = memo(function RemoteWarden({
       rp.currentPos.y - (isDowned ? 1.18 : 0.86),
       rp.currentPos.z
     );
-    slerpYaw(groupRef.current.quaternion, rp.targetYaw, 16, dt);
+    slerpYaw(groupRef.current.quaternion, rp.currentYaw, 16, dt);
 
-    if (nameplateRef.current && lastCanSeeRef.current !== canSee) {
+    const desiredPlateDisplay = canSee ? 'flex' : 'none';
+    if (nameplateRef.current && nameplateRef.current.style.display !== desiredPlateDisplay) {
       lastCanSeeRef.current = canSee;
-      nameplateRef.current.style.display = canSee ? 'flex' : 'none';
+      nameplateRef.current.style.display = desiredPlateDisplay;
     }
+    if (!canSee) return;
 
     const velSpeed = Math.hypot(netVel.x, netVel.y);
     const corrSpeed =
@@ -301,6 +307,7 @@ const RemoteWarden = memo(function RemoteWarden({
         meleeType={meleeType}
         meleeRarity={meleeRarity}
         bowColor={bowColor}
+        castShadows={!IS_MOBILE_TOUCH}
         animInputRef={animInputRef}
       />
 

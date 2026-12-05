@@ -5,8 +5,13 @@
 
 export const DEFAULT_GAME_CONFIG = {
   map: {
-    baseHalfSize: 48, // 1p half-size (96x96m)
-    halfSizePerPlayer: 8, // +8m half-size per additional player
+    baseHalfSize: 48, // PvP 1p half-size (96x96m)
+    halfSizePerPlayer: 8, // PvP +8m half-size per additional player
+    soloHalfSize: 108, // Solo Open World half-size (216x216m)
+    coopBaseHalfSize: 108, // Co-op Open World 1p base half-size (216x216m)
+    coopHalfSizePerPlayer: 8, // Co-op +8m half-size per additional teammate
+    soloBossCount: 5, // Number of Boss Sanctums in Solo (1..5)
+    coopBossCount: 5, // Number of Boss Sanctums in Co-op (1..5)
   },
   mobs: {
     soloCount: 22,
@@ -108,6 +113,16 @@ export function sanitizeGameConfig(raw) {
     map: {
       baseHalfSize: clampInt(map.baseHalfSize, d.map.baseHalfSize, 32, 96),
       halfSizePerPlayer: clampInt(map.halfSizePerPlayer, d.map.halfSizePerPlayer, 0, 20),
+      soloHalfSize: clampInt(map.soloHalfSize, d.map.soloHalfSize, 48, 180),
+      coopBaseHalfSize: clampInt(map.coopBaseHalfSize, d.map.coopBaseHalfSize, 48, 180),
+      coopHalfSizePerPlayer: clampInt(
+        map.coopHalfSizePerPlayer,
+        d.map.coopHalfSizePerPlayer,
+        0,
+        24
+      ),
+      soloBossCount: clampInt(map.soloBossCount, d.map.soloBossCount, 1, 5),
+      coopBossCount: clampInt(map.coopBossCount, d.map.coopBossCount, 1, 5),
     },
     mobs: {
       soloCount: clampInt(mobs.soloCount, d.mobs.soloCount, 0, 80),

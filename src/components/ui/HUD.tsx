@@ -147,13 +147,30 @@ function drawMapCanvas(
 
   ctx.clearRect(0, 0, w, h);
 
-  // Clean high-contrast dark meadow terrain background
-  ctx.fillStyle = store.isNight ? '#0e1d16' : '#162d1a';
+  // MOBA / Arena of Valor tactical terrain base: muted dark-emerald slate so heroes, allies & bosses pop!
+  const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.08, w * 0.5, h * 0.5, w * 0.72);
+  if (store.isNight) {
+    bgGrad.addColorStop(0, '#102124');
+    bgGrad.addColorStop(1, '#091316');
+  } else {
+    bgGrad.addColorStop(0, '#173124');
+    bgGrad.addColorStop(1, '#0e2018');
+  }
+  ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle coordinate grid lines for spatial clarity
-  const gridStep = halfSize >= 90 ? 36 : 24;
-  ctx.strokeStyle = 'rgba(134, 239, 172, 0.07)';
+  // Outer forest border rim (maps the perimeter visually like a MOBA arena frame)
+  const [minX, minZ] = toMap(-halfSize, -halfSize);
+  const [maxX, maxZ] = toMap(halfSize, halfSize);
+  ctx.save();
+  ctx.strokeStyle = store.isNight ? 'rgba(56, 189, 248, 0.20)' : 'rgba(134, 239, 172, 0.22)';
+  ctx.lineWidth = Math.max(2, (5 / viewSpan) * w);
+  ctx.strokeRect(minX, minZ, maxX - minX, maxZ - minZ);
+  ctx.restore();
+
+  // Subtle tactical grid lines
+  const gridStep = halfSize >= 90 ? 40 : 24;
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let gx = -halfSize; gx <= halfSize; gx += gridStep) {
@@ -168,16 +185,37 @@ function drawMapCanvas(
   }
   ctx.stroke();
 
+  // Multi-Boss Spirit Shrine Arenas list
+  const arenas = store.bossArenas.length > 0 ? store.bossArenas : getActiveBossArenas();
+
+  // MOBA-style clean road/lane topology connecting Start Clearing to Boss Sanctums
+  if (!isPvp) {
+    const [scx, scz] = toMap(0, 27.5);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(214, 186, 134, 0.22)';
+    ctx.lineWidth = Math.max(2.2, (3.2 / viewSpan) * w);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < arenas.length; i++) {
+      const a = arenas[i];
+      const [ax, az] = toMap(a.center[0], a.center[1]);
+      ctx.beginPath();
+      ctx.moveTo(scx, scz);
+      ctx.lineTo(ax, az);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // Start Clearing Safe Sanctuary ring (non-PvP)
   if (!isPvp) {
     const [scx, scz] = toMap(0, 27.5);
     const scR = Math.max(6, (11.2 / viewSpan) * w);
     ctx.beginPath();
     ctx.arc(scx, scz, scR, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(74, 222, 128, 0.16)';
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.14)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(134, 239, 172, 0.45)';
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.55)';
+    ctx.lineWidth = 1.3;
     ctx.stroke();
 
     if (outPois) {
@@ -201,7 +239,6 @@ function drawMapCanvas(
   }
 
   // Multi-Boss Spirit Shrine Arenas
-  const arenas = store.bossArenas.length > 0 ? store.bossArenas : getActiveBossArenas();
   for (let i = 0; i < arenas.length; i++) {
     const arena = arenas[i];
     const bossEntry = store.bosses.find((b) => b.id === arena.arenaId);
@@ -212,13 +249,13 @@ function drawMapCanvas(
     ctx.beginPath();
     ctx.arc(sx, sz, shrinePxR, 0, Math.PI * 2);
     ctx.fillStyle = isCleared
-      ? 'rgba(250, 204, 21, 0.24)'
+      ? 'rgba(250, 204, 21, 0.16)'
       : isAwakened
-      ? 'rgba(239, 68, 68, 0.34)'
-      : 'rgba(248, 113, 113, 0.16)';
+      ? 'rgba(239, 68, 68, 0.28)'
+      : 'rgba(248, 113, 113, 0.12)';
     ctx.fill();
-    ctx.strokeStyle = isCleared ? '#facc15' : isAwakened ? '#ef4444' : 'rgba(248, 113, 113, 0.72)';
-    ctx.lineWidth = isCleared || isAwakened ? 1.6 : 1.1;
+    ctx.strokeStyle = isCleared ? '#facc15' : isAwakened ? '#ef4444' : 'rgba(248, 113, 113, 0.62)';
+    ctx.lineWidth = isCleared || isAwakened ? 1.7 : 1.1;
     ctx.stroke();
   }
 
@@ -235,14 +272,14 @@ function drawMapCanvas(
       if (z === 30) ctx.moveTo(rx, rz);
       else ctx.lineTo(rx, rz);
     }
-    ctx.strokeStyle = 'rgba(217, 174, 118, 0.52)';
-    ctx.lineWidth = Math.max(2.5, (3.4 / viewSpan) * w);
+    ctx.strokeStyle = 'rgba(217, 174, 118, 0.34)';
+    ctx.lineWidth = Math.max(2.2, (3.2 / viewSpan) * w);
     ctx.stroke();
   }
 
-  // Stealth Bushes (softer visual weight so key icons stay crystal clear!)
-  const bushR = Math.max(1.8, (2.2 / viewSpan) * w);
-  ctx.fillStyle = 'rgba(22, 101, 52, 0.72)';
+  // Stealth Bushes (very soft tactical shading so key icons never get lost)
+  const bushR = Math.max(1.5, (2.1 / viewSpan) * w);
+  ctx.fillStyle = 'rgba(34, 139, 78, 0.34)';
   for (const b of getActiveBushes()) {
     const [bx, bz] = toMap(b.x, b.z);
     if (bx < -8 || bx > w + 8 || bz < -8 || bz > h + 8) continue;
@@ -251,12 +288,12 @@ function drawMapCanvas(
     ctx.fill();
   }
 
-  // Mud Puddles
-  ctx.fillStyle = 'rgba(92, 64, 42, 0.65)';
+  // Mud Puddles (soft low-contrast earth tint)
+  ctx.fillStyle = 'rgba(92, 64, 42, 0.34)';
   for (const m of getActiveMudPuddles()) {
     const [mx, mz] = toMap(m.x, m.z);
     if (mx < -10 || mx > w + 10 || mz < -10 || mz > h + 10) continue;
-    const rPx = Math.max(1.5, (m.radius / viewSpan) * w);
+    const rPx = Math.max(1.3, (m.radius / viewSpan) * w);
     ctx.beginPath();
     ctx.arc(mx, mz, rPx, 0, Math.PI * 2);
     ctx.fill();
@@ -379,7 +416,7 @@ function drawMapCanvas(
     }
   }
 
-  // Living visible enemies (crisp small dots, non-blinking so players/allies always pop)
+  // Living visible enemies (subdued MOBA-style minion dots so heroes/allies/bosses always lead the eye)
   for (const enemy of store.enemies) {
     if (enemy.state === 'DEAD') continue;
     const ep = gameRefs.enemyPositions.get(enemy.id);
@@ -389,9 +426,13 @@ function drawMapCanvas(
     const [ex, ez] = toMap(wx, wz);
     if (ex < -6 || ex > w + 6 || ez < -6 || ez > h + 6) continue;
     ctx.beginPath();
-    ctx.arc(ex, ez, isExpanded ? 3.0 : 2.0, 0, Math.PI * 2);
+    ctx.arc(ex, ez, isExpanded ? 2.8 : 1.7, 0, Math.PI * 2);
     ctx.fillStyle =
-      enemy.kind === 'WOLF' ? '#c084fc' : enemy.kind === 'WISP' ? '#22d3ee' : '#fb7185';
+      enemy.kind === 'WOLF'
+        ? 'rgba(192, 132, 252, 0.78)'
+        : enemy.kind === 'WISP'
+        ? 'rgba(34, 211, 238, 0.78)'
+        : 'rgba(251, 113, 133, 0.75)';
     ctx.fill();
   }
 
@@ -589,29 +630,38 @@ function drawMapCanvas(
       ctx.lineWidth = 1.5;
       ctx.stroke();
     } else if (!isPvp) {
-      // Co-op Teammate: pulsing emerald ally radar halo so teammates are unmistakably distinct!
-      const baseR = isExpanded ? 5.5 : 3.8;
+      // MOBA-style Co-op Teammate Portrait Pin: pulsing emerald halo + crisp circular badge with initial
+      const baseR = isExpanded ? 7.2 : 5.0;
       ctx.beginPath();
-      ctx.arc(tx, tz, baseR + pulseCycle * (isExpanded ? 9 : 5.5), 0, Math.PI * 2);
+      ctx.arc(tx, tz, baseR + pulseCycle * (isExpanded ? 8.5 : 5.2), 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - pulseCycle) * 0.85})`;
       ctx.lineWidth = isExpanded ? 2.0 : 1.4;
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(tx, tz, baseR, 0, Math.PI * 2);
-      ctx.fillStyle = rp.cloakColor || '#34d399';
+      ctx.fillStyle = '#065f46';
       ctx.fill();
       ctx.strokeStyle = `rgba(110, 231, 183, ${allyBlink})`;
-      ctx.lineWidth = isExpanded ? 2.2 : 1.6;
+      ctx.lineWidth = isExpanded ? 2.2 : 1.7;
       ctx.stroke();
+
+      const initial = (rp.name || 'A').trim().charAt(0).toUpperCase() || 'A';
+      ctx.font = `bold ${isExpanded ? 9 : 6.5}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ecfdf5';
+      ctx.fillText(initial, tx, tz + 0.4);
+      ctx.textBaseline = 'alphabetic';
     } else {
-      // PvP Rival marker (sharp crimson outline)
+      // PvP Rival marker (sharp crimson MOBA enemy badge)
+      const rR = isSpecSelf ? 5.8 : isExpanded ? 5.6 : 3.9;
       ctx.beginPath();
-      ctx.arc(tx, tz, isSpecSelf ? 5.2 : isExpanded ? 4.8 : 3.4, 0, Math.PI * 2);
-      ctx.fillStyle = isSpecSelf ? '#fef08a' : '#f43f5e';
+      ctx.arc(tx, tz, rR, 0, Math.PI * 2);
+      ctx.fillStyle = isSpecSelf ? '#fef08a' : '#e11d48';
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
     }
 
@@ -635,35 +685,43 @@ function drawMapCanvas(
     }
   }
 
-  // Local Living Player Highlight: Blinking Golden-Cyan Radar Pulse + Directional Facing Cone!
+  // Local Living Player Highlight (Liên Quân / MOBA style): Vision Cone + Pulsing Ring + Crisp Hero Pin!
   if (!gameRefs.isSpectating) {
     const [px, pz] = toMap(gameRefs.playerPosition.x, gameRefs.playerPosition.z);
     const userPulse = (nowMs * 0.0026) % 1;
     const userBlinkOn = Math.floor(nowMs / 360) % 2 === 0;
-    const coreR = isExpanded ? 6.2 : 4.4;
+    const coreR = isExpanded ? 7.0 : 5.0;
 
-    // 1. Expanding radar pulse ring
-    ctx.beginPath();
-    ctx.arc(px, pz, coreR + userPulse * (isExpanded ? 14 : 9.5), 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(250, 204, 21, ${(1 - userPulse) * 0.95})`;
-    ctx.lineWidth = isExpanded ? 2.4 : 1.8;
-    ctx.stroke();
-
-    // 2. Soft glow halo
-    ctx.beginPath();
-    ctx.arc(px, pz, coreR * 1.65, 0, Math.PI * 2);
-    ctx.fillStyle = userBlinkOn ? 'rgba(254, 240, 138, 0.38)' : 'rgba(56, 189, 248, 0.34)';
-    ctx.fill();
-
-    // 3. Directional facing triangle pointing along playerYaw
+    // 1. Directional MOBA Vision Cone pointing along playerYaw
     const dirX = Math.sin(gameRefs.playerYaw);
     const dirZ = Math.cos(gameRefs.playerYaw);
-    const tipDist = coreR * 2.15;
-    const sideDist = coreR * 0.9;
-    const tipX = px + dirX * tipDist;
-    const tipZ = pz + dirZ * tipDist;
+    const facingAngle = Math.atan2(dirZ, dirX);
+    const coneRadius = coreR * (isExpanded ? 3.8 : 3.2);
+    const coneSpread = 0.52;
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo(tipX, tipZ);
+    ctx.moveTo(px, pz);
+    ctx.arc(px, pz, coneRadius, facingAngle - coneSpread, facingAngle + coneSpread);
+    ctx.closePath();
+    const coneGrad = ctx.createRadialGradient(px, pz, coreR * 0.6, px, pz, coneRadius);
+    coneGrad.addColorStop(0, 'rgba(250, 204, 21, 0.42)');
+    coneGrad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
+    ctx.fillStyle = coneGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Expanding radar pulse ring
+    ctx.beginPath();
+    ctx.arc(px, pz, coreR + userPulse * (isExpanded ? 13 : 9), 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(250, 204, 21, ${(1 - userPulse) * 0.92})`;
+    ctx.lineWidth = isExpanded ? 2.4 : 1.7;
+    ctx.stroke();
+
+    // 3. Sharp directional pointer tip
+    const tipDist = coreR * 1.95;
+    const sideDist = coreR * 0.78;
+    ctx.beginPath();
+    ctx.moveTo(px + dirX * tipDist, pz + dirZ * tipDist);
     ctx.lineTo(px - dirZ * sideDist, pz + dirX * sideDist);
     ctx.lineTo(px + dirZ * sideDist, pz - dirX * sideDist);
     ctx.closePath();
@@ -673,14 +731,19 @@ function drawMapCanvas(
     ctx.lineWidth = 1.0;
     ctx.stroke();
 
-    // 4. Blinking bright core dot
+    // 4. Blinking bright hero badge (unmistakable gold-white core with crisp dark rim)
     ctx.beginPath();
     ctx.arc(px, pz, coreR, 0, Math.PI * 2);
-    ctx.fillStyle = userBlinkOn ? '#fef08a' : '#ffffff';
+    ctx.fillStyle = userBlinkOn ? '#facc15' : '#ffffff';
     ctx.fill();
-    ctx.strokeStyle = userBlinkOn ? '#0c0a09' : '#0284c7';
-    ctx.lineWidth = isExpanded ? 2.2 : 1.7;
+    ctx.strokeStyle = '#0c0a09';
+    ctx.lineWidth = isExpanded ? 2.3 : 1.8;
     ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(px, pz, coreR * 0.44, 0, Math.PI * 2);
+    ctx.fillStyle = userBlinkOn ? '#ffffff' : '#0284c7';
+    ctx.fill();
 
     if (outPois) {
       outPois.push({
@@ -780,7 +843,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
   const [expandedZoomIdx, setExpandedZoomIdx] = useState(0);
   const [selectedPoi, setSelectedPoi] = useState<MapPoiItem | null>(null);
 
-  const size = compact ? 94 : 136;
+  const size = compact ? 108 : 154;
   const zoom = MINIMAP_ZOOM_STEPS[zoomIdx];
   const expandedZoom = MINIMAP_ZOOM_STEPS[expandedZoomIdx];
 
@@ -818,9 +881,18 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
 
       const canvas = canvasRef.current;
       if (canvas && !expanded) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const targetW = Math.round(size * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetW) {
+          canvas.width = targetW;
+          canvas.height = targetW;
+        }
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          drawMapCanvas(ctx, canvas.width, canvas.height, zoom, false, null, nowMs);
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          drawMapCanvas(ctx, size, size, zoom, false, null, nowMs);
+          ctx.restore();
         }
       }
       const expCanvas = expandedCanvasRef.current;
@@ -844,7 +916,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
     };
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [targetFps, zoom, expanded, expandedZoom, selectedPoi?.id]);
+  }, [size, targetFps, zoom, expanded, expandedZoom, selectedPoi?.id]);
 
   const handleExpandedCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = expandedCanvasRef.current;
@@ -889,68 +961,74 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
     <>
       <div
         data-tour="minimap"
-        className="relative rounded-xl overflow-hidden border-2 border-amber-500/55 bg-stone-950/90 shadow-xl pointer-events-auto group"
+        className="flex flex-col rounded-xl overflow-hidden border-2 border-amber-400/60 bg-stone-950/95 shadow-[0_6px_24px_rgba(0,0,0,0.65)] pointer-events-auto"
       >
-        <canvas
-          ref={canvasRef}
-          width={size}
-          height={size}
-          onClick={() => {
-            setExpanded(true);
-            setSelectedPoi(null);
-          }}
-          title={tr(language, 'Nhấn để phóng to bản đồ [M]', 'Click to expand map [M]')}
-          className="block cursor-pointer"
-        />
-
-        {/* Top-left quick Zoom -/+ controls */}
-        <div className="absolute top-1 left-1 flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setZoomIdx((i) => Math.max(0, i - 1));
+        <div className="relative" style={{ width: size, height: size }}>
+          <canvas
+            ref={canvasRef}
+            width={size}
+            height={size}
+            style={{ width: size, height: size }}
+            onClick={() => {
+              setExpanded(true);
+              setSelectedPoi(null);
             }}
-            disabled={zoomIdx === 0}
-            title={tr(language, 'Thu nhỏ', 'Zoom Out')}
-            className="w-4 h-4 rounded bg-stone-950/85 hover:bg-stone-800 disabled:opacity-35 border border-amber-500/40 flex items-center justify-center text-amber-200"
-          >
-            <ZoomOut className="w-2.5 h-2.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setZoomIdx((i) => Math.min(MINIMAP_ZOOM_STEPS.length - 1, i + 1));
-            }}
-            disabled={zoomIdx === MINIMAP_ZOOM_STEPS.length - 1}
-            title={tr(language, 'Phóng to', 'Zoom In')}
-            className="w-4 h-4 rounded bg-stone-950/85 hover:bg-stone-800 disabled:opacity-35 border border-amber-500/40 flex items-center justify-center text-amber-200"
-          >
-            <ZoomIn className="w-2.5 h-2.5" />
-          </button>
+            title={tr(language, 'Nhấn để mở bản đồ lớn [M]', 'Click to expand map [M]')}
+            className="block cursor-pointer"
+          />
+          <div className="absolute top-1 right-1 text-[8px] font-extrabold text-amber-200/80 bg-stone-950/60 px-1 rounded pointer-events-none">
+            N↑
+          </div>
         </div>
 
-        {/* Top-right Expand Full Map button */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setExpanded(true);
-            setSelectedPoi(null);
-          }}
-          title={tr(language, 'Mở rộng bản đồ [M]', 'Expand World Map [M]')}
-          className="absolute top-1 right-1 w-4 h-4 rounded bg-stone-950/85 hover:bg-amber-600/80 border border-amber-400/50 flex items-center justify-center text-amber-200 hover:text-stone-950 transition"
+        {/* Clean MOBA bottom control bar (outside canvas so 0% of map corners are blocked) */}
+        <div
+          className="flex items-center justify-between gap-1 px-1.5 py-1 bg-stone-900/95 border-t border-amber-500/25"
+          style={{ width: size }}
         >
-          <Maximize2 className="w-2.5 h-2.5" />
-        </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomIdx((i) => Math.max(0, i - 1));
+              }}
+              disabled={zoomIdx === 0}
+              title={tr(language, 'Thu nhỏ', 'Zoom Out')}
+              className={`${compact ? 'w-5 h-5' : 'w-5 h-5'} rounded bg-stone-800 hover:bg-stone-700 disabled:opacity-35 border border-amber-500/35 flex items-center justify-center text-amber-200`}
+            >
+              <ZoomOut className="w-3 h-3" />
+            </button>
+            <span className="text-[9px] font-mono font-bold text-amber-200/90 min-w-[22px] text-center">
+              {zoom}×
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomIdx((i) => Math.min(MINIMAP_ZOOM_STEPS.length - 1, i + 1));
+              }}
+              disabled={zoomIdx === MINIMAP_ZOOM_STEPS.length - 1}
+              title={tr(language, 'Phóng to', 'Zoom In')}
+              className={`${compact ? 'w-5 h-5' : 'w-5 h-5'} rounded bg-stone-800 hover:bg-stone-700 disabled:opacity-35 border border-amber-500/35 flex items-center justify-center text-amber-200`}
+            >
+              <ZoomIn className="w-3 h-3" />
+            </button>
+          </div>
 
-        {/* Bottom-left zoom badge + Bottom-right compass */}
-        <div className="absolute bottom-0.5 left-1 text-[8px] font-mono font-bold text-amber-200/85 bg-stone-950/65 px-1 rounded">
-          {zoom}×
-        </div>
-        <div className="absolute bottom-0.5 right-1 text-[8px] font-bold text-amber-200/85 tracking-widest pointer-events-none">
-          N ↑
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded(true);
+              setSelectedPoi(null);
+            }}
+            title={tr(language, 'Mở rộng bản đồ [M]', 'Expand World Map [M]')}
+            className="h-5 px-1.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 flex items-center gap-0.5 text-[9px] font-bold text-amber-200 transition"
+          >
+            <Maximize2 className="w-2.5 h-2.5" />
+            {!compact && <span>M</span>}
+          </button>
         </div>
       </div>
 
@@ -1806,7 +1884,13 @@ function PartyPanel({ compact = false }: { compact?: boolean }) {
       )}
 
       {roomNotice && (
-        <div className="text-[10px] text-amber-200/80 border-t border-stone-800 pt-1.5 truncate">
+        <div
+          className={`text-[10px] font-semibold border-t pt-1.5 px-1.5 py-1 rounded-md leading-snug ${
+            roomNotice.includes('🚪') || roomNotice.includes('📡')
+              ? 'bg-rose-950/65 border-rose-500/40 text-rose-200'
+              : 'bg-amber-950/40 border-stone-800 text-amber-200/90'
+          }`}
+        >
           {roomNotice}
         </div>
       )}

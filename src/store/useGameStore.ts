@@ -77,6 +77,7 @@ import {
   getWorldHalfSizeForPlayers,
   OPEN_WORLD_BOSS_META,
   PLAYER_SPAWN,
+  getActiveWorldHalfSize,
   setActiveSmokeCloudsForStealth,
   SHRINE_CENTER,
   STEALTH_BREAK_DURATION_MS,
@@ -84,7 +85,9 @@ import {
 import { buildOpenWorldPortals } from '../data/portals';
 import {
   getActiveAuthUser,
+  getOrCreateProfileId,
   OpenWorldSaveData,
+  SavedPlayerProgress,
   saveOpenWorldProgress,
 } from '../net/dbClient';
 import {
@@ -125,6 +128,28 @@ import {
 
 export const PVP_MAX_LEVEL = 15;
 export const SPAWN_PROTECTION_MS = 5000;
+
+// Module-level scratch structures for 20Hz applyServerSimTick (zero per-tick GC allocations)
+const SIM_ENEMY_STATES: EnemyState[] = [
+  'IDLE',
+  'PATROL',
+  'CHASE',
+  'TELEGRAPH',
+  'ATTACK',
+  'HURT',
+  'DEAD',
+];
+const SIM_BOSS_SKILLS: BossSkill[] = [
+  'NONE',
+  'GROUND_SLAM',
+  'BOULDER_THROW',
+  'RING_OF_BLIGHT',
+  'MIRE_SPIT',
+];
+const _simEnemyTupleById = new Map<string, unknown[]>();
+const _simExistingEnemyById = new Map<string, EnemyEntity>();
+const _simBossTupleById = new Map<string, unknown[]>();
+const _simExistingBossById = new Map<string, BossEntity>();
 
 function pushImmediatePlayerState(state: GameStoreState): void {
   if ((state.mode !== 'COOP' && state.mode !== 'PVP') || !state.roomCode) return;
@@ -663,8 +688,18 @@ export interface GameStoreState {
   setNearbyPortalId: (id: string | null) => void;
   togglePortalModal: (open?: boolean) => void;
   teleportToPortal: (portalId: string) => void;
+  buildLocalPlayerProgressSnapshot: () => SavedPlayerProgress;
   saveCurrentOpenWorldProgress: (silent?: boolean) => Promise<boolean>;
   resumeSavedOpenWorld: (save: OpenWorldSaveData) => Promise<void>;
+  applyCoopResumedState: (
+    savedPlayer: SavedPlayerProgress | null,
+    resumedWorld?: {
+      defeatedBossIds?: string[];
+      unlockedPortals?: string[];
+      chestOpened?: boolean;
+      shrineLit?: boolean;
+    } | null
+  ) => void;
   setNearbyAirdropId: (id: string | null) => void;
   setNearbyDownedPlayerId: (id: string | null) => void;
   setHoldActionUi: (label: string | null, progress: number) => void;
@@ -1774,22 +1809,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.serverAuthoritativeSim = true;
 
     const now = performance.now();
-    const ENEMY_STATES_MAP: EnemyState[] = [
-      'IDLE',
-      'PATROL',
-      'CHASE',
-      'TELEGRAPH',
-      'ATTACK',
-      'HURT',
-      'DEAD',
-    ];
-    const BOSS_SKILLS_MAP: BossSkill[] = [
-      'NONE',
-      'GROUND_SLAM',
-      'BOULDER_THROW',
-      'RING_OF_BLIGHT',
-      'MIRE_SPIT',
-    ];
 
     const eTuples = Array.isArray(pkt.e) ? (pkt.e as unknown[][]) : [];
     const bTuples = Array.isArray(pkt.b) ? (pkt.b as unknown[][]) : [];
@@ -1798,7 +1817,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       : null;
 
     // 1. Update high-frequency Velocity Dead-Reckoning targets in mutable gameRefs (ZERO React re-render!)
-    const enemyTupleById = new Map<string, unknown[]>();
+    _simEnemyTupleById.clear();
     for (let i = 0; i < eTuples.length; i++) {
       const row = eTuples[i];
       const id = String(row[0]);
@@ -1807,8 +1826,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const vx = Number(row[3]);
       const vz = Number(row[4]);
       const yaw = Number(row[5]);
-      const st = ENEMY_STATES_MAP[Number(row[6])] ?? 'PATROL';
-      enemyTupleById.set(id, row);
+      const st = SIM_ENEMY_STATES[Number(row[6])] ?? 'PATROL';
+      _simEnemyTupleById.set(id, row);
 
       let target = gameRefs.enemyNetTargets.get(id);
       if (!target) {
@@ -1831,6 +1850,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
     }
 
+    _simBossTupleById.clear();
+    const firstBossId = current.bosses[0]?.id ?? current.boss?.id;
     for (let i = 0; i < bTuples.length; i++) {
       const row = bTuples[i];
       const bid = String(row[0]);
@@ -1839,6 +1860,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const vx = Number(row[3]);
       const vz = Number(row[4]);
       const yaw = Number(row[5]);
+      _simBossTupleById.set(bid, row);
 
       let bNet = gameRefs.bossNetTargets.get(bid);
       if (!bNet) {
@@ -1860,7 +1882,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         tPos.set(x, 0, z);
       }
       gameRefs.bossTargetYaws.set(bid, yaw);
-      if (i === 0) {
+      if (bid === firstBossId || (!firstBossId && i === 0)) {
         gameRefs.bossTargetPos.set(x, 0, z);
         gameRefs.bossTargetYaw = yaw;
       }
@@ -1868,27 +1890,30 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     // 2. Diff-check Zustand state: ONLY call set() when HP/state/roster/boss/dayNight/fog actually changed!
     let enemiesChanged = false;
-    const existingById = new Map(current.enemies.map((e) => [e.id, e]));
+    _simExistingEnemyById.clear();
+    for (let i = 0; i < current.enemies.length; i++) {
+      _simExistingEnemyById.set(current.enemies[i].id, current.enemies[i]);
+    }
 
     if (roster && roster.length !== current.enemies.length) {
       enemiesChanged = true;
     } else if (roster) {
       for (let i = 0; i < roster.length; i++) {
-        if (!existingById.has(String(roster[i].id))) {
+        if (!_simExistingEnemyById.has(String(roster[i].id))) {
           enemiesChanged = true;
           break;
         }
       }
     }
 
-    if (!enemiesChanged && enemyTupleById.size > 0) {
-      for (const [id, row] of enemyTupleById.entries()) {
-        const ce = existingById.get(id);
+    if (!enemiesChanged && _simEnemyTupleById.size > 0) {
+      for (const [id, row] of _simEnemyTupleById.entries()) {
+        const ce = _simExistingEnemyById.get(id);
         if (!ce) {
           enemiesChanged = true;
           break;
         }
-        const st = ENEMY_STATES_MAP[Number(row[6])] ?? 'PATROL';
+        const st = SIM_ENEMY_STATES[Number(row[6])] ?? 'PATROL';
         const hp = Number(row[7]);
         const maxHp = Number(row[8]);
         const lv = Number(row[9]);
@@ -1910,18 +1935,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
     }
 
-    let bossesChanged = bTuples.length > 0 && bTuples.length !== current.bosses.length;
-    if (!bossesChanged && bTuples.length > 0) {
+    // Delta-safe boss diff check: bTuples only contains bosses that changed since last tick
+    _simExistingBossById.clear();
+    for (let i = 0; i < current.bosses.length; i++) {
+      _simExistingBossById.set(current.bosses[i].id, current.bosses[i]);
+    }
+
+    let bossesChanged = false;
+    if (bTuples.length > 0) {
       for (let i = 0; i < bTuples.length; i++) {
         const row = bTuples[i];
         const bid = String(row[0]);
-        const cb = current.bosses[i];
+        const cb = _simExistingBossById.get(bid);
         const hp = Number(row[6]);
         const maxHp = Number(row[7]);
         const active = Number(row[8]) === 1;
         const defeated = Number(row[9]) === 1;
         const phase = Number(row[10]) === 2 ? 2 : 1;
-        const skill = BOSS_SKILLS_MAP[Number(row[11])] ?? 'NONE';
+        const skill = SIM_BOSS_SKILLS[Number(row[11])] ?? 'NONE';
         const tpx = Number(row[12]);
         const tpz = Number(row[13]);
         const tpr = Number(row[14]);
@@ -1935,7 +1966,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
         if (
           !cb ||
-          cb.id !== bid ||
           cb.active !== active ||
           cb.defeated !== defeated ||
           cb.phase !== phase ||
@@ -1997,7 +2027,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const baseList: EnemyEntity[] = roster
         ? roster.map((re) => {
             const id = String(re.id);
-            const prev = existingById.get(id);
+            const prev = _simExistingEnemyById.get(id);
             if (prev) return prev;
             const kind = String(re.kind ?? 'SLIME') as EnemyKind;
             const tpl = ENEMY_TEMPLATES[kind] ?? ENEMY_TEMPLATES.SLIME;
@@ -2036,9 +2066,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         : current.enemies;
 
       patch.enemies = baseList.map((prev) => {
-        const row = enemyTupleById.get(prev.id);
+        const row = _simEnemyTupleById.get(prev.id);
         if (!row) return prev;
-        const st = ENEMY_STATES_MAP[Number(row[6])] ?? prev.state;
+        const st = SIM_ENEMY_STATES[Number(row[6])] ?? prev.state;
         const hp = Number(row[7]);
         const maxHp = Number(row[8]);
         const lv = Number(row[9]);
@@ -2078,16 +2108,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     if (bossesChanged) {
-      const existingBossById = new Map(current.bosses.map((b) => [b.id, b]));
-      const nextBosses: BossEntity[] = bTuples.map((row, idx) => {
+      const applyBossRow = (prev: BossEntity, row: unknown[]): BossEntity => {
         const bid = String(row[0]);
-        const prev = existingBossById.get(bid) ?? current.bosses[idx] ?? current.boss;
         const hp = Number(row[6]);
         const maxHp = Number(row[7]);
         const active = Number(row[8]) === 1;
         const defeated = Number(row[9]) === 1;
         const phase = (Number(row[10]) === 2 ? 2 : 1) as 1 | 2;
-        const skill = BOSS_SKILLS_MAP[Number(row[11])] ?? 'NONE';
+        const skill = SIM_BOSS_SKILLS[Number(row[11])] ?? 'NONE';
         const tpx = Number(row[12]);
         const tpz = Number(row[13]);
         const tpr = Number(row[14]);
@@ -2119,7 +2147,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           telegraphRadius: tpr,
           hurtFlashUntil: nextBossHurtUntil,
         };
+      };
+
+      const nextBosses: BossEntity[] = current.bosses.map((prev) => {
+        const row = _simBossTupleById.get(prev.id);
+        return row ? applyBossRow(prev, row) : prev;
       });
+      // Append any boss sent by server that wasn't in current.bosses yet
+      for (const [bid, row] of _simBossTupleById.entries()) {
+        if (!_simExistingBossById.has(bid)) {
+          nextBosses.push(applyBossRow(current.boss, row));
+        }
+      }
       patch.bosses = nextBosses;
       patch.boss = nextBosses[0] ?? current.boss;
       patch.bossArenas = current.bossArenas.map((a) => {
@@ -2129,7 +2168,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       if (current.mode !== 'PVP' && !current.tutorialMode) {
         const newlyDefeated = nextBosses.filter((b) => {
           if (!b.defeated) return false;
-          const prev = existingBossById.get(b.id);
+          const prev = _simExistingBossById.get(b.id);
           return !prev?.defeated || !current.unlockedPortals.includes(b.id);
         });
         if (newlyDefeated.length > 0) {
@@ -3116,6 +3155,39 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     void get().saveCurrentOpenWorldProgress(true);
   },
 
+  buildLocalPlayerProgressSnapshot: () => {
+    const s = get();
+    const lp = gameRefs.playerPosition;
+    const authUser = getActiveAuthUser();
+    return {
+      profileId: authUser?.profileId || getOrCreateProfileId(),
+      name: s.playerName || 'Warden',
+      cloakColor: s.cloakColor || '#b83227',
+      playerPos: [Number(lp.x.toFixed(2)), 1.35, Number(lp.z.toFixed(2))],
+      yaw: Number(gameRefs.playerYaw.toFixed(3)),
+      level: s.player.level,
+      exp: s.player.exp,
+      maxHp: s.player.maxHp,
+      currentHp: Math.max(1, Math.round(s.player.currentHp)),
+      baseAttack: s.player.baseAttack,
+      defense: s.player.defense,
+      moveSpeed: s.player.moveSpeed,
+      critChance: s.player.critChance,
+      critMultiplier: s.player.critMultiplier,
+      embers: s.player.embers,
+      potions: s.player.potions,
+      arrows: s.player.arrows,
+      maxArrows: s.player.maxArrows,
+      torches: s.player.torches,
+      tacticalItems: [...s.player.tacticalItems],
+      perks: [...s.player.perks],
+      equippedMelee: { ...s.player.equippedMelee } as unknown as Record<string, unknown>,
+      equippedBow: { ...s.player.equippedBow } as unknown as Record<string, unknown>,
+      inventory: s.player.inventory.map((w) => ({ ...w } as unknown as Record<string, unknown>)),
+      isDowned: s.playerState === 'DOWNED',
+    };
+  },
+
   saveCurrentOpenWorldProgress: async (silent = false) => {
     const s = get();
     if (!s.started || s.tutorialMode || s.mode === 'PVP' || s.gameOver) return false;
@@ -3134,50 +3206,71 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (s.isSavingProgress) return false;
     set({ isSavingProgress: true });
     try {
-      const lp = gameRefs.playerPosition;
+      const mySnapshot = s.buildLocalPlayerProgressSnapshot();
       const defeatedBossIds = s.bosses.filter((b) => b.defeated).map((b) => b.id);
       const unlockedPortals = Array.from(new Set([...s.unlockedPortals, ...defeatedBossIds]));
+
+      // CO-OP MODE: Ask server to gather ALL teammates' live info & positions and save to COOP slot!
+      if (s.mode === 'COOP' && s.roomCode) {
+        multiplayerClient.requestCoopSave({
+          snapshot: mySnapshot,
+          unlockedPortals,
+          chestOpened: s.chestOpened,
+          silent,
+        });
+        // Safety fallback unlock in case WS drops before ack
+        window.setTimeout(() => {
+          if (useGameStore.getState().isSavingProgress) {
+            useGameStore.setState({ isSavingProgress: false });
+          }
+        }, 5000);
+        return true;
+      }
+
+      // SOLO MODE: Save directly to the dedicated SOLO slot
       const payload: OpenWorldSaveData = {
-        version: 1,
+        version: 2,
+        mode: 'SOLO',
         worldSeed: s.mapSeed,
+        worldHalfSize: getActiveWorldHalfSize(),
+        bossCount: s.bosses.length,
         difficultyPreset: s.difficultyConfig.preset,
-        playerPos: [
-          Number(lp.x.toFixed(2)),
-          1.35,
-          Number(lp.z.toFixed(2)),
-        ],
-        level: s.player.level,
-        exp: s.player.exp,
-        maxHp: s.player.maxHp,
-        currentHp: Math.max(1, Math.round(s.player.currentHp)),
-        baseAttack: s.player.baseAttack,
-        defense: s.player.defense,
-        moveSpeed: s.player.moveSpeed,
-        critChance: s.player.critChance,
-        critMultiplier: s.player.critMultiplier,
-        embers: s.player.embers,
-        potions: s.player.potions,
-        arrows: s.player.arrows,
-        maxArrows: s.player.maxArrows,
-        torches: s.player.torches,
-        tacticalItems: [...s.player.tacticalItems],
-        perks: [...s.player.perks],
-        equippedMelee: { ...s.player.equippedMelee } as unknown as Record<string, unknown>,
-        equippedBow: { ...s.player.equippedBow } as unknown as Record<string, unknown>,
-        inventory: s.player.inventory.map((w) => ({ ...w } as unknown as Record<string, unknown>)),
+        playerPos: mySnapshot.playerPos,
+        yaw: mySnapshot.yaw,
+        level: mySnapshot.level,
+        exp: mySnapshot.exp,
+        maxHp: mySnapshot.maxHp,
+        currentHp: mySnapshot.currentHp,
+        baseAttack: mySnapshot.baseAttack,
+        defense: mySnapshot.defense,
+        moveSpeed: mySnapshot.moveSpeed,
+        critChance: mySnapshot.critChance,
+        critMultiplier: mySnapshot.critMultiplier,
+        embers: mySnapshot.embers,
+        potions: mySnapshot.potions,
+        arrows: mySnapshot.arrows,
+        maxArrows: mySnapshot.maxArrows,
+        torches: mySnapshot.torches,
+        tacticalItems: mySnapshot.tacticalItems,
+        perks: mySnapshot.perks,
+        equippedMelee: mySnapshot.equippedMelee,
+        equippedBow: mySnapshot.equippedBow,
+        inventory: mySnapshot.inventory,
         defeatedBossIds,
         unlockedPortals,
         chestOpened: s.chestOpened,
+        shrineLit: s.shrineLit,
+        isNight: s.isNight,
       };
-      const res = await saveOpenWorldProgress(payload);
+      const res = await saveOpenWorldProgress(payload, 'SOLO');
       if (res.ok) {
         const savedAt = res.savedAt ?? new Date().toISOString();
         set({ lastSavedAt: savedAt, isSavingProgress: false });
         if (!silent) {
           get().showEventBanner(
             get().language === 'en'
-              ? '💾 Open World progress saved!'
-              : '💾 Đã lưu tiến trình Thế Giới Mở!',
+              ? '💾 Solo Open World progress saved!'
+              : '💾 Đã lưu tiến trình Chơi Đơn (Solo)!',
             2600
           );
         }
@@ -3318,6 +3411,126 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       };
     });
     get().syncEnemiesToTotalPlayerLevel();
+  },
+
+  applyCoopResumedState: (savedPlayer, resumedWorld) => {
+    const defaults = createInitialPlayerStats();
+    const defeatedSet = new Set(
+      Array.isArray(resumedWorld?.defeatedBossIds) ? resumedWorld.defeatedBossIds : []
+    );
+    const unlockedSet = new Set([
+      ...(Array.isArray(resumedWorld?.unlockedPortals) ? resumedWorld.unlockedPortals : []),
+      ...defeatedSet,
+    ]);
+
+    let nextPlayerPatch: Partial<PlayerStats> | null = null;
+    let restoredLevel = get().player.level;
+
+    if (savedPlayer) {
+      const equippedMelee = sanitizeSavedWeapon(savedPlayer.equippedMelee, defaults.equippedMelee);
+      const equippedBow = sanitizeSavedWeapon(savedPlayer.equippedBow, defaults.equippedBow);
+      const rawInv = Array.isArray(savedPlayer.inventory) ? savedPlayer.inventory : [];
+      const restoredInv: WeaponData[] = rawInv
+        .map((item, i) => sanitizeSavedWeapon(item, i === 0 ? equippedMelee : equippedBow))
+        .slice(0, 32);
+      if (!restoredInv.some((w) => w.id === equippedMelee.id)) restoredInv.unshift(equippedMelee);
+      if (!restoredInv.some((w) => w.id === equippedBow.id)) restoredInv.push(equippedBow);
+
+      restoredLevel = Math.max(1, Math.min(99, Math.round(Number(savedPlayer.level) || 1)));
+      const restoredMaxHp = Math.max(80, Math.round(Number(savedPlayer.maxHp) || defaults.maxHp));
+      const restoredHp = Math.max(
+        1,
+        Math.min(restoredMaxHp, Math.round(Number(savedPlayer.currentHp) || restoredMaxHp))
+      );
+      const validTacticals = (
+        Array.isArray(savedPlayer.tacticalItems) ? savedPlayer.tacticalItems : []
+      ).filter((t): t is TacticalItemKind => t === 'SMOKE_BOMB' || t === 'BEAR_TRAP');
+      const validPerks = (Array.isArray(savedPlayer.perks) ? savedPlayer.perks : []).filter(
+        (p): p is PerkId => p in PERK_CATALOG
+      );
+
+      if (Array.isArray(savedPlayer.playerPos) && savedPlayer.playerPos.length >= 3) {
+        const sx = Number.isFinite(Number(savedPlayer.playerPos[0]))
+          ? Number(savedPlayer.playerPos[0])
+          : PLAYER_SPAWN[0];
+        const sz = Number.isFinite(Number(savedPlayer.playerPos[2]))
+          ? Number(savedPlayer.playerPos[2])
+          : PLAYER_SPAWN[2];
+        const safePos: [number, number, number] = [sx, 1.35, sz];
+        gameRefs.pendingTeleportPos = safePos;
+        gameRefs.playerPosition.set(sx, 1.0, sz);
+        gameRefs.playerVisualPosition.set(sx, 1.0, sz);
+      }
+      if (Number.isFinite(Number(savedPlayer.yaw))) {
+        gameRefs.playerYaw = Number(savedPlayer.yaw);
+      }
+
+      nextPlayerPatch = {
+        level: restoredLevel,
+        exp: Math.max(0, Math.round(Number(savedPlayer.exp) || 0)),
+        expToNextLevel: calcExpToNextLevel(restoredLevel),
+        maxHp: restoredMaxHp,
+        currentHp: restoredHp,
+        baseAttack: Math.max(10, Math.round(Number(savedPlayer.baseAttack) || defaults.baseAttack)),
+        defense: Math.max(0, Math.round(Number(savedPlayer.defense) || defaults.defense)),
+        moveSpeed: Number.isFinite(Number(savedPlayer.moveSpeed))
+          ? Number(savedPlayer.moveSpeed)
+          : defaults.moveSpeed,
+        critChance: Number.isFinite(Number(savedPlayer.critChance))
+          ? Number(savedPlayer.critChance)
+          : defaults.critChance,
+        critMultiplier: Number.isFinite(Number(savedPlayer.critMultiplier))
+          ? Number(savedPlayer.critMultiplier)
+          : defaults.critMultiplier,
+        embers: Math.max(0, Math.round(Number(savedPlayer.embers) || 0)),
+        potions: Math.max(0, Math.round(Number(savedPlayer.potions) || 0)),
+        arrows: Math.max(0, Math.round(Number(savedPlayer.arrows) || 0)),
+        maxArrows: Math.max(10, Math.round(Number(savedPlayer.maxArrows) || defaults.maxArrows)),
+        torches: Math.max(0, Math.min(MAX_TORCHES, Math.round(Number(savedPlayer.torches) || 0))),
+        tacticalItems: validTacticals.slice(0, 2),
+        perks: Array.from(new Set(validPerks)),
+        equippedMelee,
+        equippedBow,
+        inventory: restoredInv,
+      };
+    }
+
+    set((s) => {
+      const nextBosses = s.bosses.map((b) =>
+        defeatedSet.has(b.id)
+          ? {
+              ...b,
+              hp: 0,
+              active: false,
+              defeated: true,
+              state: 'DEAD' as EnemyState,
+              currentSkill: 'NONE' as BossSkill,
+            }
+          : b
+      );
+      const nextArenas = s.bossArenas.map((a) =>
+        defeatedSet.has(a.arenaId) ? { ...a, isAwakened: false, isCleared: true } : a
+      );
+      return {
+        chestOpened: Boolean(resumedWorld?.chestOpened) || s.chestOpened,
+        shrineLit: Boolean(resumedWorld?.shrineLit) || s.shrineLit,
+        unlockedPortals: Array.from(new Set([...s.unlockedPortals, ...unlockedSet])),
+        lastLevelReached: restoredLevel,
+        bosses: nextBosses,
+        bossArenas: nextArenas,
+        boss: nextBosses[0] ?? s.boss,
+        player: nextPlayerPatch ? { ...s.player, ...nextPlayerPatch } : s.player,
+        eventBannerText:
+          s.language === 'en'
+            ? `🗺️ Resumed Co-op Journey (Lv.${restoredLevel} • ${defeatedSet.size}/${nextBosses.length} Bosses)`
+            : `🗺️ Đã khôi phục tiến trình Co-op (Lv.${restoredLevel} • ${defeatedSet.size}/${nextBosses.length} Boss)`,
+        eventBannerUntil: performance.now() + 4500,
+      };
+    });
+
+    // Immediately broadcast restored position/HP/level/gear to teammates and server!
+    pushImmediatePlayerState(get());
+    multiplayerClient.sendPlayerProgressSnapshot(get().buildLocalPlayerProgressSnapshot());
   },
 
   setNearbyAirdropId: (nearbyAirdropId) => {

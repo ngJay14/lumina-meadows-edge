@@ -164,6 +164,7 @@ export function NetworkSync() {
   const soloRecordedResetRef = useRef(-1);
   const coopVictorySentResetRef = useRef(-1);
   const lastResetSeenRef = useRef(-1);
+  const lastProgressSyncRef = useRef(0);
 
   const runSyncTick = () => {
     const store = useGameStore.getState();
@@ -220,15 +221,22 @@ export function NetworkSync() {
       multiplayerClient.sendCoopVictory();
     }
 
+    // Co-op: periodically sync local player's full gear/inventory/stats/perks snapshot to server
+    // so ANY teammate or Host saving Co-op progress captures 100% of every player's latest data!
+    if (store.mode === 'COOP' && store.started && !store.gameOver && now - lastProgressSyncRef.current >= 5000) {
+      lastProgressSyncRef.current = now;
+      multiplayerClient.sendPlayerProgressSnapshot(store.buildLocalPlayerProgressSnapshot());
+    }
+
     // Auto-respawn timer in Co-op when local player falls (never auto-respawn in PvP!)
     if (store.mode === 'COOP' && store.coopRespawnAt && now >= store.coopRespawnAt) {
       store.respawnLocalCoopPlayer();
     }
 
-    // Adaptive Player State Sync: 15Hz (66ms) when moving/fighting, 4Hz (250ms) when completely idle
-    // + Stop Redundancy (Spec C.3): guarantees 2 consecutive zero-velocity packets on sudden stop!
+    // Adaptive Player State Sync: ~13.3Hz (75ms) when moving/fighting, ~3.3Hz (300ms) when idle
+    // + Stop Redundancy: guarantees 2 consecutive zero-velocity packets on sudden stop!
     const elapsedPlayer = now - lastPlayerSyncRef.current;
-    if (elapsedPlayer >= 66) {
+    if (elapsedPlayer >= 75) {
       const pkt = buildLocalPlayerPacket(now);
       const speedSq = pkt.velocity[0] * pkt.velocity[0] + pkt.velocity[1] * pkt.velocity[1];
       const isMovingNow = speedSq > 0.01;
@@ -237,9 +245,9 @@ export function NetworkSync() {
       }
       wasMovingRef.current = isMovingNow;
 
-      const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0},${pkt.damageDealt},${pkt.damageTaken}`;
+      const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0}`;
       const forceStopPush = stopRedundancyRef.current > 0;
-      if (forceStopPush || sig !== lastPlayerSigRef.current || elapsedPlayer >= 250) {
+      if (forceStopPush || sig !== lastPlayerSigRef.current || elapsedPlayer >= 300) {
         if (forceStopPush) stopRedundancyRef.current -= 1;
         lastPlayerSigRef.current = sig;
         lastPlayerSyncRef.current = now;

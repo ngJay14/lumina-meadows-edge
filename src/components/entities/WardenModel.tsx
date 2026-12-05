@@ -54,10 +54,14 @@ export interface WardenModelProps {
   meleeRarity: Rarity;
   bowColor: string;
   bowRarity?: Rarity;
+  castShadows?: boolean;
   animInputRef: React.MutableRefObject<WardenAnimInput>;
 }
 
-function cloneSceneWithMaterials(source: THREE.Object3D): {
+function cloneSceneWithMaterials(
+  source: THREE.Object3D,
+  castShadows = true
+): {
   clone: THREE.Object3D;
   materials: THREE.Material[];
 } {
@@ -66,8 +70,8 @@ function cloneSceneWithMaterials(source: THREE.Object3D): {
   clone.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = castShadows;
+      mesh.receiveShadow = castShadows;
       const cloneOne = (m: THREE.Material) => {
         const copy = m.clone();
         materials.push(copy);
@@ -95,6 +99,7 @@ export function WardenModel({
   meleeRarity,
   bowColor,
   bowRarity = 'COMMON',
+  castShadows = true,
   animInputRef,
 }: WardenModelProps) {
   const playerScene = useResolvedAssetScene('player');
@@ -112,9 +117,9 @@ export function WardenModel({
   // Clone articulated player.glb + bow + torch, locate exact joint nodes:
   // PlayerRoot -> Body (Head, Arm_L -> Torch, Arm_R -> Weapon/Bow), Leg_L, Leg_R
   const rig = useMemo(() => {
-    const p = cloneSceneWithMaterials(playerScene);
-    const b = cloneSceneWithMaterials(bowScene);
-    const tc = cloneSceneWithMaterials(torchScene);
+    const p = cloneSceneWithMaterials(playerScene, castShadows);
+    const b = cloneSceneWithMaterials(bowScene, castShadows);
+    const tc = cloneSceneWithMaterials(torchScene, false);
 
     // Disable castShadow & receiveShadow on Torch Flame node for crisp glowing low-poly flame
     const torchFlame = tc.clone.getObjectByName('Flame') ?? null;
@@ -214,7 +219,7 @@ export function WardenModel({
       allStdMats,
       ownedMats: [...p.materials, ...b.materials, ...tc.materials],
     };
-  }, [playerScene, bowScene, torchScene]);
+  }, [playerScene, bowScene, torchScene, castShadows]);
 
   // Apply chosen Co-op / Solo cloak color
   useEffect(() => {

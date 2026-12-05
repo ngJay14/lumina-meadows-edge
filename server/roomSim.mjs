@@ -227,12 +227,20 @@ function getPvpMobCapForFog(radius, maxRadius, playerCount = 2) {
   return baseCap;
 }
 
-function getBossArenaCenters(playerCount, halfSize, mode = 'COOP') {
+function getBossArenaCenters(playerCount, halfSize, mode = 'COOP', bossCountOverride = null) {
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  const arenaCount = mode === 'PVP' ? (clamped >= 5 ? 3 : clamped >= 3 ? 2 : 1) : 5;
+  const mapCfg = getActiveGameConfig().map;
+  const arenaCount =
+    mode === 'PVP'
+      ? clamped >= 5
+        ? 3
+        : clamped >= 3
+        ? 2
+        : 1
+      : Math.max(1, Math.min(5, Math.round(bossCountOverride || mapCfg.coopBossCount || 5)));
   const maxEdge = Math.max(20, halfSize - 18.5);
   if (arenaCount === 1) {
-    const northZ = -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.6)));
+    const northZ = -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.56)));
     return [[0, Number(northZ.toFixed(1))]];
   }
   if (arenaCount === 2) {
@@ -253,18 +261,19 @@ function getBossArenaCenters(playerCount, halfSize, mode = 'COOP') {
       [sideX, southZ],
     ];
   }
-  const northZ = -Math.min(maxEdge - 2, Math.max(46, Math.round(halfSize * 0.48)));
-  const sideX = Math.min(maxEdge - 2, Math.max(60, Math.round(halfSize * 0.62)));
+  const northZ = -Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.48)));
+  const sideX = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.62)));
   const sideZ = -Math.round(halfSize * 0.16);
-  const southX = Math.min(maxEdge - 4, Math.max(52, Math.round(halfSize * 0.54)));
-  const southZ = Math.min(maxEdge - 2, Math.max(54, Math.round(halfSize * 0.54)));
-  return [
+  const southX = Math.min(maxEdge - 4, Math.max(26, Math.round(halfSize * 0.54)));
+  const southZ = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.54)));
+  const allFive = [
     [0, northZ],
     [-sideX, sideZ],
     [sideX, sideZ],
     [-southX, southZ],
     [southX, southZ],
   ];
+  return allFive.slice(0, Math.min(5, arenaCount));
 }
 
 function rollMobWeaponDrop() {
@@ -306,15 +315,16 @@ export class RoomSimulation {
     this.halfSize = room.worldHalfSize || 56;
     this.mode = room.roomMode === 'PVP' ? 'PVP' : 'COOP';
     this.diff = room.difficultyConfig;
-    this.shrineLit = false;
-    this.chestOpened = false;
+    const resume = this.mode === 'COOP' && room.resumedCoopSave ? room.resumedCoopSave : null;
+    this.shrineLit = Boolean(resume?.shrineLit);
+    this.chestOpened = Boolean(resume?.chestOpened);
 
     const timers = getActiveGameConfig().worldTimers;
     // Authoritative Day/Night clock (configurable via Admin Portal)
-    this.cycleElapsedSec = 0;
-    this.isNight = false;
-    this.nightFactor = 0;
-    this.dayNightRemainingSec = timers.dayDurationSec;
+    this.isNight = Boolean(resume?.isNight);
+    this.cycleElapsedSec = this.isNight ? timers.dayDurationSec : 0;
+    this.nightFactor = this.isNight ? 1 : 0;
+    this.dayNightRemainingSec = this.isNight ? timers.nightDurationSec : timers.dayDurationSec;
 
     // Authoritative PvP Toxic Fog state
     const fogCenter = Array.isArray(room.fogCenter) ? room.fogCenter : [0, 0];
@@ -332,11 +342,32 @@ export class RoomSimulation {
       elapsedSec: 0,
     };
 
-    this.arenaCenters = getBossArenaCenters(room.players.size, this.halfSize, this.mode);
+    const resumeBossCount =
+      resume && Number.isFinite(Number(resume.bossCount)) ? Number(resume.bossCount) : null;
+    this.arenaCenters = getBossArenaCenters(
+      room.players.size,
+      this.halfSize,
+      this.mode,
+      resumeBossCount
+    );
     this.bosses = this.createInitialBosses();
+    if (resume && Array.isArray(resume.defeatedBossIds) && resume.defeatedBossIds.length > 0) {
+      const defeatedSet = new Set(resume.defeatedBossIds.map(String));
+      for (const b of this.bosses) {
+        if (defeatedSet.has(b.id)) {
+          b.defeated = true;
+          b.active = false;
+          b.hp = 0;
+          b.state = 'DEAD';
+          b.skill = 'NONE';
+        }
+      }
+    }
     this.enemies = this.createInitialEnemies();
     this.droppedItems = new Map();
     this.lastSyncedEnemyState = new Map();
+    this.lastSyncedBossState = new Map();
+    this.rosterDirty = true;
   }
 
   getTotalPlayerLevel() {
@@ -1395,6 +1426,7 @@ export class RoomSimulation {
   }
 
   summonBossMinions(b) {
+    this.rosterDirty = true;
     const totalLv = this.getTotalPlayerLevel();
     const kinds = ['SLIME', 'SLIME', 'WOLF'];
     for (let i = 0; i < kinds.length; i++) {
@@ -1765,7 +1797,9 @@ export class RoomSimulation {
   }
 
   broadcastSimTick(now) {
-    const isKeyframe = this.tickCount === 1 || this.tickCount % 40 === 0; // Full sync every 2s
+    const isKeyframe = this.tickCount === 1 || this.tickCount % 120 === 0; // Full keyframe every 6s (eliminates 2s GC stutter!)
+    const includeRoster = this.tickCount === 1 || this.rosterDirty;
+    if (includeRoster) this.rosterDirty = false;
 
     // Ultra-compact enemy tuples: [id, x, z, vx, vz, yaw, stateIdx, hp, maxHp, level, isHurt]
     const eTuples = [];
@@ -1787,27 +1821,44 @@ export class RoomSimulation {
       eTuples.push([e.id, x, z, vx, vz, yaw, stIdx >= 0 ? stIdx : 1, e.hp, e.maxHp, e.level, hurt]);
     }
 
-    // Ultra-compact boss tuples:
-    // [id, x, z, vx, vz, yaw, hp, maxHp, active, defeated, phase, skillIdx, tpx, tpz, tpr, hurt, mireTargets]
-    const bTuples = this.bosses.map((b) => [
-      b.id,
-      r2(b.x),
-      r2(b.z),
-      r2(b.vx),
-      r2(b.vz),
-      r2(b.yaw),
-      b.hp,
-      b.maxHp,
-      b.active ? 1 : 0,
-      b.defeated ? 1 : 0,
-      b.phase,
-      Math.max(0, BOSS_SKILLS.indexOf(b.skill)),
-      r2(b.slamTargetX),
-      r2(b.slamTargetZ),
-      r2(b.telegraphRadius),
-      now < b.hurtUntil ? 1 : 0,
-      b.mireTargets.length > 0 ? b.mireTargets : null,
-    ]);
+    // Delta-compressed boss tuples: only stream bosses whose state/pos/HP/skill actually changed!
+    const bTuples = [];
+    for (let i = 0; i < this.bosses.length; i++) {
+      const b = this.bosses[i];
+      const bx = r2(b.x);
+      const bz = r2(b.z);
+      const bvx = r2(b.vx);
+      const bvz = r2(b.vz);
+      const byaw = r2(b.yaw);
+      const bAct = b.active ? 1 : 0;
+      const bDef = b.defeated ? 1 : 0;
+      const bSkill = Math.max(0, BOSS_SKILLS.indexOf(b.skill));
+      const bHurt = now < b.hurtUntil ? 1 : 0;
+      const bSig = `${bx},${bz},${bvx},${bvz},${byaw},${b.hp},${bAct},${bDef},${b.phase},${bSkill},${bHurt},${b.mireTargets.length}`;
+      if (!isKeyframe && this.lastSyncedBossState.get(b.id) === bSig) {
+        continue;
+      }
+      this.lastSyncedBossState.set(b.id, bSig);
+      bTuples.push([
+        b.id,
+        bx,
+        bz,
+        bvx,
+        bvz,
+        byaw,
+        b.hp,
+        b.maxHp,
+        bAct,
+        bDef,
+        b.phase,
+        bSkill,
+        r2(b.slamTargetX),
+        r2(b.slamTargetZ),
+        r2(b.telegraphRadius),
+        bHurt,
+        b.mireTargets.length > 0 ? b.mireTargets : null,
+      ]);
+    }
 
     const pkt = {
       type: 'SIM_TICK',
@@ -1817,7 +1868,7 @@ export class RoomSimulation {
       b: bTuples,
     };
 
-    if (isKeyframe || now - this.lastDayNightBroadcastAt >= 900) {
+    if (isKeyframe || now - this.lastDayNightBroadcastAt >= 1000) {
       this.lastDayNightBroadcastAt = now;
       pkt.dn = [
         this.isNight ? 1 : 0,
@@ -1827,7 +1878,7 @@ export class RoomSimulation {
       ];
     }
 
-    if (this.mode === 'PVP' && (isKeyframe || now - this.lastFogBroadcastAt >= 450)) {
+    if (this.mode === 'PVP' && (isKeyframe || now - this.lastFogBroadcastAt >= 500)) {
       this.lastFogBroadcastAt = now;
       pkt.fog = [
         r2(this.fog.radius),
@@ -1839,9 +1890,11 @@ export class RoomSimulation {
       ];
     }
 
-    if (isKeyframe) {
-      pkt.roster = this.getInitialRosterPayload().enemies;
-      this.cb.broadcastRoom(this.room, pkt, null, { droppable: false });
+    if (isKeyframe || includeRoster) {
+      if (includeRoster) {
+        pkt.roster = this.getInitialRosterPayload().enemies;
+      }
+      this.cb.broadcastRoom(this.room, pkt, null, { droppable: !includeRoster });
       return;
     }
 

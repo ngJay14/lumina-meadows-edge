@@ -2049,28 +2049,48 @@ export async function adminPruneInactiveAssetSkins(assetKey = null) {
   }
 }
 
-export async function getPlayerOpenWorldSave(profileId) {
+function normalizeSaveSlots(raw, fallbackUpdatedAt = null) {
+  if (!raw || typeof raw !== 'object') {
+    return { solo: null, coop: null };
+  }
+  if (raw.schemaVersion === 2) {
+    return {
+      solo: raw.solo && typeof raw.solo === 'object' ? raw.solo : null,
+      coop: raw.coop && typeof raw.coop === 'object' ? raw.coop : null,
+    };
+  }
+  // Backwards compatibility for legacy v1 single-slot saves -> treat as Solo (or Co-op if tagged)
+  const legacyMode = raw.mode === 'COOP' ? 'coop' : 'solo';
+  const hydrated = {
+    ...raw,
+    mode: legacyMode === 'coop' ? 'COOP' : 'SOLO',
+    savedAt: raw.savedAt || fallbackUpdatedAt || new Date().toISOString(),
+  };
+  return legacyMode === 'coop' ? { solo: null, coop: hydrated } : { solo: hydrated, coop: null };
+}
+
+export async function getPlayerOpenWorldSaves(profileId) {
   const pid = sanitizeProfileId(profileId);
-  if (!dbReady || !pool || !pid) return null;
+  if (!dbReady || !pool || !pid) return { solo: null, coop: null };
   try {
     const res = await pool.query(
       'SELECT save_data, updated_at FROM player_open_world_saves WHERE profile_id = $1',
       [pid]
     );
-    if (res.rowCount === 0) return null;
-    const data = res.rows[0].save_data;
-    if (!data || typeof data !== 'object') return null;
-    return {
-      ...data,
-      savedAt: res.rows[0].updated_at,
-    };
+    if (res.rowCount === 0) return { solo: null, coop: null };
+    return normalizeSaveSlots(res.rows[0].save_data, res.rows[0].updated_at);
   } catch (err) {
-    console.warn('[Lumina DB] getPlayerOpenWorldSave failed:', err.message);
-    return null;
+    console.warn('[Lumina DB] getPlayerOpenWorldSaves failed:', err.message);
+    return { solo: null, coop: null };
   }
 }
 
-export async function upsertPlayerOpenWorldSave(profileId, rawSave) {
+export async function getPlayerOpenWorldSave(profileId, mode = 'SOLO') {
+  const slots = await getPlayerOpenWorldSaves(profileId);
+  return mode === 'COOP' ? slots.coop : slots.solo;
+}
+
+export async function upsertPlayerOpenWorldSave(profileId, rawSave, mode = 'SOLO') {
   const pid = sanitizeProfileId(profileId);
   if (!dbReady || !pool || !pid) {
     return { ok: false, error: 'PostgreSQL chưa sẵn sàng.' };
@@ -2078,11 +2098,24 @@ export async function upsertPlayerOpenWorldSave(profileId, rawSave) {
   if (!rawSave || typeof rawSave !== 'object') {
     return { ok: false, error: 'Dữ liệu lưu không hợp lệ.' };
   }
-  const serialized = JSON.stringify(rawSave);
-  if (serialized.length > 32 * 1024) {
-    return { ok: false, error: 'Dữ liệu tiến trình vượt quá giới hạn 32 KB.' };
-  }
+  const slotKey = mode === 'COOP' || rawSave.mode === 'COOP' ? 'coop' : 'solo';
+  const savedAt = new Date().toISOString();
   try {
+    const existing = await getPlayerOpenWorldSaves(pid);
+    const nextEnvelope = {
+      schemaVersion: 2,
+      solo: existing.solo,
+      coop: existing.coop,
+    };
+    nextEnvelope[slotKey] = {
+      ...rawSave,
+      mode: slotKey === 'coop' ? 'COOP' : 'SOLO',
+      savedAt,
+    };
+    const serialized = JSON.stringify(nextEnvelope);
+    if (serialized.length > 128 * 1024) {
+      return { ok: false, error: 'Dữ liệu tiến trình vượt quá giới hạn 128 KB.' };
+    }
     const res = await pool.query(
       `INSERT INTO player_open_world_saves (profile_id, save_data, updated_at)
        VALUES ($1, $2::jsonb, NOW())
@@ -2092,18 +2125,40 @@ export async function upsertPlayerOpenWorldSave(profileId, rawSave) {
        RETURNING updated_at`,
       [pid, serialized]
     );
-    return { ok: true, savedAt: res.rows[0]?.updated_at || new Date().toISOString() };
+    return {
+      ok: true,
+      mode: slotKey === 'coop' ? 'COOP' : 'SOLO',
+      savedAt: res.rows[0]?.updated_at || savedAt,
+    };
   } catch (err) {
     console.warn('[Lumina DB] upsertPlayerOpenWorldSave failed:', err.message);
     return { ok: false, error: 'Không thể lưu tiến trình vào database.' };
   }
 }
 
-export async function deletePlayerOpenWorldSave(profileId) {
+export async function deletePlayerOpenWorldSave(profileId, mode = 'SOLO') {
   const pid = sanitizeProfileId(profileId);
   if (!dbReady || !pool || !pid) return { ok: true };
   try {
-    await pool.query('DELETE FROM player_open_world_saves WHERE profile_id = $1', [pid]);
+    if (mode === 'ALL') {
+      await pool.query('DELETE FROM player_open_world_saves WHERE profile_id = $1', [pid]);
+      return { ok: true };
+    }
+    const existing = await getPlayerOpenWorldSaves(pid);
+    const slotKey = mode === 'COOP' ? 'coop' : 'solo';
+    const nextEnvelope = {
+      schemaVersion: 2,
+      solo: slotKey === 'solo' ? null : existing.solo,
+      coop: slotKey === 'coop' ? null : existing.coop,
+    };
+    if (!nextEnvelope.solo && !nextEnvelope.coop) {
+      await pool.query('DELETE FROM player_open_world_saves WHERE profile_id = $1', [pid]);
+    } else {
+      await pool.query(
+        `UPDATE player_open_world_saves SET save_data = $2::jsonb, updated_at = NOW() WHERE profile_id = $1`,
+        [pid, JSON.stringify(nextEnvelope)]
+      );
+    }
     return { ok: true };
   } catch (err) {
     console.warn('[Lumina DB] deletePlayerOpenWorldSave failed:', err.message);

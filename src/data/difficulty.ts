@@ -218,8 +218,13 @@ export function getBossArenaCountForMode(
   tutorialMode = false
 ): number {
   if (tutorialMode) return 1;
-  // Open World mode applies exclusively to Solo & Co-op (5 distinct Boss Sanctums!)
-  if (mode === 'SOLO' || mode === 'COOP') return 5;
+  const mapCfg = getLiveGameConfig().map;
+  if (mode === 'SOLO') {
+    return Math.max(1, Math.min(5, Math.round(mapCfg.soloBossCount || 5)));
+  }
+  if (mode === 'COOP') {
+    return Math.max(1, Math.min(5, Math.round(mapCfg.coopBossCount || 5)));
+  }
   const n = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
   if (n <= 2) return 1;
   if (n <= 4) return 2;
