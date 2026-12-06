@@ -13,6 +13,11 @@ import {
   sanitizeSkinTransform,
   validateGlbBuffer,
 } from './assetCatalog.mjs';
+import { runSqlMigrations } from './migrations/runner.mjs';
+import { PostgresBlobAdapter } from './blobStorage.mjs';
+import { WorldReleaseEngine } from './releaseEngine.mjs';
+import { listAdminAuditLogs, recordAdminAuditLog } from './auditLogs.mjs';
+import { upgradeAndSanitizeSaveEnvelope } from './saveUpgrader.mjs';
 
 const { Pool, Client } = pg;
 
@@ -341,6 +346,10 @@ export async function initDatabase() {
 
     await pool.query('SELECT 1');
     await pool.query(SCHEMA_SQL);
+    const migResult = await runSqlMigrations(pool);
+    if (migResult.applied.length > 0) {
+      console.log(`[Lumina DB] Applied SQL migrations: ${migResult.applied.join(', ')}`);
+    }
     // Clear any stale active_rooms left over from a previous server crash/restart
     await pool.query('DELETE FROM active_rooms').catch(() => {});
     dbReady = true;
@@ -349,6 +358,7 @@ export async function initDatabase() {
     await ensureAdminAccount();
     await loadPersistedGameConfig();
     await loadActiveAssetManifest();
+    await releaseEngine.ensureActiveReleaseOnBoot();
 
     if (!chatFlushTimer) {
       chatFlushTimer = setInterval(() => {
@@ -1137,14 +1147,15 @@ export async function upsertActiveRoom({
   playerCount = 1,
   started = false,
   matchEnded = false,
+  pinnedReleaseId = null,
 }) {
   if (!dbReady || !pool || !roomCode) return;
   try {
     await pool.query(
       `INSERT INTO active_rooms (
-         room_code, host_name, room_mode, difficulty_preset, player_count, started, match_ended, updated_at
+         room_code, host_name, room_mode, difficulty_preset, player_count, started, match_ended, pinned_release_id, updated_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
        ON CONFLICT (room_code) DO UPDATE SET
          host_name = EXCLUDED.host_name,
          room_mode = EXCLUDED.room_mode,
@@ -1152,6 +1163,7 @@ export async function upsertActiveRoom({
          player_count = EXCLUDED.player_count,
          started = EXCLUDED.started,
          match_ended = EXCLUDED.match_ended,
+         pinned_release_id = COALESCE(active_rooms.pinned_release_id, EXCLUDED.pinned_release_id),
          updated_at = NOW()`,
       [
         String(roomCode).slice(0, 12),
@@ -1161,6 +1173,7 @@ export async function upsertActiveRoom({
         Math.max(0, Math.round(Number(playerCount || 0))),
         Boolean(started),
         Boolean(matchEnded),
+        pinnedReleaseId ? Number(pinnedReleaseId) : null,
       ]
     );
   } catch (err) {
@@ -2049,24 +2062,27 @@ export async function adminPruneInactiveAssetSkins(assetKey = null) {
   }
 }
 
+export const blobStorage = new PostgresBlobAdapter(() => (dbReady ? pool : null));
+
+export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null), {
+  getActiveAssetOverrides: () => getActiveAssetManifest(),
+});
+
+export async function logAdminAudit(entry) {
+  return recordAdminAuditLog(dbReady ? pool : null, entry);
+}
+
+export async function getAdminAuditLogs(options = {}) {
+  return listAdminAuditLogs(dbReady ? pool : null, options);
+}
+
 function normalizeSaveSlots(raw, fallbackUpdatedAt = null) {
-  if (!raw || typeof raw !== 'object') {
-    return { solo: null, coop: null };
-  }
-  if (raw.schemaVersion === 2) {
-    return {
-      solo: raw.solo && typeof raw.solo === 'object' ? raw.solo : null,
-      coop: raw.coop && typeof raw.coop === 'object' ? raw.coop : null,
-    };
-  }
-  // Backwards compatibility for legacy v1 single-slot saves -> treat as Solo (or Co-op if tagged)
-  const legacyMode = raw.mode === 'COOP' ? 'coop' : 'solo';
-  const hydrated = {
-    ...raw,
-    mode: legacyMode === 'coop' ? 'COOP' : 'SOLO',
-    savedAt: raw.savedAt || fallbackUpdatedAt || new Date().toISOString(),
-  };
-  return legacyMode === 'coop' ? { solo: null, coop: hydrated } : { solo: hydrated, coop: null };
+  const activeManifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+  const upgraded = upgradeAndSanitizeSaveEnvelope(raw, {
+    fallbackUpdatedAt,
+    manifest: activeManifest,
+  });
+  return upgraded;
 }
 
 export async function getPlayerOpenWorldSaves(profileId) {
@@ -2078,7 +2094,20 @@ export async function getPlayerOpenWorldSaves(profileId) {
       [pid]
     );
     if (res.rowCount === 0) return { solo: null, coop: null };
-    return normalizeSaveSlots(res.rows[0].save_data, res.rows[0].updated_at);
+    const result = normalizeSaveSlots(res.rows[0].save_data, res.rows[0].updated_at);
+    // Lazily persist v1 -> v2 upgrade back to PostgreSQL so subsequent reads are already v2
+    if (result.upgradedFromV1) {
+      void pool
+        .query(
+          'UPDATE player_open_world_saves SET save_data = $2::jsonb, updated_at = NOW() WHERE profile_id = $1',
+          [pid, JSON.stringify(result.envelope)]
+        )
+        .catch(() => {});
+    }
+    return {
+      solo: result.envelope.solo,
+      coop: result.envelope.coop,
+    };
   } catch (err) {
     console.warn('[Lumina DB] getPlayerOpenWorldSaves failed:', err.message);
     return { solo: null, coop: null };
@@ -2102,16 +2131,24 @@ export async function upsertPlayerOpenWorldSave(profileId, rawSave, mode = 'SOLO
   const savedAt = new Date().toISOString();
   try {
     const existing = await getPlayerOpenWorldSaves(pid);
-    const nextEnvelope = {
+    const activeManifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+    const rawEnvelope = {
       schemaVersion: 2,
+      schema_version: 2,
       solo: existing.solo,
       coop: existing.coop,
     };
-    nextEnvelope[slotKey] = {
+    rawEnvelope[slotKey] = {
       ...rawSave,
+      schemaVersion: 2,
+      schema_version: 2,
       mode: slotKey === 'coop' ? 'COOP' : 'SOLO',
       savedAt,
     };
+    const nextEnvelope = upgradeAndSanitizeSaveEnvelope(rawEnvelope, {
+      fallbackUpdatedAt: savedAt,
+      manifest: activeManifest,
+    }).envelope;
     const serialized = JSON.stringify(nextEnvelope);
     if (serialized.length > 128 * 1024) {
       return { ok: false, error: 'Dữ liệu tiến trình vượt quá giới hạn 128 KB.' };

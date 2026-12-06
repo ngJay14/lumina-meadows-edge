@@ -1,3 +1,5 @@
+import { isDraftPreviewMode } from '../data/worldManifest';
+
 const PROFILE_ID_STORAGE_KEY = 'lumina_profile_id_v1';
 const AUTH_TOKEN_STORAGE_KEY = 'lumina_auth_token_v1';
 
@@ -478,6 +480,9 @@ export async function saveOpenWorldProgress(
   save: OpenWorldSaveData,
   mode: 'SOLO' | 'COOP' = 'SOLO'
 ): Promise<{ ok: boolean; savedAt?: string; error?: string }> {
+  if (isDraftPreviewMode()) {
+    return { ok: false, error: 'Chế độ Draft Playtest không ghi dữ liệu save.' };
+  }
   if (!getStoredAuthToken()) {
     return { ok: false, error: 'Chưa đăng nhập tài khoản.' };
   }
@@ -494,6 +499,7 @@ export async function saveOpenWorldProgress(
 }
 
 export async function clearOpenWorldSave(mode: 'SOLO' | 'COOP' = 'SOLO'): Promise<boolean> {
+  if (isDraftPreviewMode()) return false;
   if (!getStoredAuthToken()) return false;
   try {
     const res = await fetch('/api/progress/reset', {

@@ -17,5 +17,6 @@ Thumbs.db
 *.log
 npm-debug.log*
 
-# Local AI Agent Skills
+# Local AI Agent Skills and docs
 .agents/skills/
+docs/

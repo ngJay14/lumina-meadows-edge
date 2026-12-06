@@ -16,10 +16,12 @@ import {
   adminSetUserLock,
   adminUpdateAssetSkinTransform,
   adminUploadAssetSkin,
+  blobStorage,
   closeDatabase,
   deleteClosedRoomFromDb,
   deletePlayerOpenWorldSave,
   getActiveAssetManifest,
+  getAdminAuditLogs,
   getAssetSkinBinary,
   getDbStatus,
   getLeaderboard,
@@ -30,12 +32,14 @@ import {
   getUserBySessionToken,
   initDatabase,
   isProfileLocked,
+  logAdminAudit,
   loginAdmin,
   loginUser,
   logoutSession,
   queueChatLog,
   recordCompletedMatch,
   registerUser,
+  releaseEngine,
   resetPersistedGameConfig,
   sanitizeProfileId,
   savePersistedGameConfig,
@@ -45,6 +49,7 @@ import {
 } from './db.mjs';
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
 import { MAX_GLB_UPLOAD_BYTES } from './assetCatalog.mjs';
+import { MAX_GLB_BLOB_BYTES } from './blobStorage.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -320,17 +325,24 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
 function readRawBody(req, maxBytes = MAX_GLB_UPLOAD_BYTES + 1024) {
   return new Promise((resolve, reject) => {
     let total = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('PAYLOAD_TOO_LARGE'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => {
+      if (tooLarge) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+      } else {
+        resolve(Buffer.concat(chunks));
+      }
+    });
     req.on('error', reject);
   });
 }
@@ -495,6 +507,22 @@ export function startMultiplayerServer(port = PORT) {
     }
   }
 
+  function broadcastWorldReleaseUpdated(releaseMeta) {
+    const raw = JSON.stringify({
+      type: 'WORLD_RELEASE_UPDATED',
+      release: releaseMeta,
+    });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   async function requireAdmin(req, res) {
     const token = extractBearerToken(req);
     if (!token) {
@@ -629,6 +657,9 @@ export function startMultiplayerServer(port = PORT) {
       difficultyConfig: room.difficultyConfig,
       spawns: room.spawns,
       fogCenter: room.fogCenter,
+      pinnedReleaseId: room.pinnedReleaseId ?? null,
+      pinnedReleaseVersion: room.pinnedReleaseVersion ?? null,
+      pinnedManifestHash: room.pinnedManifestHash ?? null,
       players: Array.from(room.players.values()).map((p) => ({
         id: p.id,
         name: p.name,
@@ -661,6 +692,7 @@ export function startMultiplayerServer(port = PORT) {
       playerCount: room.players.size,
       started: room.started,
       matchEnded: room.matchEnded,
+      pinnedReleaseId: room.pinnedReleaseId ?? null,
     });
   }
 
@@ -926,6 +958,105 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    // 0b-2. Hardened Content-Addressed Blob Delivery (`GET /api/blobs/:sha256` immutable + 32MB LRU)
+    const blobMatch = pathname.match(/^\/api\/blobs\/([a-f0-9]{64})$/i);
+    if (blobMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const sha256 = blobMatch[1].toLowerCase();
+      const blob = await blobStorage.getBySha256(sha256);
+      if (!blob) {
+        sendHttpJson(res, 404, { ok: false, error: 'Blob not found.' });
+        return;
+      }
+      if (!blob.data && blob.externalUrl) {
+        res.writeHead(302, {
+          Location: blob.externalUrl,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end();
+        return;
+      }
+      const etag = `"${blob.sha256}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': blob.mimeType || 'application/octet-stream',
+        'Content-Length': String(blob.data.length),
+        ETag: etag,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(blob.data);
+      }
+      return;
+    }
+
+    // 0b-3. Compiled Immutable Active World Manifest (gzip + ETag)
+    if (pathname === '/api/world/manifest' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const active = releaseEngine.getActiveRelease();
+      const etag = active.etag;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=30, must-revalidate',
+          Vary: 'Accept-Encoding',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end();
+        return;
+      }
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      const useGzip = acceptEnc.includes('gzip');
+      const payload = useGzip ? active.gzipBuffer : active.jsonBuffer;
+      const headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(payload.length),
+        ETag: etag,
+        'X-World-Release-Id': String(active.id),
+        'X-World-Release-Version': String(active.versionNumber),
+        'X-World-Manifest-Hash': active.manifestHash,
+        'Cache-Control': 'public, max-age=30, must-revalidate',
+        Vary: 'Accept-Encoding',
+        'Access-Control-Allow-Origin': '*',
+      };
+      if (useGzip) {
+        headers['Content-Encoding'] = 'gzip';
+      }
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(payload);
+      }
+      return;
+    }
+
+    // 0b-4. Admin-only Draft Playtest Manifest (`/?preview=draft` — in-memory compile, never touches world_releases)
+    if (pathname === '/api/world/manifest/draft' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const compiled = await releaseEngine.compileDraftPreview();
+      sendHttpJson(res, 200, {
+        ok: true,
+        preview: true,
+        validation: compiled.validation,
+        manifestHash: compiled.manifestHash,
+        etag: compiled.etag,
+        manifest: compiled.manifest,
+      });
+      return;
+    }
+
     // 0c. Admin Portal Authentication & Management APIs (/api/admin/*)
     if (pathname === '/api/admin/login' && req.method === 'POST') {
       try {
@@ -961,6 +1092,8 @@ export function startMultiplayerServer(port = PORT) {
         matchEnded: r.matchEnded,
         worldHalfSize: r.worldHalfSize ?? getWorldHalfSizeForPlayers(r.players.size, r.roomMode),
         difficultyPreset: r.difficultyConfig?.preset ?? 'NORMAL',
+        pinnedReleaseId: r.pinnedReleaseId ?? null,
+        pinnedReleaseVersion: r.pinnedReleaseVersion ?? null,
         playerCount: r.players.size,
         players: Array.from(r.players.values()).map((p) => ({
           id: p.id,
@@ -1101,6 +1234,11 @@ export function startMultiplayerServer(port = PORT) {
           body.config ?? body,
           admin.username || admin.displayName || 'admin'
         );
+        // Mirror legacy game_config save into global_balance_draft for seamless Phase 1 compatibility
+        await releaseEngine.updateGlobalBalanceDraft(
+          { balanceConfig: result.config },
+          { adminId: admin.username || admin.displayName || 'admin' }
+        );
         broadcastGameConfigToAll(result.config);
         sendHttpJson(res, result.ok ? 200 : 500, result);
       } catch (err) {
@@ -1119,6 +1257,199 @@ export function startMultiplayerServer(port = PORT) {
     }
 
     // 0d. Admin 3D Skin & Asset Version Management (/api/admin/assets/*)
+    // 0e. Admin Hardened Blob Storage, World Releases & Audit Logs (Phase 1)
+    if (pathname === '/api/admin/blobs' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const limit = Number(urlObj.searchParams.get('limit') || 100);
+      const offset = Number(urlObj.searchParams.get('offset') || 0);
+      const mimePrefix = urlObj.searchParams.get('mimePrefix') || '';
+      const [blobs, stats] = await Promise.all([
+        blobStorage.listMeta({ limit, offset, mimePrefix }),
+        blobStorage.getStorageStats(),
+      ]);
+      sendHttpJson(res, 200, { ok: true, blobs, stats });
+      return;
+    }
+
+    if (pathname === '/api/admin/blobs' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const contentLen = Number(req.headers['content-length'] || 0);
+        if (Number.isFinite(contentLen) && contentLen > MAX_GLB_BLOB_BYTES) {
+          req.resume();
+          sendHttpJson(res, 413, {
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            error: `File tải lên vượt quá giới hạn tối đa ${(MAX_GLB_BLOB_BYTES / (1024 * 1024)).toFixed(0)} MB.`,
+          });
+          return;
+        }
+        const rawBody = await readRawBody(req, MAX_GLB_BLOB_BYTES);
+        const mimeType = String(req.headers['content-type'] || 'application/octet-stream');
+        const result = await blobStorage.put(rawBody, mimeType);
+        if (result.ok) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'UPDATE_DRAFT',
+            entityType: 'asset_blobs',
+            entityId: result.sha256,
+            summary: `Tải lên blob ${result.mimeType} (${result.byteSize} bytes${result.deduplicated ? ', deduplicated' : ''})`,
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        const status = err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+        sendHttpJson(res, status, {
+          ok: false,
+          code: err.message === 'PAYLOAD_TOO_LARGE' ? 'PAYLOAD_TOO_LARGE' : 'UPLOAD_ERROR',
+          error: err.message,
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/blobs/prune-orphans' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 32 * 1024).catch(() => ({}));
+        const result = await blobStorage.pruneOrphans({
+          keepSha256s: Array.isArray(body.keepSha256s) ? body.keepSha256s : [],
+          minAgeSeconds: body.minAgeSeconds !== undefined ? Number(body.minAgeSeconds) : 300,
+          dryRun: Boolean(body.dryRun),
+        });
+        if (result.ok && !result.dryRun) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'PRUNE_BLOBS',
+            entityType: 'asset_blobs',
+            entityId: null,
+            summary: `Dọn ${result.deletedCount} blob mồ côi (giải phóng ${result.freedBytes} bytes)`,
+            metadata: { deletedCount: result.deletedCount, freedBytes: result.freedBytes },
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/releases' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const limit = Number(urlObj.searchParams.get('limit') || 30);
+      const offset = Number(urlObj.searchParams.get('offset') || 0);
+      const [releases, globalBalanceDraft] = await Promise.all([
+        releaseEngine.listReleases({ limit, offset }),
+        releaseEngine.getGlobalBalanceDraft(),
+      ]);
+      const active = releaseEngine.getActiveRelease();
+      sendHttpJson(res, 200, {
+        ok: true,
+        activeRelease: {
+          id: active.id,
+          versionNumber: active.versionNumber,
+          manifestHash: active.manifestHash,
+          etag: active.etag,
+          publishedBy: active.publishedBy,
+          publishedAt: active.publishedAt,
+        },
+        globalBalanceDraft,
+        releases,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/draft/global-balance' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const result = await releaseEngine.updateGlobalBalanceDraft(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt || null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/releases/validate' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 128 * 1024).catch(() => ({}));
+        const preview = await releaseEngine.compileDraftPreview(body.draftOverrides || {});
+        sendHttpJson(res, 200, {
+          ok: true,
+          validation: preview.validation,
+          manifestHash: preview.manifestHash,
+        });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/releases/publish' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 128 * 1024).catch(() => ({}));
+        const result = await releaseEngine.publishRelease({
+          adminId: admin.username || admin.displayName || 'admin',
+          notes: body.notes || '',
+          draftOverrides: body.draftOverrides || {},
+        });
+        if (result.ok) {
+          broadcastWorldReleaseUpdated(result.release);
+          broadcastGameConfigToAll(getActiveGameConfig());
+        }
+        sendHttpJson(res, result.ok ? 200 : result.code === 'VALIDATION_FAILED' ? 422 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminRollbackMatch = pathname.match(/^\/api\/admin\/releases\/(\d+)\/rollback$/);
+    if (adminRollbackMatch && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const targetId = Number(adminRollbackMatch[1]);
+        const body = await readJsonBody(req, 8192).catch(() => ({}));
+        const result = await releaseEngine.rollbackRelease(targetId, {
+          adminId: admin.username || admin.displayName || 'admin',
+          notes: body.notes || '',
+        });
+        if (result.ok) {
+          broadcastWorldReleaseUpdated(result.release);
+          broadcastGameConfigToAll(getActiveGameConfig());
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/audit-logs' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const limit = Number(urlObj.searchParams.get('limit') || 50);
+      const offset = Number(urlObj.searchParams.get('offset') || 0);
+      const action = urlObj.searchParams.get('action') || '';
+      const logs = await getAdminAuditLogs({ limit, offset, action });
+      sendHttpJson(res, 200, { ok: true, logs });
+      return;
+    }
+
     if (pathname === '/api/admin/assets' && req.method === 'GET') {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
@@ -1640,12 +1971,17 @@ export function startMultiplayerServer(port = PORT) {
           const profileId = sanitizeProfileId(msg.profileId);
           client.profileId = profileId;
 
+          const pin = releaseEngine.getRoomPinSnapshot();
           const room = {
             code,
             hostId: client.id,
             roomMode,
             difficultyConfig,
             mapSeed: randomMapSeed(),
+            pinnedReleaseId: pin.releaseId,
+            pinnedReleaseVersion: pin.versionNumber,
+            pinnedManifestHash: pin.manifestHash,
+            pinnedManifest: pin.manifest,
             started: false,
             matchEnded: false,
             matchRecorded: false,

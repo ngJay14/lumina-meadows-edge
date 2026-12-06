@@ -13,6 +13,13 @@ import { TutorialOverlay } from './components/ui/TutorialOverlay';
 import { useGameStore } from './store/useGameStore';
 import { soundEngine } from './utils/audio';
 import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
+import {
+  fetchAndApplyWorldManifest,
+  getDraftPreviewBannerLabel,
+  getWorldManifestState,
+  subscribeWorldManifest,
+  type WorldManifestState,
+} from './data/worldManifest';
 import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 
 const AdminPage = lazy(() =>
@@ -32,12 +39,18 @@ function GameApp() {
   const inBossFight = useGameStore((s) => s.localInActiveBossFight);
   const shrineLit = useGameStore((s) => s.shrineLit);
   const isNight = useGameStore((s) => s.isNight);
+  const language = useGameStore((s) => s.language);
+  const [manifestState, setManifestState] = useState<WorldManifestState>(() =>
+    getWorldManifestState()
+  );
 
-  // Load persisted live GameConfig & 3D Asset Skin Manifest from server on boot + unlock audio on user gesture
+  // Load persisted live World Manifest (or Admin Draft Playtest), GameConfig & 3D Asset Skin Manifest on boot
   useEffect(() => {
     soundEngine.bindGlobalUnlock();
-    void fetchAndApplyLiveGameConfig();
+    const unsub = subscribeWorldManifest(setManifestState);
+    void fetchAndApplyLiveGameConfig().then(() => fetchAndApplyWorldManifest());
     void fetchAndApplyAssetManifest();
+    return unsub;
   }, []);
 
   // Dynamically switch strictly mutually-exclusive BGM (Boss > Victory > Night Eerie > Meadow Day)
@@ -78,6 +91,23 @@ function GameApp() {
       <TutorialOverlay />
       <Overlays />
       <LandscapeGate />
+      {manifestState.previewMode && (
+        <div className="fixed top-2 left-1/2 -translate-x-1/2 z-[90] flex items-center gap-2 rounded-full border border-amber-400/60 bg-stone-950/90 px-3.5 py-1.5 text-xs font-semibold text-amber-200 shadow-lg backdrop-blur-md pointer-events-auto">
+          <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+          <span>{getDraftPreviewBannerLabel(language)}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('preview');
+              window.location.href = url.toString();
+            }}
+            className="ml-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] text-amber-100 hover:bg-amber-500/40 transition-colors"
+          >
+            {language === 'en' ? 'Exit' : 'Thoát'}
+          </button>
+        </div>
+      )}
     </main>
   );
 }
