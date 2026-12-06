@@ -2,6 +2,28 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.2.0] - 2026-12-06
+
+### Added
+- **Parameterized 3-Rig `.gltf` Template Generator (`server/gltfTemplateGenerator.mjs`):** Serves canonical glTF 2.0 JSON templates (`1 unit = 1m`, `+Z` forward, `Y = 0` ground) for all 13 categories (`character`, `npc`, `mob`, `boss`, `weapon`, `item`, `asset`, `special_asset`, `vfx`, `currency`, `chest`, `portal`, `store`) via `GET /api/admin/templates/:category.gltf`, built from 3 core rigs (`HumanoidRig`, `CreatureRig`, `PropRig`) with canonical sockets (`RightHand_Socket`, `LeftHand_Socket`, `Back_Socket`, `Head_VFX_Socket`, `Attack_Origin_1/2`, `Grip_Socket`, `VFX_Origin`) and sample animation tracks.
+- **Pure Node.js `.glb` Binary Header Parser (`server/glbParser.mjs`):** Parses GLB binary JSON & BIN chunks directly on Node.js (zero DOM / headless browser) to extract exact `triangles`, `meshes`, `detected_nodes`, all `detected_animations` (name + duration), and mobile polygon/byte budget warnings.
+- **Universal 3D Skins & VFX Store (`server/skinsVfxStore.mjs`):** Full CRUD for `model_skins` and `vfx_definitions` (`GET/POST/PATCH/DELETE /api/admin/skins*`, `/api/admin/vfx*`) integrated into `WorldReleaseEngine` manifest compilation.
+- **Local Draco & Meshopt Decoders (`public/decoders/draco/`, `public/decoders/meshopt/`, `src/utils/gltfLoaders.ts`):** Bundled WASM/JS decoders locally with zero external CDN requests.
+- **2-Layer Client Cache & WebGL Hygiene (`src/utils/modelCache.ts`):** Persistent **IndexedDB** binary cache keyed by `sha256` (zero repeat network fetch) + bounded **GPU LRU Cache** that traverses and calls `.dispose()` on evicted geometries/materials/textures, plus `webglcontextlost` / `webglcontextrestored` handling.
+- **Unlimited `AnimationBinder` (`src/utils/animationBinder.ts`):** Maps unlimited logical slots/skills to embedded GLB clips with `speed`, `loop`, `hitTriggerMs` callbacks, and `vfxId`, with seamless procedural fallback when clips are missing.
+- **Lazy-Loaded `/admin` 3D Library & VFX Studio (`src/components/admin/AdminLibraryVfxTab.tsx`):** Responsive Desktop/Tablet UI featuring 13-category tabs, `.gltf` template downloads, `.glb` upload with mobile budget warnings, live 3D preview (`GlbPreview3D`) with animation clip playback, `Scale / Offset Y / Rotation Y` controls, unlimited clip binding editor, `vfx_definitions` CRUD (`GLB_ANIMATED`, `BILLBOARD`, `PROCEDURAL_SHADER`), DB storage usage bar, and **Orphan Blob GC** trigger.
+
+### Changed
+- **Rigged Model Cloning (`src/components/entities/WardenModel.tsx`, `Enemy.tsx`, `Boss.tsx`, `src/store/useAssetStore.ts`):** Upgraded scene cloning to `SkeletonUtils.clone()` so multiple rigged instances animate independently without shared-skeleton corruption.
+- **Orphan Blob GC (`server/blobStorage.mjs`):** Extended `pruneOrphans` to also preserve all `asset_blobs` referenced by `model_skins.blob_id`.
+- **WebGL Context Guard (`src/components/canvas/GameScene.tsx`, `src/components/admin/GlbPreview3D.tsx`):** Registered `webglcontextlost` listeners on both gameplay and admin preview canvases.
+
+### Fixed
+- Expanded CORS allowed methods (`PUT`, `PATCH`) and custom `X-Skin-*` headers in `server/multiplayer.mjs` for Admin 3D Library uploads and updates.
+
+### Database
+- Added idempotent migration `server/migrations/0002_skins_and_vfx.sql` creating `model_skins` (all 13 categories) and `vfx_definitions` (with `updated_at`), and non-destructively auto-migrating existing `asset_skin_versions` rows into `asset_blobs` + `model_skins`. All 9 legacy tables remain intact.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

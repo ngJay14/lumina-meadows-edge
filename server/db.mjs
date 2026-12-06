@@ -16,6 +16,7 @@ import {
 import { runSqlMigrations } from './migrations/runner.mjs';
 import { PostgresBlobAdapter } from './blobStorage.mjs';
 import { WorldReleaseEngine } from './releaseEngine.mjs';
+import { SkinsVfxStore } from './skinsVfxStore.mjs';
 import { listAdminAuditLogs, recordAdminAuditLog } from './auditLogs.mjs';
 import { upgradeAndSanitizeSaveEnvelope } from './saveUpgrader.mjs';
 
@@ -358,6 +359,7 @@ export async function initDatabase() {
     await ensureAdminAccount();
     await loadPersistedGameConfig();
     await loadActiveAssetManifest();
+    await skinsVfxStore.backfillMigratedSkinMetadata();
     await releaseEngine.ensureActiveReleaseOnBoot();
 
     if (!chatFlushTimer) {
@@ -2064,8 +2066,12 @@ export async function adminPruneInactiveAssetSkins(assetKey = null) {
 
 export const blobStorage = new PostgresBlobAdapter(() => (dbReady ? pool : null));
 
+export const skinsVfxStore = new SkinsVfxStore(() => (dbReady ? pool : null), blobStorage);
+
 export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null), {
   getActiveAssetOverrides: () => getActiveAssetManifest(),
+  getSkins: () => skinsVfxStore.listSkins(),
+  getVfx: () => skinsVfxStore.listVfx(),
 });
 
 export async function logAdminAudit(entry) {

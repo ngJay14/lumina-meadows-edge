@@ -2,11 +2,15 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { ensureLocalDreiDecoders } from '../utils/gltfLoaders';
 import {
   ASSET_DEFAULT_PATHS,
   AssetKey,
   AssetOverrideEntry,
 } from '../data/assetCatalog';
+
+ensureLocalDreiDecoders();
 
 export interface ResolvedAssetModel {
   url: string;
@@ -141,7 +145,7 @@ export function applyCustomSceneTransform(
     return scene;
   }
   const wrapper = new THREE.Group();
-  const child = scene.clone(true);
+  const child = SkeletonUtils.clone(scene);
   child.position.y += model.offsetY;
   child.rotation.y += model.rotationYRad;
   child.scale.multiplyScalar(model.scale);

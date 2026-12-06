@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { BossSkill } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs, getNearestLivingPlayer, triggerCameraShake } from '../../store/gameRefs';
@@ -63,7 +64,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   const slamFollowThroughUntilRef = useRef(0);
 
   const { clonedScene, armL, armR, armBaseY, bodyMats, coreMats, ownedMats } = useMemo(() => {
-    const clone = scene.clone(true);
+    const clone = SkeletonUtils.clone(scene);
     const allMats: THREE.Material[] = [];
     const bMats: THREE.MeshStandardMaterial[] = [];
     const cMats: THREE.MeshStandardMaterial[] = [];

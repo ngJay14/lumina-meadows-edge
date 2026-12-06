@@ -127,9 +127,18 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
  * with gzip/ETag caching, Publish/Rollback, Room Pinning snapshots, and Admin Draft Playtest.
  */
 export class WorldReleaseEngine {
-  constructor(getPoolFn, { getActiveAssetOverrides = () => ({}) } = {}) {
+  constructor(
+    getPoolFn,
+    {
+      getActiveAssetOverrides = () => ({}),
+      getSkins = async () => [],
+      getVfx = async () => [],
+    } = {}
+  ) {
     this._getPool = typeof getPoolFn === 'function' ? getPoolFn : () => null;
     this._getActiveAssetOverrides = getActiveAssetOverrides;
+    this._getSkins = getSkins;
+    this._getVfx = getVfx;
 
     // In-memory active compiled release cache (read by Runtime & Room Pinning)
     this._activeRelease = null;
@@ -385,7 +394,11 @@ export class WorldReleaseEngine {
    * Assembles the complete Working Draft ready for validation & compilation.
    */
   async buildWorkingDraft(draftOverrides = {}) {
-    const globalBalance = await this.getGlobalBalanceDraft();
+    const [globalBalance, skins, vfx] = await Promise.all([
+      this.getGlobalBalanceDraft(),
+      Promise.resolve(this._getSkins()).catch(() => []),
+      Promise.resolve(this._getVfx()).catch(() => []),
+    ]);
     return {
       globalBalance: {
         balanceConfig: globalBalance.balanceConfig,
@@ -398,8 +411,8 @@ export class WorldReleaseEngine {
       assetOverrides: this._getActiveAssetOverrides(),
       maps: [],
       zones: [],
-      skins: [],
-      vfx: [],
+      skins: Array.isArray(skins) ? skins : [],
+      vfx: Array.isArray(vfx) ? vfx : [],
       characters: [],
       items: [],
       skills: [],

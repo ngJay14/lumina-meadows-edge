@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { EnemyEntity, EnemyKind, EnemyState } from '../../types/game';
 import { ENEMY_TEMPLATES } from '../../data/enemies';
 import { useGameStore } from '../../store/useGameStore';
@@ -72,7 +73,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     wolfRig,
     ownedMats,
   } = useMemo(() => {
-    const clone = scene.clone(true);
+    const clone = SkeletonUtils.clone(scene);
     const allMats: THREE.Material[] = [];
     const bodyFlash: THREE.MeshStandardMaterial[] = [];
     const cores: THREE.MeshStandardMaterial[] = [];

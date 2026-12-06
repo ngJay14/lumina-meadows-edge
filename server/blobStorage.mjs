@@ -554,6 +554,18 @@ export class PostgresBlobAdapter extends BlobStorageAdapter {
       if (isValidSha256(row.sha256)) referenced.add(row.sha256.toLowerCase());
     }
 
+    // 2b. Collect references from Phase 2 `model_skins` (Working Draft skins)
+    const modelSkinRes = await pool
+      .query(
+        `SELECT DISTINCT ab.sha256
+         FROM model_skins ms
+         JOIN asset_blobs ab ON ab.id = ms.blob_id`
+      )
+      .catch(() => ({ rows: [] }));
+    for (const row of modelSkinRes.rows) {
+      if (isValidSha256(row.sha256)) referenced.add(row.sha256.toLowerCase());
+    }
+
     // 3. Find candidate blobs older than minAgeSeconds (metadata only — zero SELECT data)
     const blobRes = await pool.query(
       `SELECT sha256, byte_size

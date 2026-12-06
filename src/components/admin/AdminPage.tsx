@@ -56,8 +56,8 @@ import {
 } from '../../data/gameConfig';
 import { PersistentPlayerProfile } from '../../net/dbClient';
 
-const AdminSkinsTab = lazy(() =>
-  import('./AdminSkinsTab').then((m) => ({ default: m.AdminSkinsTab }))
+const AdminLibraryVfxTab = lazy(() =>
+  import('./AdminLibraryVfxTab').then((m) => ({ default: m.AdminLibraryVfxTab }))
 );
 
 type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'ROOMS';
@@ -817,7 +817,7 @@ export function AdminPage() {
             }`}
           >
             <Box className="w-4 h-4" />
-            Quản lý Skin 3D (.glb)
+            Thư viện 3D & VFX Studio
           </button>
 
           <button
@@ -1869,11 +1869,11 @@ export function AdminPage() {
           <Suspense
             fallback={
               <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
-                Đang tải trình quản lý Skin 3D...
+                Đang tải Thư viện 3D & VFX Studio...
               </div>
             }
           >
-            <AdminSkinsTab pushToast={pushToast} />
+            <AdminLibraryVfxTab pushToast={pushToast} />
           </Suspense>
         )}
 

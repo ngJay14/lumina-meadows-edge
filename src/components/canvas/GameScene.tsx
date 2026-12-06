@@ -21,6 +21,10 @@ import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { useMobileEnv } from '../../utils/mobile';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
+import { ensureLocalDreiDecoders } from '../../utils/gltfLoaders';
+import { registerWebGLContextLossHandler } from '../../utils/modelCache';
+
+ensureLocalDreiDecoders();
 
 /**
  * Thermal-friendly FPS governor for BALANCED (60 FPS cap on 120Hz ProMotion screens)
@@ -67,6 +71,14 @@ function ShaderPrewarmer({ worldVersion }: { worldVersion: number }) {
   const camera = useThree((s) => s.camera);
 
   useEffect(() => {
+    const cleanupContextGuard = registerWebGLContextLossHandler(gl.domElement, {
+      onLost: () => {
+        console.warn('[Lumina WebGL] Context lost — flushed GPU LRU cache, awaiting restore.');
+      },
+      onRestored: () => {
+        console.info('[Lumina WebGL] Context restored.');
+      },
+    });
     const rafId = requestAnimationFrame(() => {
       try {
         gl.compile(scene, camera);
@@ -74,7 +86,10 @@ function ShaderPrewarmer({ worldVersion }: { worldVersion: number }) {
         // Ignore if context is lost
       }
     });
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      cleanupContextGuard();
+    };
   }, [gl, scene, camera, worldVersion]);
 
   return null;

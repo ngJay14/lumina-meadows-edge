@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { Rarity, WeaponType } from '../../types/game';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { useGameStore } from '../../store/useGameStore';
@@ -65,7 +66,7 @@ function cloneSceneWithMaterials(
   clone: THREE.Object3D;
   materials: THREE.Material[];
 } {
-  const clone = source.clone(true);
+  const clone = SkeletonUtils.clone(source);
   const materials: THREE.Material[] = [];
   clone.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {

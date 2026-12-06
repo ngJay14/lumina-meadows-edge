@@ -43,6 +43,7 @@ import {
   resetPersistedGameConfig,
   sanitizeProfileId,
   savePersistedGameConfig,
+  skinsVfxStore,
   upsertActiveRoom,
   upsertPlayerOpenWorldSave,
   upsertPlayerProfile,
@@ -50,6 +51,8 @@ import {
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
 import { MAX_GLB_UPLOAD_BYTES } from './assetCatalog.mjs';
 import { MAX_GLB_BLOB_BYTES } from './blobStorage.mjs';
+import { SKIN_CATEGORIES } from './glbParser.mjs';
+import { generateGltfTemplate } from './gltfTemplateGenerator.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -353,9 +356,9 @@ function sendHttpJson(res, statusCode, payload) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Authorization, X-Skin-Filename, X-Skin-Label, X-Skin-Scale, X-Skin-Offset-Y, X-Skin-Rotation-Y, X-Skin-Activate',
+      'Content-Type, Authorization, X-Skin-Filename, X-Skin-Label, X-Skin-Scale, X-Skin-Offset-Y, X-Skin-Rotation-Y, X-Skin-Activate, X-Skin-Category, X-Skin-Id, X-Skin-Name-Vi, X-Skin-Name-En, X-Skin-Owner, X-Skin-Unlock-Type, X-Skin-Default',
   });
   res.end(body);
 }
@@ -847,9 +850,9 @@ export function startMultiplayerServer(port = PORT) {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'Access-Control-Allow-Headers':
-          'Content-Type, Authorization, X-Skin-Filename, X-Skin-Label, X-Skin-Scale, X-Skin-Offset-Y, X-Skin-Rotation-Y, X-Skin-Activate',
+          'Content-Type, Authorization, X-Skin-Filename, X-Skin-Label, X-Skin-Scale, X-Skin-Offset-Y, X-Skin-Rotation-Y, X-Skin-Activate, X-Skin-Category, X-Skin-Id, X-Skin-Name-Vi, X-Skin-Name-En, X-Skin-Owner, X-Skin-Unlock-Type, X-Skin-Default',
       });
       res.end();
       return;
@@ -1334,6 +1337,216 @@ export function startMultiplayerServer(port = PORT) {
       } catch (err) {
         sendHttpJson(res, 400, { ok: false, error: err.message });
       }
+      return;
+    }
+
+    // 0f. Phase 2: 3-Rig `.gltf` Templates, Universal `model_skins` Library & VFX Studio (`vfx_definitions`)
+    const templateMatch = pathname.match(/^\/api\/admin\/templates\/([a-z0-9_]+)\.gltf$/i);
+    if (templateMatch && req.method === 'GET') {
+      const cat = templateMatch[1].toLowerCase();
+      const generated = generateGltfTemplate(cat);
+      if (!generated.ok) {
+        sendHttpJson(res, 404, { ok: false, error: generated.error });
+        return;
+      }
+      const payload = JSON.stringify(generated.gltf, null, 2);
+      res.writeHead(200, {
+        'Content-Type': 'model/gltf+json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="lumina_${generated.category}_template.gltf"`,
+        'Cache-Control': 'public, max-age=3600',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(payload);
+      return;
+    }
+
+    if (pathname === '/api/admin/skins' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const category = urlObj.searchParams.get('category') || '';
+      const ownerEntityId = urlObj.searchParams.get('ownerEntityId') || '';
+      const [skins, blobStats] = await Promise.all([
+        skinsVfxStore.listSkins({ category, ownerEntityId }),
+        blobStorage.getStorageStats(),
+      ]);
+      sendHttpJson(res, 200, {
+        ok: true,
+        categories: SKIN_CATEGORIES,
+        skins,
+        blobStats,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/skins/upload' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const contentLen = Number(req.headers['content-length'] || 0);
+        if (Number.isFinite(contentLen) && contentLen > MAX_GLB_BLOB_BYTES) {
+          req.resume();
+          sendHttpJson(res, 413, {
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            error: `File .glb vượt quá giới hạn tối đa ${(MAX_GLB_BLOB_BYTES / (1024 * 1024)).toFixed(0)} MB.`,
+          });
+          return;
+        }
+        const rawBody = await readRawBody(req, MAX_GLB_BLOB_BYTES);
+        const safeDecode = (val) => {
+          try {
+            return decodeURIComponent(String(val || ''));
+          } catch {
+            return String(val || '');
+          }
+        };
+        const category = String(req.headers['x-skin-category'] || urlObj.searchParams.get('category') || '').trim().toLowerCase();
+        const filename = safeDecode(req.headers['x-skin-filename'] || `${category || 'model'}.glb`);
+        const nameVi = safeDecode(req.headers['x-skin-name-vi'] || req.headers['x-skin-label'] || '');
+        const nameEn = safeDecode(req.headers['x-skin-name-en'] || '');
+        const result = await skinsVfxStore.createSkinFromGlbBuffer(rawBody, {
+          id: safeDecode(req.headers['x-skin-id'] || ''),
+          category,
+          ownerEntityId: safeDecode(req.headers['x-skin-owner'] || ''),
+          filename,
+          nameI18n: { vi: nameVi || filename, en: nameEn || nameVi || filename },
+          scale: req.headers['x-skin-scale'],
+          offsetY: req.headers['x-skin-offset-y'],
+          rotationY: req.headers['x-skin-rotation-y'],
+          unlockType: req.headers['x-skin-unlock-type'] || 'FREE',
+          isDefault: String(req.headers['x-skin-default'] || '').toLowerCase() === 'true',
+        });
+        if (result.ok) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'UPDATE_DRAFT',
+            entityType: 'model_skins',
+            entityId: result.skin.id,
+            summary: `Upload skin 3D [${result.skin.category}] ${result.skin.nameI18n.vi} (${result.skin.triangles} tris, ${result.skin.detectedAnimations.length} clips)`,
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        const status = err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+        sendHttpJson(res, status, {
+          ok: false,
+          code: err.message === 'PAYLOAD_TOO_LARGE' ? 'PAYLOAD_TOO_LARGE' : 'UPLOAD_ERROR',
+          error: err.message,
+        });
+      }
+      return;
+    }
+
+    const skinIdMatch = pathname.match(/^\/api\/admin\/skins\/([a-zA-Z0-9_-]+)$/);
+    if (skinIdMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const skinId = skinIdMatch[1];
+        const body = await readJsonBody(req, 128 * 1024);
+        const result = await skinsVfxStore.updateSkin(skinId, body);
+        if (result.ok) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'UPDATE_DRAFT',
+            entityType: 'model_skins',
+            entityId: skinId,
+            summary: `Cập nhật model skin ${skinId} (transform/animation bindings)`,
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 404, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (skinIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const skinId = skinIdMatch[1];
+      const result = await skinsVfxStore.deleteSkin(skinId);
+      if (result.ok) {
+        await logAdminAudit({
+          adminId: admin.username || admin.displayName || 'admin',
+          action: 'UPDATE_DRAFT',
+          entityType: 'model_skins',
+          entityId: skinId,
+          summary: `Xóa model skin ${skinId}`,
+        });
+      }
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/vfx' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const vfx = await skinsVfxStore.listVfx();
+      sendHttpJson(res, 200, { ok: true, vfx });
+      return;
+    }
+
+    if (pathname === '/api/admin/vfx' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const result = await skinsVfxStore.upsertVfx(body);
+        if (result.ok) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'UPDATE_DRAFT',
+            entityType: 'vfx_definitions',
+            entityId: result.vfx.id,
+            summary: `Lưu VFX ${result.vfx.id} (${result.vfx.vfxType})`,
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const vfxIdMatch = pathname.match(/^\/api\/admin\/vfx\/([a-zA-Z0-9_-]+)$/);
+    if (vfxIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const result = await skinsVfxStore.upsertVfx({ ...body, id: vfxIdMatch[1] });
+        if (result.ok) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'UPDATE_DRAFT',
+            entityType: 'vfx_definitions',
+            entityId: result.vfx.id,
+            summary: `Cập nhật VFX ${result.vfx.id} (${result.vfx.vfxType})`,
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (vfxIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const vfxId = vfxIdMatch[1];
+      const result = await skinsVfxStore.deleteVfx(vfxId);
+      if (result.ok) {
+        await logAdminAudit({
+          adminId: admin.username || admin.displayName || 'admin',
+          action: 'UPDATE_DRAFT',
+          entityType: 'vfx_definitions',
+          entityId: vfxId,
+          summary: `Xóa VFX ${vfxId}`,
+        });
+      }
+      sendHttpJson(res, result.ok ? 200 : 404, result);
       return;
     }
 

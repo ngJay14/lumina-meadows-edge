@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AlertTriangle, RotateCw } from 'lucide-react';
+import { createConfiguredGltfLoader } from '../../utils/gltfLoaders';
+import { disposeThreeObject, registerWebGLContextLossHandler } from '../../utils/modelCache';
 
 export interface GlbInspectStats {
   meshCount: number;
   triangleCount: number;
   nodeNames: string[];
+  animations?: { name: string; durationSec: number }[];
 }
 
 interface GlbPreview3DProps {
@@ -17,48 +19,67 @@ interface GlbPreview3DProps {
   offsetY: number;
   rotationYDeg: number;
   label?: string;
+  activeClipName?: string | null;
   onStats?: (stats: GlbInspectStats | null) => void;
 }
 
-function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh) {
-      mesh.geometry?.dispose?.();
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose?.());
-      } else {
-        mesh.material?.dispose?.();
-      }
-    }
-  });
+function PreviewContextGuard() {
+  const gl = useThree((s) => s.gl);
+  useEffect(() => registerWebGLContextLossHandler(gl.domElement), [gl]);
+  return null;
 }
 
 function LoadedPreviewMesh({
   scene,
+  animations,
+  activeClipName,
   scale,
   offsetY,
   rotationYDeg,
   autoRotate,
 }: {
   scene: THREE.Object3D;
+  animations: THREE.AnimationClip[];
+  activeClipName?: string | null;
   scale: number;
   offsetY: number;
   rotationYDeg: number;
   autoRotate: boolean;
 }) {
   const spinRef = useRef<THREE.Group>(null);
+  const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const rotYRad = (rotationYDeg * Math.PI) / 180;
 
-  useFrame((_, rawDelta) => {
-    if (!spinRef.current || !autoRotate) return;
-    spinRef.current.rotation.y += Math.min(rawDelta, 0.05) * 0.55;
-  });
-
-  // Reset spin when switching models
   useEffect(() => {
     if (spinRef.current) spinRef.current.rotation.y = 0;
   }, [scene]);
+
+  useEffect(() => {
+    const mixer = new THREE.AnimationMixer(scene);
+    mixerRef.current = mixer;
+
+    const clip = activeClipName
+      ? animations.find((a) => a.name === activeClipName) || animations[0]
+      : animations[0];
+    if (clip) {
+      const action = mixer.clipAction(clip);
+      action.reset().play();
+    }
+
+    return () => {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(scene);
+      mixerRef.current = null;
+    };
+  }, [scene, animations, activeClipName]);
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    mixerRef.current?.update(dt);
+    if (spinRef.current && autoRotate) {
+      spinRef.current.rotation.y += dt * 0.55;
+    }
+  });
 
   return (
     <group ref={spinRef}>
@@ -75,9 +96,11 @@ export function GlbPreview3D({
   offsetY,
   rotationYDeg,
   label,
+  activeClipName,
   onStats,
 }: GlbPreview3DProps) {
   const [loadedScene, setLoadedScene] = useState<THREE.Object3D | null>(null);
+  const [loadedAnims, setLoadedAnims] = useState<THREE.AnimationClip[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(true);
@@ -89,12 +112,12 @@ export function GlbPreview3D({
     setLoading(true);
     setError(null);
 
-    const loader = new GLTFLoader();
+    const loader = createConfiguredGltfLoader();
     loader.load(
       url,
       (gltf) => {
         if (cancelled) {
-          disposeObject3D(gltf.scene);
+          disposeThreeObject(gltf.scene);
           return;
         }
         currentScene = gltf.scene;
@@ -103,7 +126,7 @@ export function GlbPreview3D({
         const nodeNames: string[] = [];
 
         gltf.scene.traverse((obj) => {
-          if (obj.name && nodeNames.length < 30) nodeNames.push(obj.name);
+          if (obj.name && nodeNames.length < 40) nodeNames.push(obj.name);
           const m = obj as THREE.Mesh;
           if (m.isMesh) {
             meshCount += 1;
@@ -118,21 +141,31 @@ export function GlbPreview3D({
           }
         });
 
-        // Compute comfortable framing distance based on unscaled bounding sphere
         const box = new THREE.Box3().setFromObject(gltf.scene);
         const sphere = new THREE.Sphere();
         box.getBoundingSphere(sphere);
         const r = Math.max(0.8, Math.min(8, sphere.radius || 1.2));
         setCameraDist(Number((r * 2.6 + 1.2).toFixed(2)));
 
+        const anims = gltf.animations || [];
         setLoadedScene(gltf.scene);
+        setLoadedAnims(anims);
         setLoading(false);
-        onStats?.({ meshCount, triangleCount, nodeNames });
+        onStats?.({
+          meshCount,
+          triangleCount,
+          nodeNames,
+          animations: anims.map((a) => ({
+            name: a.name,
+            durationSec: Math.round(a.duration * 1000) / 1000,
+          })),
+        });
       },
       undefined,
       (err) => {
         if (cancelled) return;
         setLoadedScene(null);
+        setLoadedAnims([]);
         setLoading(false);
         setError(
           err instanceof Error
@@ -145,7 +178,7 @@ export function GlbPreview3D({
 
     return () => {
       cancelled = true;
-      if (currentScene) disposeObject3D(currentScene);
+      if (currentScene) disposeThreeObject(currentScene);
     };
   }, [url, onStats]);
 
@@ -189,6 +222,7 @@ export function GlbPreview3D({
       )}
 
       <Canvas camera={{ position: camPos, fov: 42 }} dpr={[1, 1.5]}>
+        <PreviewContextGuard />
         <color attach="background" args={['#141210']} />
         <ambientLight intensity={0.85} />
         <hemisphereLight args={['#fff5dc', '#334155', 0.75]} />
@@ -200,6 +234,8 @@ export function GlbPreview3D({
         {loadedScene && (
           <LoadedPreviewMesh
             scene={loadedScene}
+            animations={loadedAnims}
+            activeClipName={activeClipName}
             scale={scale}
             offsetY={offsetY}
             rotationYDeg={rotationYDeg}

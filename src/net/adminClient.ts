@@ -448,3 +448,291 @@ export async function pruneAdminInactiveSkins(assetKey?: AssetKey): Promise<{
     return { ok: false, error: 'Không thể dọn dẹp phiên bản cũ.' };
   }
 }
+
+// ==================== Phase 2: Universal 3D Skins Library & VFX Studio ====================
+
+export const SKIN_CATEGORIES = [
+  'character',
+  'npc',
+  'mob',
+  'boss',
+  'weapon',
+  'item',
+  'asset',
+  'special_asset',
+  'vfx',
+  'currency',
+  'chest',
+  'portal',
+  'store',
+] as const;
+
+export type SkinCategory = (typeof SKIN_CATEGORIES)[number];
+
+export interface LocalizedText {
+  vi: string;
+  en: string;
+}
+
+export interface DetectedAnimationMeta {
+  name: string;
+  durationSec: number;
+  channels: number;
+  samplers: number;
+}
+
+export interface SkinAnimationBinding {
+  clipName: string;
+  speed: number;
+  loop: boolean;
+  hitTriggerMs: number | null;
+  vfxId: string | null;
+}
+
+export interface BudgetWarningItem {
+  code: string;
+  severity: 'WARN' | 'HIGH';
+  vi: string;
+  en: string;
+}
+
+export interface MobileBudgetEval {
+  level: 'OK' | 'WARN' | 'HIGH';
+  budget: {
+    warnTriangles: number;
+    maxTriangles: number;
+    warnBytes: number;
+    maxBytes: number;
+  };
+  warnings: BudgetWarningItem[];
+}
+
+export interface ModelSkinRecord {
+  id: string;
+  category: SkinCategory;
+  ownerEntityId: string | null;
+  nameI18n: LocalizedText;
+  blobId: number | null;
+  sha256: string | null;
+  byteSize: number;
+  mimeType: string;
+  url: string | null;
+  scale: number;
+  offsetY: number;
+  rotationY: number;
+  triangles: number;
+  meshes: number;
+  detectedNodes: string[];
+  detectedAnimations: DetectedAnimationMeta[];
+  animationBindings: Record<string, SkinAnimationBinding>;
+  unlockType: 'FREE' | 'STORE' | 'EVENT';
+  isDefault: boolean;
+  budget: MobileBudgetEval;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export type VfxType = 'GLB_ANIMATED' | 'BILLBOARD' | 'PROCEDURAL_SHADER';
+export type VfxAttachSocket = 'GROUND' | 'CENTER' | 'VFX_ORIGIN' | 'RIGHT_HAND' | 'TARGET';
+
+export interface VfxDefinitionRecord {
+  id: string;
+  nameI18n: LocalizedText;
+  descriptionI18n: LocalizedText;
+  vfxType: VfxType;
+  skinId: string | null;
+  skinUrl: string | null;
+  shaderConfig: Record<string, unknown>;
+  durationMs: number;
+  attachSocket: VfxAttachSocket;
+  scale: number;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface BlobStorageStats {
+  totalBlobs: number;
+  totalBytes: number;
+  glbCount: number;
+  iconCount: number;
+  lru: {
+    entries: number;
+    bytes: number;
+    maxBytes: number;
+  };
+}
+
+export async function fetchAdminModelSkins(category?: string): Promise<{
+  ok: boolean;
+  categories: SkinCategory[];
+  skins: ModelSkinRecord[];
+  blobStats: BlobStorageStats;
+} | null> {
+  try {
+    const qs = category ? `?category=${encodeURIComponent(category)}` : '';
+    const res = await fetch(`/api/admin/skins${qs}`, {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadAdminModelSkin(params: {
+  file: File;
+  category: SkinCategory;
+  nameVi: string;
+  nameEn: string;
+  ownerEntityId?: string;
+  scale: number;
+  offsetY: number;
+  rotationY: number;
+  unlockType: 'FREE' | 'STORE' | 'EVENT';
+  isDefault: boolean;
+}): Promise<{
+  ok: boolean;
+  skin?: ModelSkinRecord;
+  deduplicated?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/skins/upload', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'model/gltf-binary',
+        'X-Skin-Category': params.category,
+        'X-Skin-Filename': encodeURIComponent(params.file.name || `${params.category}.glb`),
+        'X-Skin-Name-Vi': encodeURIComponent(params.nameVi || params.file.name),
+        'X-Skin-Name-En': encodeURIComponent(params.nameEn || params.nameVi || params.file.name),
+        'X-Skin-Owner': encodeURIComponent(params.ownerEntityId || ''),
+        'X-Skin-Scale': String(params.scale),
+        'X-Skin-Offset-Y': String(params.offsetY),
+        'X-Skin-Rotation-Y': String(params.rotationY),
+        'X-Skin-Unlock-Type': params.unlockType,
+        'X-Skin-Default': params.isDefault ? 'true' : 'false',
+      }),
+      body: params.file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải lên file .glb lúc này.' };
+  }
+}
+
+export async function updateAdminModelSkin(
+  id: string,
+  patch: Partial<{
+    category: SkinCategory;
+    ownerEntityId: string | null;
+    nameI18n: LocalizedText;
+    scale: number;
+    offsetY: number;
+    rotationY: number;
+    animationBindings: Record<string, SkinAnimationBinding>;
+    unlockType: 'FREE' | 'STORE' | 'EVENT';
+    isDefault: boolean;
+  }>
+): Promise<{ ok: boolean; skin?: ModelSkinRecord; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/skins/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(patch),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể cập nhật model skin.' };
+  }
+}
+
+export async function deleteAdminModelSkin(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/skins/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa model skin.' };
+  }
+}
+
+export async function fetchAdminVfxList(): Promise<{
+  ok: boolean;
+  vfx: VfxDefinitionRecord[];
+} | null> {
+  try {
+    const res = await fetch('/api/admin/vfx', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAdminVfx(payload: {
+  id?: string;
+  nameI18n: LocalizedText;
+  descriptionI18n: LocalizedText;
+  vfxType: VfxType;
+  skinId: string | null;
+  shaderConfig: Record<string, unknown>;
+  durationMs: number;
+  attachSocket: VfxAttachSocket;
+  scale: number;
+}): Promise<{ ok: boolean; vfx?: VfxDefinitionRecord; error?: string }> {
+  try {
+    const url = payload.id ? `/api/admin/vfx/${encodeURIComponent(payload.id)}` : '/api/admin/vfx';
+    const res = await fetch(url, {
+      method: payload.id ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu VFX definition.' };
+  }
+}
+
+export async function deleteAdminVfx(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/vfx/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa VFX definition.' };
+  }
+}
+
+export async function pruneAdminOrphanBlobs(options?: {
+  dryRun?: boolean;
+  minAgeSeconds?: number;
+}): Promise<{
+  ok: boolean;
+  dryRun?: boolean;
+  deletedCount?: number;
+  freedBytes?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/blobs/prune-orphans', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        dryRun: Boolean(options?.dryRun),
+        minAgeSeconds: options?.minAgeSeconds ?? 0,
+      }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể chạy Orphan Blob GC.' };
+  }
+}
