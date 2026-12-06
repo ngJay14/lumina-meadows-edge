@@ -7,6 +7,14 @@ import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { TORCH_FADE_MS } from '../../data/perks';
 import { getLiveGameConfig } from '../../data/gameConfig';
+import {
+  interpolateBiomeAtmosphere,
+  sampleBiomeAt,
+  type BiomeAtmosphereResult,
+  type BiomeSampleResult,
+} from '../../../shared/index.mjs';
+import { getCachedBiomeRuntime } from '../../utils/biomeTextureBaker';
+import { soundEngine, type BgmMood } from '../../utils/audio';
 
 // Module-level pre-allocated colors & vectors (zero allocations in useFrame)
 const SUN_OFFSET = new THREE.Vector3(24, 34, 18);
@@ -36,6 +44,41 @@ const _targetAmb = new THREE.Color();
 const _targetHemiSky = new THREE.Color();
 const _targetHemiGnd = new THREE.Color();
 const _targetPersonal = new THREE.Color();
+const _biomeFogCol = new THREE.Color('#cce8d4');
+const _biomeSkyCol = new THREE.Color('#cce8d4');
+const _biomeSunCol = new THREE.Color('#fff1cc');
+const _biomeGndCol = new THREE.Color('#487535');
+
+const _biomeSampleScratch: BiomeSampleResult = {
+  primaryIndex: 0,
+  secondaryIndex: 0,
+  blendWeight: 0,
+  accent: 0.5,
+  primaryMapId: '',
+  secondaryMapId: '',
+  primaryWeight: 1,
+  secondaryWeight: 0,
+};
+
+const _biomeAtmScratch: BiomeAtmosphereResult = {
+  fogRgb: [0.8, 0.91, 0.83],
+  skyTopRgb: [0.373, 0.659, 0.827],
+  skyHorizonRgb: [0.918, 0.957, 0.957],
+  groundRgb: [0.416, 0.6, 0.306],
+  accentRgb: [0.655, 0.788, 0.341],
+  sunRgb: [1.0, 0.945, 0.8],
+  ambientIntensity: 0.75,
+  bgmMoodA: 'MEADOW',
+  bgmMoodB: 'MEADOW',
+  bgmWeightB: 0,
+  bgmGain: 1.0,
+};
+
+function toValidBgmMood(raw: string, isNight: boolean): BgmMood {
+  if (isNight) return 'NIGHT';
+  if (raw === 'NIGHT' || raw === 'BOSS' || raw === 'VICTORY' || raw === 'MEADOW') return raw;
+  return 'MEADOW';
+}
 
 export function LightingAndSky() {
   const { gl } = useThree();
@@ -55,6 +98,10 @@ export function LightingAndSky() {
   const lastSnapZRef = useRef(Number.NaN);
   const cycleElapsedRef = useRef(0);
   const lastClockSyncAtRef = useRef(0);
+  const lastBgmBlendAtRef = useRef(0);
+  const smoothedFogRef = useRef(new THREE.Color('#cce8d4'));
+  const smoothedSkyRef = useRef(new THREE.Color('#cce8d4'));
+  const smoothedAmbFactorRef = useRef(1.0);
 
   // Reset day/night clock cleanly whenever a fresh match/map launches
   useEffect(() => {
@@ -78,7 +125,7 @@ export function LightingAndSky() {
   }, [gl, qualityConfig.shadows, qualityConfig.shadowMapSize]);
 
   useFrame((state, rawDelta) => {
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const now = performance.now();
     const t = state.clock.elapsedTime;
     const store = useGameStore.getState();
@@ -145,6 +192,46 @@ export function LightingAndSky() {
     const focusPos =
       specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
 
+    // 2B. Sample continuous Biome atmosphere & BGM crossfade at player (x, z) (zero allocations)
+    const biomeRuntime = getCachedBiomeRuntime();
+    let hasBiome = false;
+    if (biomeRuntime && biomeRuntime.preparedMaps.length > 0) {
+      sampleBiomeAt(focusPos.x, focusPos.z, biomeRuntime.preparedMaps, _biomeSampleScratch);
+      interpolateBiomeAtmosphere(_biomeSampleScratch, biomeRuntime.preparedMaps, _biomeAtmScratch);
+      hasBiome = true;
+
+      _biomeFogCol.setRGB(_biomeAtmScratch.fogRgb[0], _biomeAtmScratch.fogRgb[1], _biomeAtmScratch.fogRgb[2]);
+      // Blend sky horizon & top softly for isometric backdrop
+      _biomeSkyCol.setRGB(
+        _biomeAtmScratch.skyHorizonRgb[0] * 0.65 + _biomeAtmScratch.skyTopRgb[0] * 0.35,
+        _biomeAtmScratch.skyHorizonRgb[1] * 0.65 + _biomeAtmScratch.skyTopRgb[1] * 0.35,
+        _biomeAtmScratch.skyHorizonRgb[2] * 0.65 + _biomeAtmScratch.skyTopRgb[2] * 0.35
+      );
+      _biomeSunCol.setRGB(_biomeAtmScratch.sunRgb[0], _biomeAtmScratch.sunRgb[1], _biomeAtmScratch.sunRgb[2]);
+      _biomeGndCol.setRGB(
+        _biomeAtmScratch.groundRgb[0] * 0.72,
+        _biomeAtmScratch.groundRgb[1] * 0.72,
+        _biomeAtmScratch.groundRgb[2] * 0.72
+      );
+
+      const dampAlpha = 1 - Math.exp(-3.2 * dt);
+      smoothedFogRef.current.lerp(_biomeFogCol, dampAlpha);
+      smoothedSkyRef.current.lerp(_biomeSkyCol, dampAlpha);
+      smoothedAmbFactorRef.current = THREE.MathUtils.damp(
+        smoothedAmbFactorRef.current,
+        Math.max(0.45, Math.min(1.4, _biomeAtmScratch.ambientIntensity / 0.75)),
+        3.2,
+        dt
+      );
+
+      if (now - lastBgmBlendAtRef.current >= 100) {
+        lastBgmBlendAtRef.current = now;
+        const mA = toValidBgmMood(_biomeAtmScratch.bgmMoodA, gameRefs.isNight);
+        const mB = toValidBgmMood(_biomeAtmScratch.bgmMoodB, gameRefs.isNight);
+        soundEngine.setBiomeBgmBlend(mA, mB, _biomeAtmScratch.bgmWeightB, _biomeAtmScratch.bgmGain);
+      }
+    }
+
     // Evaluate active torch strength (20s burn, smooth 2s fade-out at end!)
     let torchStrength = 0;
     if (specTarget && specTarget.alive) {
@@ -166,20 +253,20 @@ export function LightingAndSky() {
         dirLightRef.current.target.updateMatrixWorld();
       }
 
-      const daySunColor = shrineLit ? LIT_SUN : DAY_SUN;
+      const daySunColor = shrineLit ? LIT_SUN : hasBiome ? _biomeSunCol : DAY_SUN;
       _targetSun.copy(daySunColor).lerp(NIGHT_MOON, nf);
       dirLightRef.current.color.copy(_targetSun);
-      const dayIntensity = shrineLit ? 2.5 : 1.95;
+      const dayIntensity = (shrineLit ? 2.5 : 1.95) * (hasBiome ? smoothedAmbFactorRef.current : 1.0);
       dirLightRef.current.intensity = THREE.MathUtils.lerp(dayIntensity, 0.21, nf);
     }
 
     // 4. Blend Hemisphere Light
     if (hemiLightRef.current) {
-      _targetHemiSky.copy(DAY_HEMI_SKY).lerp(NIGHT_HEMI_SKY, nf);
-      _targetHemiGnd.copy(DAY_HEMI_GROUND).lerp(NIGHT_HEMI_GROUND, nf);
+      _targetHemiSky.copy(hasBiome ? smoothedSkyRef.current : DAY_HEMI_SKY).lerp(NIGHT_HEMI_SKY, nf);
+      _targetHemiGnd.copy(hasBiome ? _biomeGndCol : DAY_HEMI_GROUND).lerp(NIGHT_HEMI_GROUND, nf);
       hemiLightRef.current.color.copy(_targetHemiSky);
       hemiLightRef.current.groundColor.copy(_targetHemiGnd);
-      const dayHemi = shrineLit ? 1.1 : 0.85;
+      const dayHemi = (shrineLit ? 1.1 : 0.85) * (hasBiome ? smoothedAmbFactorRef.current : 1.0);
       hemiLightRef.current.intensity = THREE.MathUtils.lerp(dayHemi, 0.16, nf);
     }
 
@@ -187,20 +274,21 @@ export function LightingAndSky() {
     if (ambientRef.current) {
       _targetAmb.copy(DAY_AMBIENT).lerp(NIGHT_AMBIENT, nf);
       ambientRef.current.color.copy(_targetAmb);
-      const dayAmb = shrineLit ? 0.55 : 0.38;
+      const dayAmb = (shrineLit ? 0.55 : 0.38) * (hasBiome ? smoothedAmbFactorRef.current : 1.0);
       ambientRef.current.intensity = THREE.MathUtils.lerp(dayAmb, 0.14, nf);
     }
 
     // 6. Blend Sky Background & Camera-Distance-Calibrated Night Fog
     // NOTE: Isometric camera sits ~27m from the player, so night fog MUST start past ~28.5m
     // (otherwise fog swallows the player themselves!) and push far out when Torch is lit.
-    const baseSky = shrineLit ? LIT_SKY : DAY_SKY;
+    const baseSky = shrineLit ? LIT_SKY : hasBiome ? smoothedSkyRef.current : DAY_SKY;
+    const baseFog = shrineLit ? LIT_SKY : hasBiome ? smoothedFogRef.current : DAY_SKY;
     _targetSky.copy(baseSky).lerp(NIGHT_SKY, nf);
     if (bgRef.current) {
       bgRef.current.copy(_targetSky);
     }
     if (fogRef.current) {
-      fogRef.current.color.copy(_targetSky);
+      fogRef.current.color.copy(baseFog).lerp(NIGHT_SKY, nf);
       const nightNear = THREE.MathUtils.lerp(28.5, 35.5, torchStrength);
       const nightFar = THREE.MathUtils.lerp(42.5, 58.0, torchStrength);
       fogRef.current.near = THREE.MathUtils.lerp(36, nightNear, nf);

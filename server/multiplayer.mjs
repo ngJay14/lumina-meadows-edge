@@ -1552,6 +1552,44 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    // Phase 4B: Fog of War 8x8m bitmask API (separated by player_id, mode: 'solo' | 'coop', map_id)
+    if (pathname === '/api/fog-of-war' && req.method === 'GET') {
+      try {
+        const token = extractBearerToken(req);
+        const user = token ? await getUserBySessionToken(token) : null;
+        const playerId = user
+          ? String(user.profileId || user.id)
+          : String(urlObj.searchParams.get('playerId') || '').trim();
+        const mode = String(urlObj.searchParams.get('mode') || 'solo').toLowerCase();
+        const mapId = String(urlObj.searchParams.get('mapId') || 'map_meadows_edge').trim();
+        const result = await worldMapStore.getPlayerFogOfWar(playerId, mode, mapId);
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (pathname === '/api/fog-of-war' && (req.method === 'PUT' || req.method === 'POST')) {
+      try {
+        const body = await readJsonBody(req);
+        const token = extractBearerToken(req);
+        const user = token ? await getUserBySessionToken(token) : null;
+        const playerId = user
+          ? String(user.profileId || user.id)
+          : String(body.playerId || '').trim();
+        const mode = String(body.mode || 'solo').toLowerCase();
+        const mapId = String(body.mapId || 'map_meadows_edge').trim();
+        const bitsetBase64 = typeof body.bitsetBase64 === 'string' ? body.bitsetBase64 : '';
+        const merge = body.merge !== false;
+        const result = await worldMapStore.upsertPlayerFogOfWar(playerId, mode, mapId, bitsetBase64, { merge });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
     // Phase 3: Player Unlocks & Transactional Inventory Mutations (Repair / Bag Upgrade)
     if (pathname === '/api/player/unlocks' && req.method === 'GET') {
       const token = extractBearerToken(req);

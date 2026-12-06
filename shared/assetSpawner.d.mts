@@ -54,6 +54,7 @@ export function spawnZoneAssetsDeterministic(params: {
   spawnRule: Record<string, unknown>;
   assetDef?: Record<string, unknown> | null;
   chunkSize?: number;
+  biomeMaps?: Array<Record<string, unknown>> | null;
 }): SpawnedAssetInstance[];
 
 export function spawnWorldAssetsDeterministic(params: {
@@ -63,6 +64,7 @@ export function spawnWorldAssetsDeterministic(params: {
   assetDefinitions?: Array<Record<string, unknown>>;
   zoneAssetSpawns?: Array<Record<string, unknown>>;
   chunkSize?: number;
+  biomeMaps?: Array<Record<string, unknown>> | null;
 }): {
   allInstances: SpawnedAssetInstance[];
   byChunk: Map<string, SpawnedAssetInstance[]>;

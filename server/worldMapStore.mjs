@@ -193,6 +193,7 @@ export class WorldMapStore {
     this._memZones = new Map();
     this._memAssets = new Map();
     this._memSpawns = new Map();
+    this._memFog = new Map();
   }
 
   _pool() {
@@ -814,5 +815,154 @@ export class WorldMapStore {
       summary: `Xóa Spawn "${id}"`,
     });
     return { ok: true, id };
+  }
+
+  // =========================================================================
+  // FOG OF WAR (Phase 4B — uses existing `player_fog_of_war` table from 0004)
+  // =========================================================================
+
+  async getPlayerFogOfWar(playerId, mode, mapId) {
+    const pid = String(playerId || '').trim();
+    const normMode = String(mode || '').toLowerCase();
+    const mid = String(mapId || 'map_meadows_edge').trim();
+    if (!pid) return { ok: false, status: 400, error: 'Thiếu playerId.' };
+    if (normMode !== 'solo' && normMode !== 'coop') {
+      return { ok: false, status: 400, error: 'mode phải là "solo" hoặc "coop".' };
+    }
+    if (!mid) return { ok: false, status: 400, error: 'Thiếu mapId.' };
+
+    const pool = this._pool();
+    if (!pool) {
+      const key = `${pid}::${normMode}::${mid}`;
+      const row = this._memFog.get(key);
+      return {
+        ok: true,
+        playerId: pid,
+        mode: normMode,
+        mapId: mid,
+        bitsetBase64: row ? row.bitset.toString('base64') : '',
+        byteLength: row ? row.bitset.length : 0,
+        updatedAt: row ? row.updatedAt : null,
+      };
+    }
+
+    const res = await pool.query(
+      `SELECT revealed_bitset, updated_at
+       FROM player_fog_of_war
+       WHERE player_id = $1 AND mode = $2 AND map_id = $3`,
+      [pid, normMode, mid]
+    );
+    if (res.rowCount === 0) {
+      return {
+        ok: true,
+        playerId: pid,
+        mode: normMode,
+        mapId: mid,
+        bitsetBase64: '',
+        byteLength: 0,
+        updatedAt: null,
+      };
+    }
+    const buf = Buffer.isBuffer(res.rows[0].revealed_bitset)
+      ? res.rows[0].revealed_bitset
+      : Buffer.from(res.rows[0].revealed_bitset || []);
+    return {
+      ok: true,
+      playerId: pid,
+      mode: normMode,
+      mapId: mid,
+      bitsetBase64: buf.toString('base64'),
+      byteLength: buf.length,
+      updatedAt: res.rows[0].updated_at ? new Date(res.rows[0].updated_at).toISOString() : null,
+    };
+  }
+
+  async upsertPlayerFogOfWar(playerId, mode, mapId, bitsetBase64, { merge = true } = {}) {
+    const pid = String(playerId || '').trim();
+    const normMode = String(mode || '').toLowerCase();
+    const mid = String(mapId || 'map_meadows_edge').trim();
+    if (!pid) return { ok: false, status: 400, error: 'Thiếu playerId.' };
+    if (normMode !== 'solo' && normMode !== 'coop') {
+      return { ok: false, status: 400, error: 'mode phải là "solo" hoặc "coop".' };
+    }
+    if (!mid) return { ok: false, status: 400, error: 'Thiếu mapId.' };
+    if (typeof bitsetBase64 !== 'string') {
+      return { ok: false, status: 400, error: 'bitsetBase64 không hợp lệ.' };
+    }
+
+    let incoming = Buffer.from(bitsetBase64, 'base64');
+    if (incoming.length > 65536) {
+      return { ok: false, status: 413, error: 'Kích thước Fog of War vượt giới hạn 64KB.' };
+    }
+
+    const mergeBufs = (prevBuf, nextBuf) => {
+      if (!prevBuf || prevBuf.length === 0) return nextBuf;
+      const len = Math.max(prevBuf.length, nextBuf.length);
+      const out = Buffer.alloc(len);
+      for (let i = 0; i < len; i++) {
+        out[i] = (i < prevBuf.length ? prevBuf[i] : 0) | (i < nextBuf.length ? nextBuf[i] : 0);
+      }
+      return out;
+    };
+
+    const pool = this._pool();
+    if (!pool) {
+      const key = `${pid}::${normMode}::${mid}`;
+      const existing = this._memFog.get(key);
+      const finalBuf = merge && existing ? mergeBufs(existing.bitset, incoming) : incoming;
+      const updatedAt = new Date().toISOString();
+      this._memFog.set(key, { bitset: finalBuf, updatedAt });
+      return {
+        ok: true,
+        playerId: pid,
+        mode: normMode,
+        mapId: mid,
+        bitsetBase64: finalBuf.toString('base64'),
+        byteLength: finalBuf.length,
+        updatedAt,
+      };
+    }
+
+    let finalBuf = incoming;
+    if (merge) {
+      const prevRes = await pool.query(
+        `SELECT revealed_bitset FROM player_fog_of_war WHERE player_id = $1 AND mode = $2 AND map_id = $3`,
+        [pid, normMode, mid]
+      );
+      if (prevRes.rowCount > 0 && prevRes.rows[0].revealed_bitset) {
+        const prevBuf = Buffer.isBuffer(prevRes.rows[0].revealed_bitset)
+          ? prevRes.rows[0].revealed_bitset
+          : Buffer.from(prevRes.rows[0].revealed_bitset);
+        finalBuf = mergeBufs(prevBuf, incoming);
+      }
+    }
+
+    try {
+      const res = await pool.query(
+        `INSERT INTO player_fog_of_war (player_id, mode, map_id, revealed_bitset, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (player_id, mode, map_id)
+         DO UPDATE SET revealed_bitset = EXCLUDED.revealed_bitset, updated_at = NOW()
+         RETURNING revealed_bitset, updated_at`,
+        [pid, normMode, mid, finalBuf]
+      );
+      const savedBuf = Buffer.isBuffer(res.rows[0].revealed_bitset)
+        ? res.rows[0].revealed_bitset
+        : Buffer.from(res.rows[0].revealed_bitset || []);
+      return {
+        ok: true,
+        playerId: pid,
+        mode: normMode,
+        mapId: mid,
+        bitsetBase64: savedBuf.toString('base64'),
+        byteLength: savedBuf.length,
+        updatedAt: res.rows[0].updated_at ? new Date(res.rows[0].updated_at).toISOString() : null,
+      };
+    } catch (err) {
+      if (err && err.code === '23503') {
+        return { ok: false, status: 404, error: `Map "${mid}" không tồn tại.` };
+      }
+      throw err;
+    }
   }
 }

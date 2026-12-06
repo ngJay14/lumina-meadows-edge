@@ -6,6 +6,7 @@
 
 import { createSeededRng, seededPickWeighted } from './prng.mjs';
 import { CHUNK_SIZE, worldToChunkKey } from './spatialGrid.mjs';
+import { prepareBiomeMaps, sampleBiomeAt } from './biomeSampler.mjs';
 
 const TWO_PI = Math.PI * 2;
 
@@ -211,13 +212,33 @@ export function spawnZoneAssetsDeterministic({
   spawnRule,
   assetDef = null,
   chunkSize = CHUNK_SIZE,
+  biomeMaps = null,
 }) {
   if (!zone || !spawnRule) return [];
   const targetCount = Math.max(0, Math.floor(Number(spawnRule.targetCount ?? spawnRule.target_count ?? 0)));
   if (targetCount === 0) return [];
 
   const zoneId = String(zone.id);
+  const zoneMapId = String(zone.mapId ?? zone.map_id ?? '');
   const spawnId = String(spawnRule.id);
+  const preparedBiomes =
+    Array.isArray(biomeMaps) && biomeMaps.length >= 2
+      ? typeof biomeMaps[0]?.halfBlend === 'number'
+        ? biomeMaps
+        : prepareBiomeMaps(biomeMaps)
+      : null;
+  const biomeSampleScratch = preparedBiomes
+    ? {
+        primaryIndex: 0,
+        secondaryIndex: 0,
+        blendWeight: 0,
+        accent: 0.5,
+        primaryMapId: '',
+        secondaryMapId: '',
+        primaryWeight: 1,
+        secondaryWeight: 0,
+      }
+    : null;
   const assetId = String(spawnRule.assetId ?? spawnRule.asset_id ?? assetDef?.id ?? '');
   const skinId = spawnRule.skinId ?? spawnRule.skin_id ?? assetDef?.defaultSkinId ?? assetDef?.default_skin_id ?? null;
   const placementMode = String(spawnRule.placementMode ?? spawnRule.placement_mode ?? 'WHOLE_ZONE').toUpperCase();
@@ -288,6 +309,20 @@ export function spawnZoneAssetsDeterministic({
       }
     }
 
+    // Deterministic border prop falloff / mixing when spanning multi-map blend bands
+    if (preparedBiomes && zoneMapId) {
+      sampleBiomeAt(x, z, preparedBiomes, biomeSampleScratch);
+      let mapWeight = 0;
+      if (biomeSampleScratch.primaryMapId === zoneMapId) {
+        mapWeight = biomeSampleScratch.primaryWeight;
+      } else if (biomeSampleScratch.secondaryMapId === zoneMapId) {
+        mapWeight = biomeSampleScratch.secondaryWeight;
+      }
+      if (mapWeight < 0.999) {
+        if (mapWeight <= 0.001 || rng() > mapWeight) continue;
+      }
+    }
+
     // Check minimum spacing against already placed instances of this spawn rule
     if (minSpacingSq > 0) {
       let tooClose = false;
@@ -345,7 +380,14 @@ export function spawnWorldAssetsDeterministic({
   assetDefinitions = [],
   zoneAssetSpawns = [],
   chunkSize = CHUNK_SIZE,
+  biomeMaps = null,
 }) {
+  const preparedBiomes =
+    Array.isArray(biomeMaps) && biomeMaps.length >= 2
+      ? typeof biomeMaps[0]?.halfBlend === 'number'
+        ? biomeMaps
+        : prepareBiomeMaps(biomeMaps)
+      : null;
   const zoneById = new Map();
   for (let i = 0; i < zones.length; i++) {
     const z = zones[i];
@@ -375,6 +417,7 @@ export function spawnWorldAssetsDeterministic({
       spawnRule: rule,
       assetDef,
       chunkSize,
+      biomeMaps: preparedBiomes,
     });
     for (let j = 0; j < instances.length; j++) {
       const inst = instances[j];

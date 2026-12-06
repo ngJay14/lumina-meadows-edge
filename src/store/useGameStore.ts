@@ -83,6 +83,7 @@ import {
   STEALTH_BREAK_DURATION_MS,
 } from '../data/worldLayout';
 import { buildOpenWorldPortals } from '../data/portals';
+import { revealPortalZoneFog } from './useFogOfWarStore';
 import {
   getActiveAuthUser,
   getOrCreateProfileId,
@@ -3152,6 +3153,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       eventBannerUntil: performance.now() + 2800,
     });
     pushImmediatePlayerState(get());
+    revealPortalZoneFog(dest.arriveX, dest.arriveZ);
     void get().saveCurrentOpenWorldProgress(true);
   },
 

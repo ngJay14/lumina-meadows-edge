@@ -84,6 +84,8 @@ import {
   ZONE_LABELS_I18N,
 } from '../../i18n/translations';
 import { toggleFullscreen, useMobileEnv } from '../../utils/mobile';
+import { isFogCellRevealed } from '../../../shared/index.mjs';
+import { getFogOfWarState } from '../../store/useFogOfWarStore';
 
 const PVP_MINIMAP_VISION_RANGE_DAY = 26;
 const PVP_MINIMAP_VISION_RANGE_NIGHT_DARK = 12;
@@ -98,7 +100,7 @@ function formatMmSs(totalSec: number): string {
 
 interface MapPoiItem {
   id: string;
-  kind: 'PLAYER' | 'ALLY' | 'BOSS' | 'PORTAL' | 'FORGE' | 'SHRINE' | 'SANCTUARY' | 'AIRDROP';
+  kind: 'PLAYER' | 'ALLY' | 'BOSS' | 'PORTAL' | 'FORGE' | 'SHRINE' | 'SANCTUARY' | 'AIRDROP' | 'NPC';
   x: number;
   z: number;
   shortLabel: string;
@@ -109,7 +111,17 @@ interface MapPoiItem {
   accentColor: string;
 }
 
-const MINIMAP_ZOOM_STEPS = [1, 1.5, 2.2, 3.0] as const;
+interface RenderedMapLabelBox {
+  id: string;
+  kind: MapPoiItem['kind'];
+  text: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+const MINIMAP_ZOOM_STEPS = [1, 1.5, 2.0, 3.0] as const;
 
 function drawMapCanvas(
   ctx: CanvasRenderingContext2D,
@@ -118,8 +130,10 @@ function drawMapCanvas(
   zoom: number,
   isExpanded: boolean,
   selectedPoiId: string | null,
+  hoveredPoiId: string | null,
   nowMs: number,
-  outPois?: MapPoiItem[]
+  outPois?: MapPoiItem[],
+  outLabels?: RenderedMapLabelBox[]
 ): void {
   const halfSize = getActiveWorldHalfSize();
   const worldSpan = halfSize * 2;
@@ -298,6 +312,45 @@ function drawMapCanvas(
     ctx.beginPath();
     ctx.arc(mx, mz, rPx, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // Phase 4B: 8x8m Fog of War Bitmask Veil (unrevealed cells darkened, revealed cells bright & clear)
+  const fow = getFogOfWarState();
+  if (!isPvp && fow.enabled && fow.loaded && fow.metrics.cols > 0) {
+    const metrics = fow.metrics;
+    const cs = metrics.cellSize;
+    const minWorldX = viewCenterX - halfView;
+    const maxWorldX = viewCenterX + halfView;
+    const minWorldZ = viewCenterZ - halfView;
+    const maxWorldZ = viewCenterZ + halfView;
+    const minGx = Math.max(0, Math.floor((minWorldX - metrics.minX) / cs));
+    const maxGx = Math.min(metrics.cols - 1, Math.ceil((maxWorldX - metrics.minX) / cs));
+    const minGz = Math.max(0, Math.floor((minWorldZ - metrics.minZ) / cs));
+    const maxGz = Math.min(metrics.rows - 1, Math.ceil((maxWorldZ - metrics.minZ) / cs));
+    const cellPxW = (cs / viewSpan) * w;
+    const cellPxH = (cs / viewSpan) * h;
+
+    ctx.save();
+    ctx.fillStyle = store.isNight ? 'rgba(4, 7, 12, 0.78)' : 'rgba(8, 12, 16, 0.68)';
+    for (let gz = minGz; gz <= maxGz; gz++) {
+      const wz = metrics.minZ + gz * cs;
+      const py = ((wz - minWorldZ) / viewSpan) * h;
+      let runStart = -1;
+      for (let gx = minGx; gx <= maxGx + 1; gx++) {
+        const unrevealed =
+          gx <= maxGx && !isFogCellRevealed(fow.bitset, gx, gz, metrics);
+        if (unrevealed && runStart < 0) {
+          runStart = gx;
+        } else if (!unrevealed && runStart >= 0) {
+          const wx = metrics.minX + runStart * cs;
+          const px = ((wx - minWorldX) / viewSpan) * w;
+          const rw = (gx - runStart) * cellPxW;
+          ctx.fillRect(px - 0.35, py - 0.35, rw + 0.7, cellPxH + 0.7);
+          runStart = -1;
+        }
+      }
+    }
+    ctx.restore();
   }
 
   // Ancient Forge Altars (orange diamond)
@@ -768,30 +821,92 @@ function drawMapCanvas(
     }
   }
 
-  // Draw crisp short labels & selected highlight ring ONLY when map is expanded!
+  // Phase 4B Zoom-Tiered Anti-Overlap Labels (ONLY on expanded World Map):
+  // - At zoom < 2.0 (1x / 1.5x): hide ALL minor text labels (Forge, Wind Shrine, NPC, Portal, etc.)
+  //   so icons stay crisp with ZERO overlapping text; show label ONLY on hovered/selected POI!
+  // - At zoom >= 2.0: display full bilingual labels with 2D bounding-box anti-overlap guard.
   if (isExpanded && outPois) {
     ctx.textAlign = 'center';
-    for (let i = 0; i < outPois.length; i++) {
-      const poi = outPois[i];
+    const showAllLabels = zoom >= 1.99;
+    const placedBoxes: RenderedMapLabelBox[] = [];
+
+    const boxesOverlap = (a: RenderedMapLabelBox, b: RenderedMapLabelBox): boolean =>
+      !(a.x2 + 2 < b.x1 || a.x1 - 2 > b.x2 || a.y2 + 2 < b.y1 || a.y1 - 2 > b.y2);
+
+    // Prioritize hovered/selected first, then BOSS, then remaining POIs at zoom >= 2x
+    const ordered = outPois.slice().sort((a, b) => {
+      const score = (p: MapPoiItem) => {
+        if (p.id === selectedPoiId) return 0;
+        if (p.id === hoveredPoiId) return 1;
+        if (p.kind === 'BOSS') return 2;
+        if (p.kind === 'PLAYER') return 3;
+        return 4;
+      };
+      return score(a) - score(b);
+    });
+
+    for (let i = 0; i < ordered.length; i++) {
+      const poi = ordered[i];
       const [mx, mz] = toMap(poi.x, poi.z);
       if (mx < 10 || mx > w - 10 || mz < 10 || mz > h - 10) continue;
 
+      const isFocused = selectedPoiId === poi.id || hoveredPoiId === poi.id;
       if (selectedPoiId === poi.id) {
         ctx.beginPath();
         ctx.arc(mx, mz, 13, 0, Math.PI * 2);
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2.2;
         ctx.stroke();
+      } else if (hoveredPoiId === poi.id) {
+        ctx.beginPath();
+        ctx.arc(mx, mz, 11.5, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
       }
 
-      // Compact dark pill label under landmark
-      ctx.font = `bold ${Math.round(10 * Math.max(0.95, pxScale))}px sans-serif`;
-      const tw = ctx.measureText(poi.shortLabel).width;
+      // Zoom-tiered visibility rule: at 1x (< 2.0x), hide all minor text labels unless hovered/selected
+      if (!showAllLabels && !isFocused) {
+        continue;
+      }
+
+      const labelText = isFocused ? poi.title : poi.shortLabel;
+      const fontSize = Math.round((isFocused ? 10.5 : 10) * Math.max(0.95, pxScale));
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      const tw = ctx.measureText(labelText).width;
+      const pillW = tw + 10;
+      const pillH = fontSize + 5;
+      const clampedX = Math.max(pillW / 2 + 4, Math.min(w - pillW / 2 - 4, mx));
       const ly = mz + 16;
-      ctx.fillStyle = 'rgba(12, 10, 9, 0.78)';
-      ctx.fillRect(mx - tw / 2 - 4, ly - 9, tw + 8, 12);
+      const box: RenderedMapLabelBox = {
+        id: poi.id,
+        kind: poi.kind,
+        text: labelText,
+        x1: clampedX - pillW / 2,
+        y1: ly - pillH + 3,
+        x2: clampedX + pillW / 2,
+        y2: ly + 3,
+      };
+
+      if (!isFocused && placedBoxes.some((prev) => boxesOverlap(prev, box))) {
+        continue;
+      }
+
+      placedBoxes.push(box);
+      ctx.fillStyle = isFocused ? 'rgba(12, 10, 9, 0.92)' : 'rgba(12, 10, 9, 0.78)';
+      ctx.fillRect(box.x1, box.y1, pillW, pillH);
+      if (isFocused) {
+        ctx.strokeStyle = poi.accentColor;
+        ctx.lineWidth = 1.1;
+        ctx.strokeRect(box.x1, box.y1, pillW, pillH);
+      }
       ctx.fillStyle = poi.accentColor;
-      ctx.fillText(poi.shortLabel, mx, ly);
+      ctx.fillText(labelText, clampedX, ly);
+    }
+
+    if (outLabels) {
+      outLabels.length = 0;
+      for (let i = 0; i < placedBoxes.length; i++) outLabels.push(placedBoxes[i]);
     }
   }
 
@@ -843,10 +958,42 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
   const [expanded, setExpanded] = useState(false);
   const [expandedZoomIdx, setExpandedZoomIdx] = useState(0);
   const [selectedPoi, setSelectedPoi] = useState<MapPoiItem | null>(null);
+  const [hoveredPoi, setHoveredPoi] = useState<MapPoiItem | null>(null);
 
   const size = compact ? 108 : 154;
   const zoom = MINIMAP_ZOOM_STEPS[zoomIdx];
   const expandedZoom = MINIMAP_ZOOM_STEPS[expandedZoomIdx];
+
+  const pickPoiAtClientPoint = (clientX: number, clientY: number): MapPoiItem | null => {
+    const canvas = expandedCanvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const clickX = ((clientX - rect.left) / rect.width) * canvas.width;
+    const clickY = ((clientY - rect.top) / rect.height) * canvas.height;
+
+    const halfSize = getActiveWorldHalfSize();
+    const worldSpan = halfSize * 2;
+    const viewSpan = worldSpan / Math.max(1, expandedZoom);
+    const halfView = viewSpan / 2;
+    const maxCenter = Math.max(0, halfSize - halfView);
+    const obs = gameRefs.playerPosition;
+    const viewCenterX = expandedZoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.x));
+    const viewCenterZ = expandedZoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.z));
+
+    let best: MapPoiItem | null = null;
+    let bestDistPx = 28;
+    for (const poi of latestPoisRef.current) {
+      const mx = ((poi.x - (viewCenterX - halfView)) / viewSpan) * canvas.width;
+      const mz = ((poi.z - (viewCenterZ - halfView)) / viewSpan) * canvas.height;
+      const d = Math.hypot(mx - clickX, mz - clickY);
+      if (d < bestDistPx) {
+        bestDistPx = d;
+        best = poi;
+      }
+    }
+    return best;
+  };
 
   // Keyboard shortcut [M] toggles expanded map modal
   useEffect(() => {
@@ -892,7 +1039,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
         if (ctx) {
           ctx.save();
           ctx.scale(dpr, dpr);
-          drawMapCanvas(ctx, size, size, zoom, false, null, nowMs);
+          drawMapCanvas(ctx, size, size, zoom, false, null, null, nowMs);
           ctx.restore();
         }
       }
@@ -901,6 +1048,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
         const ctx = expCanvas.getContext('2d');
         if (ctx) {
           const pois: MapPoiItem[] = [];
+          const labels: RenderedMapLabelBox[] = [];
           drawMapCanvas(
             ctx,
             expCanvas.width,
@@ -908,45 +1056,46 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
             expandedZoom,
             true,
             selectedPoi?.id ?? null,
+            hoveredPoi?.id ?? null,
             nowMs,
-            pois
+            pois,
+            labels
           );
           latestPoisRef.current = pois;
+          const fow = getFogOfWarState();
+          (window as unknown as Record<string, unknown>).__LUMINA_WORLD_MAP_DEBUG__ = {
+            expanded: true,
+            zoom: expandedZoom,
+            poiCount: pois.length,
+            pois: pois.map((p) => ({
+              id: p.id,
+              kind: p.kind,
+              x: p.x,
+              z: p.z,
+              shortLabel: p.shortLabel,
+              title: p.title,
+            })),
+            renderedLabels: labels,
+            hoveredPoiId: hoveredPoi?.id ?? null,
+            selectedPoiId: selectedPoi?.id ?? null,
+            fogRevealedCells: fow.revealedCells,
+            fogTotalCells: fow.metrics.totalBits,
+          };
         }
       }
     };
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [size, targetFps, zoom, expanded, expandedZoom, selectedPoi?.id]);
+  }, [size, targetFps, zoom, expanded, expandedZoom, selectedPoi?.id, hoveredPoi?.id]);
 
   const handleExpandedCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = expandedCanvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const clickX = ((e.clientX - rect.left) / rect.width) * canvas.width;
-    const clickY = ((e.clientY - rect.top) / rect.height) * canvas.height;
+    setSelectedPoi(pickPoiAtClientPoint(e.clientX, e.clientY));
+  };
 
-    const halfSize = getActiveWorldHalfSize();
-    const worldSpan = halfSize * 2;
-    const viewSpan = worldSpan / Math.max(1, expandedZoom);
-    const halfView = viewSpan / 2;
-    const maxCenter = Math.max(0, halfSize - halfView);
-    const obs = gameRefs.playerPosition;
-    const viewCenterX = expandedZoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.x));
-    const viewCenterZ = expandedZoom <= 1.01 ? 0 : Math.max(-maxCenter, Math.min(maxCenter, obs.z));
-
-    let best: MapPoiItem | null = null;
-    let bestDistPx = 28;
-    for (const poi of latestPoisRef.current) {
-      const mx = ((poi.x - (viewCenterX - halfView)) / viewSpan) * canvas.width;
-      const mz = ((poi.z - (viewCenterZ - halfView)) / viewSpan) * canvas.height;
-      const d = Math.hypot(mx - clickX, mz - clickY);
-      if (d < bestDistPx) {
-        bestDistPx = d;
-        best = poi;
-      }
-    }
-    setSelectedPoi(best);
+  const handleExpandedCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') return;
+    const hit = pickPoiAtClientPoint(e.clientX, e.clientY);
+    setHoveredPoi((prev) => (prev?.id === hit?.id ? prev : hit));
   };
 
   const selectedDistM = selectedPoi
@@ -1051,15 +1200,35 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
               <div className="flex items-center gap-2 min-w-0">
                 <Compass className="w-5 h-5 text-amber-300 shrink-0" />
                 <div className="min-w-0">
-                  <h3 className="font-display font-extrabold text-sm sm:text-base text-amber-200 truncate">
-                    {tr(language, 'BẢN ĐỒ THẾ GIỚI', 'WORLD MAP')}
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-display font-extrabold text-sm sm:text-base text-amber-200 truncate">
+                      {tr(language, 'BẢN ĐỒ THẾ GIỚI', 'WORLD MAP')}
+                    </h3>
+                    {mode !== 'PVP' && (() => {
+                      const fow = getFogOfWarState();
+                      const pct =
+                        fow.metrics.totalBits > 0
+                          ? Math.min(100, Math.round((fow.revealedCells / fow.metrics.totalBits) * 100))
+                          : 0;
+                      return (
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-400/40 text-emerald-200">
+                          {tr(language, `Khám phá ${pct}%`, `Explored ${pct}%`)}
+                        </span>
+                      );
+                    })()}
+                  </div>
                   <p className="text-[10px] sm:text-[11px] text-stone-400">
-                    {tr(
-                      language,
-                      'Nhấn vào bất kỳ biểu tượng vị trí nào trên bản đồ để xem thông tin chi tiết',
-                      'Click any location icon on the map to inspect detailed info'
-                    )}
+                    {expandedZoom < 2
+                      ? tr(
+                          language,
+                          'Di chuột / chạm biểu tượng hoặc phóng to ≥ 2× để hiện đầy đủ nhãn',
+                          'Hover / tap icons or zoom ≥ 2× to show full bilingual labels'
+                        )
+                      : tr(
+                          language,
+                          'Nhấn vào bất kỳ biểu tượng vị trí nào để xem thông tin chi tiết',
+                          'Tap any location icon to inspect detailed info'
+                        )}
                   </p>
                 </div>
               </div>
@@ -1067,34 +1236,41 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  data-testid="worldmap-zoom-out"
                   onClick={() => setExpandedZoomIdx((i) => Math.max(0, i - 1))}
                   disabled={expandedZoomIdx === 0}
-                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-35 border border-stone-700 text-amber-200"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-35 border border-stone-700 text-amber-200 touch-manipulation"
                   title={tr(language, 'Thu nhỏ', 'Zoom Out')}
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
-                <span className="font-mono text-xs font-bold text-amber-200 min-w-[34px] text-center">
+                <span
+                  data-testid="worldmap-zoom-label"
+                  className="font-mono text-xs font-bold text-amber-200 min-w-[34px] text-center"
+                >
                   {expandedZoom}×
                 </span>
                 <button
                   type="button"
+                  data-testid="worldmap-zoom-in"
                   onClick={() =>
                     setExpandedZoomIdx((i) => Math.min(MINIMAP_ZOOM_STEPS.length - 1, i + 1))
                   }
                   disabled={expandedZoomIdx === MINIMAP_ZOOM_STEPS.length - 1}
-                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-35 border border-stone-700 text-amber-200"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-35 border border-stone-700 text-amber-200 touch-manipulation"
                   title={tr(language, 'Phóng to', 'Zoom In')}
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
+                  data-testid="worldmap-close"
                   onClick={() => {
                     setExpanded(false);
                     setSelectedPoi(null);
+                    setHoveredPoi(null);
                   }}
-                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-rose-900/70 border border-stone-700 text-stone-300 hover:text-white ml-1"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-stone-900 hover:bg-rose-900/70 border border-stone-700 text-stone-300 hover:text-white ml-1 touch-manipulation"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1102,12 +1278,16 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
             </div>
 
             {/* Interactive Map Canvas */}
-            <div className="relative mx-auto w-full max-w-[440px] aspect-square rounded-xl overflow-hidden border border-amber-500/40 bg-stone-900 shadow-inner">
+            <div className="relative mx-auto w-full max-w-[440px] max-h-[58dvh] aspect-square rounded-xl overflow-hidden border border-amber-500/40 bg-stone-900 shadow-inner">
               <canvas
                 ref={expandedCanvasRef}
+                data-testid="worldmap-canvas"
                 width={440}
                 height={440}
                 onClick={handleExpandedCanvasClick}
+                onPointerMove={handleExpandedCanvasPointerMove}
+                onPointerLeave={() => setHoveredPoi(null)}
+                style={{ touchAction: 'none' }}
                 className="w-full h-full block cursor-crosshair"
               />
               <div className="absolute top-2 right-2.5 text-[10px] font-extrabold text-amber-200/85 bg-stone-950/75 px-1.5 py-0.5 rounded border border-amber-500/30 pointer-events-none">

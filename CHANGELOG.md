@@ -2,6 +2,35 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.4.5] - 2026-12-06
+
+### Added
+- **Shared Biome Sampler & Pre-Baked `512×512` `Index + Weight` Lookup Baker (`shared/biomeSampler.mjs`, `shared/biomeSampler.d.mts`, `src/utils/biomeTextureBaker.ts`):**
+  - Implemented deterministic 2D Simplex Noise and exact Signed Distance Functions (SDF) for `CIRCLE`, `ROUNDED_RECT`, and `POLYGON` maps with `sort_order` priority tie-breaking.
+  - Added fast CPU pre-baker (`bakeBiomeLookupTexture`) encoding `R = mapA_idx`, `G = mapB_idx`, `B = blendWeight`, `A = accent` into a `512×512` `THREE.DataTexture` in `< 50ms` even with `>= 5` adjacent polygon maps, with automatic `.dispose()` on manifest updates.
+  - Added single-sample Terrain Fragment Shader (`createBiomeTerrainMaterial`) using **1 `texture2D` lookup per pixel** (zero polygon loops in GLSL) and integrated it into `src/components/canvas/WorldEnvironment.tsx`.
+- **Shared `8×8m` Fog of War Bitmask Core & Persistence (`shared/fogOfWar.mjs`, `shared/fogOfWar.d.mts`, `src/store/useFogOfWarStore.ts`):**
+  - Added `1 bit / 8×8m cell` bitmask utilities (`revealFogRadius`, `isFogCellRevealed`, `mergeFogBitsets`, base64 codecs).
+  - Added `GET /api/fog-of-war` and `PUT /api/fog-of-war` REST endpoints in `server/multiplayer.mjs` and `server/worldMapStore.mjs` persisting to the existing `player_fog_of_war` table separated by `(player_id, mode: 'solo' | 'coop', map_id)` with server-side bitwise OR merge.
+  - Added debounced/batched client sync (`useFogOfWarStore.ts`) that reveals cells as the player moves and provides the standard `revealPortalZoneFog(x, z, fogRevealRadius?)` hook for Portal activation (wired into `teleportToPortal` and ready for Phase 5B).
+
+### Changed
+- **Smooth Atmosphere, Lighting & Web Audio BGM Crossfade (`src/components/canvas/LightingAndSky.tsx`, `src/utils/audio.ts`):**
+  - Continuously samples `sampleBiomeAt(x, z)` and `interpolateBiomeAtmosphere` (zero allocations in `useFrame`, clamped `dt <= 0.05s`) to smoothly lerp fog color, sky color, directional/hemisphere/ambient lighting, and Web Audio BGM crossfade gain (`setBiomeBgmBlend`) across Map borders without overlapping duplicate tracks.
+- **Deterministic Border Prop Mixing (`shared/assetSpawner.mjs`, `src/components/canvas/ManifestChunkStreamer.tsx`):**
+  - Updated `spawnZoneAssetsDeterministic` / `spawnWorldAssetsDeterministic` to accept `biomeMaps` and probabilistically taper/mix border props across Map A ↔ Map B transition bands using `mulberry32`.
+- **World Map UI Fog Overlay & Zoom-Tiered Anti-Overlap Labels (`src/components/ui/HUD.tsx`):**
+  - Overlaid the `8×8m` Fog of War veil onto the Minimap and expanded World Map with an exploration percentage badge.
+  - Enforced **Zoom-Tiered Labels**: at `1×` (`< 2×`), all minor labels (`Bàn Rèn`, `Đền Gió`, `NPC`, etc.) remain hidden so icons stay clean with zero label overlaps; full bilingual `{ vi, en }` info appears on hover/tap or when zoomed `>= 2×` (with 2D bounding-box anti-overlap checks).
+  - Hardened World Map touch controls to `>= 44×44px` across Desktop, Tablet, and Mobile Landscape with `touch-action: none` on the map canvas.
+
+### Fixed
+- Clamped `LightingAndSky.tsx` frame delta to `dt <= 0.05s` for strict tab-switch safety.
+- Fixed World Map modal button sizing at Mobile Landscape widths (`>= 640px`) so touch buttons remain `44×44px` instead of shrinking to `36px`.
+
+### Database
+- *(No new SQL migration)* Reused existing `player_fog_of_war` table from `server/migrations/0004_maps_zones_assets_fow.sql` and verified `2×` idempotent re-execution with all 9 legacy tables intact.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added

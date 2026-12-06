@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
 import { BallCollider, CuboidCollider, CylinderCollider, RigidBody } from '@react-three/rapier';
@@ -29,6 +29,15 @@ import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { InteractiveGrass } from './InteractiveGrass';
 import { tr } from '../../i18n/translations';
+import {
+  getWorldManifestState,
+  subscribeWorldManifest,
+  type WorldManifestState,
+} from '../../data/worldManifest';
+import {
+  createBiomeTerrainMaterial,
+  getOrBakeBiomeRuntime,
+} from '../../utils/biomeTextureBaker';
 import {
   getOrBuildLazyFlowerChunk,
   getStreamConfig,
@@ -1397,6 +1406,34 @@ export function WorldEnvironment() {
   const halfSize = useMemo(() => getActiveWorldHalfSize(), [worldVersion, mapSeed]);
   const isPvp = mode === 'PVP';
 
+  const [manifestState, setManifestState] = useState<WorldManifestState>(() =>
+    getWorldManifestState()
+  );
+  useEffect(() => {
+    setManifestState(getWorldManifestState());
+    return subscribeWorldManifest((next) => setManifestState(next));
+  }, []);
+
+  const biomeRuntime = useMemo(() => {
+    const manifestMaps = manifestState.manifest?.maps ?? [];
+    return getOrBakeBiomeRuntime(
+      manifestMaps,
+      halfSize,
+      isPvp ? 'pvp_arena' : 'open_world'
+    );
+  }, [manifestState.manifest, halfSize, isPvp]);
+
+  const biomeTerrainMaterial = useMemo(
+    () => createBiomeTerrainMaterial(biomeRuntime, graphicsQuality === 'ECO'),
+    [biomeRuntime, graphicsQuality]
+  );
+
+  useEffect(() => {
+    return () => {
+      biomeTerrainMaterial.dispose();
+    };
+  }, [biomeTerrainMaterial]);
+
   const worldKey = `${worldVersion}-${mapSeed}`;
 
   // Partition entire world into 24m x 24m spatial chunks for on-demand lazy streaming
@@ -1448,10 +1485,13 @@ export function WorldEnvironment() {
           />
         ))}
 
-        {/* Unified Seamless Extended Meadow Ground Plane (zero harsh square edge seam!) */}
-        <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow={qualityConfig.shadows}>
+        {/* Unified Seamless Extended Biome Ground Plane (Pre-Baked 512x512 Index+Weight Single-Sample Shader) */}
+        <mesh
+          rotation={[-Math.PI / 2, 0, 0]}
+          receiveShadow={qualityConfig.shadows}
+          material={biomeTerrainMaterial}
+        >
           <planeGeometry args={[(halfSize + 150) * 2, (halfSize + 150) * 2]} />
-          <meshStandardMaterial color="#6ab04c" roughness={0.95} />
         </mesh>
       </RigidBody>
 

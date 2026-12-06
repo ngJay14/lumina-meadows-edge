@@ -18,6 +18,17 @@ class SoundEngine {
   private bgmEl: HTMLAudioElement | null = null;
   private bgmNode: AudioBufferSourceNode | null = null;
   private bgmGain: GainNode | null = null;
+  private bgmCrossNode: AudioBufferSourceNode | null = null;
+  private bgmCrossGain: GainNode | null = null;
+  private bgmCrossMood: BgmMood = 'OFF';
+  private bgmBlendState = {
+    moodA: 'OFF' as BgmMood,
+    moodB: 'OFF' as BgmMood,
+    weightB: 0,
+    gainA: 0,
+    gainB: 0,
+    masterScale: 1,
+  };
   private bgmSwitchToken = 0;
   private currentMood: BgmMood = 'OFF';
   private unlockBound = false;
@@ -135,7 +146,34 @@ class SoundEngine {
     }
   }
 
+  private stopCrossBgmImmediate(): void {
+    if (this.bgmCrossNode) {
+      try {
+        this.bgmCrossNode.onended = null;
+        this.bgmCrossNode.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        this.bgmCrossNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bgmCrossNode = null;
+    }
+    if (this.bgmCrossGain) {
+      try {
+        this.bgmCrossGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bgmCrossGain = null;
+    }
+    this.bgmCrossMood = 'OFF';
+  }
+
   private stopAllBgmImmediate(): void {
+    this.stopCrossBgmImmediate();
     // 1. Hard-stop active Web Audio BGM node so two tracks can NEVER overlap
     if (this.bgmNode) {
       try {
@@ -187,7 +225,111 @@ class SoundEngine {
   public setBgmMood(mood: BgmMood): void {
     if (this.currentMood === mood) return;
     this.currentMood = mood;
+    this.bgmBlendState.moodA = mood;
+    this.bgmBlendState.moodB = mood;
+    this.bgmBlendState.weightB = 0;
     this.syncBgmPlayback();
+  }
+
+  /**
+   * Smoothly crossfades Web Audio BGM gain between adjacent biome moods (Map A <-> Map B).
+   * Respects BOSS, VICTORY, OFF, and muted overrides; guarantees zero duplicate track leaks.
+   */
+  public setBiomeBgmBlend(
+    moodA: BgmMood,
+    moodB: BgmMood,
+    weightB: number,
+    masterScale = 1.0
+  ): void {
+    const w = Math.max(0, Math.min(1, Number.isFinite(weightB) ? weightB : 0));
+    const scale = Math.max(0.2, Math.min(1.4, Number.isFinite(masterScale) ? masterScale : 1.0));
+
+    // Do not interrupt explicit BOSS / VICTORY / OFF states
+    if (
+      this.currentMood === 'OFF' ||
+      this.currentMood === 'BOSS' ||
+      this.currentMood === 'VICTORY' ||
+      this.muted
+    ) {
+      this.stopCrossBgmImmediate();
+      this.bgmBlendState.moodA = this.currentMood;
+      this.bgmBlendState.moodB = this.currentMood;
+      this.bgmBlendState.weightB = 0;
+      this.bgmBlendState.gainA = this.muted || this.currentMood === 'OFF' ? 0 : this.getBgmVolumeForMood(this.currentMood);
+      this.bgmBlendState.gainB = 0;
+      this.bgmBlendState.masterScale = scale;
+      return;
+    }
+
+    const baseVolA = this.getBgmVolumeForMood(moodA) * scale;
+    const baseVolB = this.getBgmVolumeForMood(moodB) * scale;
+    const targetGainA = moodA === moodB ? baseVolA : baseVolA * (1 - w);
+    const targetGainB = moodA === moodB ? 0 : baseVolB * w;
+
+    this.bgmBlendState.moodA = moodA;
+    this.bgmBlendState.moodB = moodB;
+    this.bgmBlendState.weightB = moodA === moodB ? 0 : w;
+    this.bgmBlendState.gainA = targetGainA;
+    this.bgmBlendState.gainB = targetGainB;
+    this.bgmBlendState.masterScale = scale;
+
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running' || !this.unlocked) {
+      if (this.bgmEl && !this.bgmEl.paused) {
+        this.bgmEl.volume = Math.max(0, Math.min(1, Math.max(targetGainA, targetGainB)));
+      }
+      return;
+    }
+
+    const tNow = ctx.currentTime;
+    if (this.bgmGain) {
+      this.bgmGain.gain.setTargetAtTime(Math.max(0.0005, targetGainA), tNow, 0.12);
+    }
+
+    // Only keep secondary crossfade track active inside the actual blend band
+    if (moodA === moodB || w <= 0.02 || moodB === 'OFF') {
+      this.stopCrossBgmImmediate();
+      return;
+    }
+
+    const bank = this.ensureBank();
+    if (!bank) return;
+    const urlB = this.getBgmUrlForMood(bank, moodB);
+    if (!urlB) {
+      this.stopCrossBgmImmediate();
+      return;
+    }
+
+    if (this.bgmCrossMood !== moodB || !this.bgmCrossNode || !this.bgmCrossGain) {
+      this.stopCrossBgmImmediate();
+      const decodedB = this.decodedBuffers.get(urlB);
+      if (!decodedB) {
+        this.predecodeUrl(urlB);
+        return;
+      }
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = decodedB;
+        src.loop = true;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0005, tNow);
+        gain.gain.setTargetAtTime(Math.max(0.0005, targetGainB), tNow, 0.12);
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0);
+        this.bgmCrossNode = src;
+        this.bgmCrossGain = gain;
+        this.bgmCrossMood = moodB;
+      } catch {
+        this.stopCrossBgmImmediate();
+      }
+    } else {
+      this.bgmCrossGain.gain.setTargetAtTime(Math.max(0.0005, targetGainB), tNow, 0.12);
+    }
+  }
+
+  public getBgmCrossfadeState() {
+    return { ...this.bgmBlendState, currentMood: this.currentMood };
   }
 
   private getBgmUrlForMood(bank: SynthBank, mood: BgmMood): string | null {

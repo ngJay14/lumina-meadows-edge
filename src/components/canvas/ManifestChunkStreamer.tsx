@@ -17,6 +17,8 @@ import {
 } from '../../data/worldManifest';
 import { gameRefs } from '../../store/gameRefs';
 import { useGameStore } from '../../store/useGameStore';
+import { initFogOfWarSession, revealFogAtWorldPos } from '../../store/useFogOfWarStore';
+import { getActiveWorldHalfSize } from '../../data/worldLayout';
 import type { GraphicsQuality } from '../../utils/graphicsQuality';
 
 // =============================================================================
@@ -470,6 +472,8 @@ export function ManifestChunkStreamer({
   worldSeed?: string;
 }) {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality) as GraphicsQuality;
+  const mode = useGameStore((s) => s.mode);
+  const started = useGameStore((s) => s.started);
   const [manifestState, setManifestState] = useState<WorldManifestState>(() =>
     getWorldManifestState()
   );
@@ -478,6 +482,18 @@ export function ManifestChunkStreamer({
     setManifestState(getWorldManifestState());
     return subscribeWorldManifest((next) => setManifestState(next));
   }, []);
+
+  // Initialize / switch Fog of War 8x8m bitmask session per (player, mode, mapId)
+  useEffect(() => {
+    if (!started) return;
+    const halfSize = Math.max(192, getActiveWorldHalfSize());
+    void initFogOfWarSession({
+      gameMode: mode,
+      mapId: activeMapId,
+      worldHalfSize: halfSize,
+      initialRevealPos: [gameRefs.playerPosition.x, gameRefs.playerPosition.z],
+    });
+  }, [started, mode, activeMapId]);
 
   const assetById = useMemo(() => {
     const map = new Map<string, AssetDefinition>();
@@ -505,14 +521,17 @@ export function ManifestChunkStreamer({
       assetDefinitions,
       zoneAssetSpawns,
       chunkSize: CHUNK_SIZE,
+      biomeMaps: (manifest.maps ?? []) as unknown as Array<Record<string, unknown>>,
     });
     return byChunk;
   }, [manifestState.manifest, activeMapId, worldSeed]);
 
-  // Active 64x64m chunk ring tracking (zero allocations in useFrame)
+  // Active 64x64m chunk ring tracking & Fog of War movement reveal (zero allocations in useFrame)
   const lastCxRef = useRef<number>(Number.NaN);
   const lastCzRef = useRef<number>(Number.NaN);
   const lastTierRef = useRef<string>('');
+  const lastFowXRef = useRef<number>(Number.NaN);
+  const lastFowZRef = useRef<number>(Number.NaN);
   const ringSetRef = useRef<Set<string>>(new Set());
   const [activeChunkKeys, setActiveChunkKeys] = useState<string[]>(() => {
     const px = gameRefs.playerPosition?.x ?? 0;
@@ -529,6 +548,16 @@ export function ManifestChunkStreamer({
 
     const px = gameRefs.playerPosition.x;
     const pz = gameRefs.playerPosition.z;
+
+    // Reveal 8x8m Fog of War cells around player every >= 2.0m moved
+    const dfx = px - lastFowXRef.current;
+    const dfz = pz - lastFowZRef.current;
+    if (Number.isNaN(dfx) || dfx * dfx + dfz * dfz >= 4.0) {
+      lastFowXRef.current = px;
+      lastFowZRef.current = pz;
+      revealFogAtWorldPos(px, pz);
+    }
+
     const cx = Math.floor(px / CHUNK_SIZE);
     const cz = Math.floor(pz / CHUNK_SIZE);
 
