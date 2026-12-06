@@ -2,6 +2,35 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.7.0] - 2026-12-06
+
+### Added
+- **Interactive 2D Global Map Canvas Wizard & Undo/Redo (`src/components/admin/AdminWorldWizardTab.tsx`, `src/components/admin/worldWizard/WorldCanvas2D.tsx`, `src/components/admin/worldWizard/useUndoRedo.ts`, `src/components/admin/worldWizard/wizardGeometry.ts`):**
+  - Built a responsive Desktop & Tablet interactive 2D SVG World Canvas (`React.lazy` isolated from the gameplay bundle) with Pan, Zoom, `64×64m` Chunk grid, configurable Snap-to-Grid (`Off / 4m / 8m / 16m / 64m`), and Layer toggles.
+  - Added full interactive Map authoring (`CIRCLE`, `ROUNDED_RECT`, `POLYGON`) with drag/resize/vertex editing, midpoint vertex insertion, double-click vertex deletion, visual `blend_width` outer halo, `sort_order` z-layering, `map_type` (`open_world | pvp_arena`), theme colors/fog/BGM, and bilingual `{ vi, en }` metadata.
+  - Implemented 60-step immutable **Undo / Redo** stack (`Ctrl+Z` / `Ctrl+Y` and toolbar buttons) accurately restoring polygon vertices and Map/Zone/Boss/Portal coordinates.
+- **Zone Drawer & Visual Mob Override Modal (`src/components/admin/worldWizard/MobOverrideModal.tsx`):**
+  - Added inner Zone drawing (`CIRCLE`, `RECT`, `POLYGON`) with bilingual metadata, recommended level range, `fog_reveal_radius` ring, and `is_safe_zone`.
+  - Built **Mob Override Modal** attached to the selected Zone: Base Mob picker, 3D Skin override, bilingual name/description/lore overrides, HP/damage/level/count/`respawn_sec`, per-skill weight/damage/cooldown table, `DIRECT_DROP` vs `CHEST_SPAWN` + `loot_table_id`/`chest_id`, and direct-on-canvas `spawn_area_polygon` drawing.
+- **Click-to-Place Boss Arenas & Hybrid Portals (`WorldCanvas2D.tsx`, `AdminWorldWizardTab.tsx`):**
+  - Added Click-to-Place Boss Arena mode (`(arena_x, arena_z)` + draggable `arena_radius` handle) with Boss/Skin/stat/`boss_respawn_sec`/Chest/Loot/`spawn_portal_id` inspector.
+  - Added Click-to-Place Portals (`FIXED_DESTINATION` with Click-on-Map destination picker + directional arrow overlay to `(dest_map_id, dest_x, dest_z)`, plus full `WAYPOINT_NETWORK` support).
+- **Spatial Validator UI Integration (`server/worldValidator.mjs`, `src/net/adminClient.ts`, `AdminWorldWizardTab.tsx`):**
+  - Wired live draft validation (`POST /api/admin/releases/validate`) rejecting self-intersecting polygons, Boss Arenas outside parent Zones, missing/invalid `FIXED_DESTINATION` Portal targets, and `scale_distribution` sums `!= 1.0 ± 0.001`.
+  - Added clickable validation error panel that pans/zooms and highlights the exact offending entity in red on the 2D Canvas.
+
+### Changed
+- Enriched `server/worldValidator.mjs` validation error entries with additive `entityType`, `entityId`, `zoneId`, and `mapId` metadata and added finite destination coordinate checks for `FIXED_DESTINATION` portals.
+- Increased `POST /api/admin/releases/validate` JSON payload limit in `server/multiplayer.mjs` to `512KB` to support full working-draft override validation.
+- Added typed Phase 5B/7A admin client helpers (`fetchAdminMobs`, `fetchAdminZoneMobSpawns`, `saveAdminZoneMobSpawn`, `fetchAdminBosses`, `fetchAdminZoneBossPlacements`, `saveAdminZoneBossPlacement`, `fetchAdminChests`, `fetchAdminPortals`, `saveAdminPortal`, `validateAdminWorldDraft`) in `src/net/adminClient.ts`.
+- Wired lazy-loaded `Bản đồ 2D Wizard (Canvas)` tab in `src/components/admin/AdminPage.tsx`.
+
+### Fixed
+- Rendered selected Map resize and polygon vertex handles in a dedicated top-most SVG overlay layer so handles remain draggable even when overlapping Zones, Bosses, or Portals.
+
+### Database
+- *(None — Phase 7A introduces zero new SQL tables and wraps existing Phase 4–5B schema and CRUD APIs.)*
+
 ## [1.6.0] - 2026-12-06
 
 ### Added

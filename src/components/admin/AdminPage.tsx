@@ -69,6 +69,10 @@ const AdminWorldAssetsTab = lazy(() =>
   import('./AdminWorldAssetsTab').then((m) => ({ default: m.AdminWorldAssetsTab }))
 );
 
+const AdminWorldWizardTab = lazy(() =>
+  import('./AdminWorldWizardTab').then((m) => ({ default: m.AdminWorldWizardTab }))
+);
+
 const AdminSkillsTab = lazy(() =>
   import('./AdminSkillsTab').then((m) => ({ default: m.AdminSkillsTab }))
 );
@@ -81,7 +85,7 @@ const AdminNpcsStoresEventsTab = lazy(() =>
   import('./AdminNpcsStoresEventsTab').then((m) => ({ default: m.AdminNpcsStoresEventsTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'NPCS_STORES_EVENTS' | 'ROOMS';
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_WIZARD' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'NPCS_STORES_EVENTS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -852,6 +856,20 @@ export function AdminPage() {
           >
             <Shield className="w-4 h-4" />
             Nhân vật, Vật phẩm & Độ bền
+          </button>
+
+          <button
+            type="button"
+            data-testid="admin-tab-world-wizard"
+            onClick={() => setActiveTab('WORLD_WIZARD')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'WORLD_WIZARD'
+                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-emerald-300 hover:text-emerald-100'
+            }`}
+          >
+            <MapIcon className="w-4 h-4" />
+            Bản đồ 2D Wizard (Canvas)
           </button>
 
           <button
@@ -1973,6 +1991,19 @@ export function AdminPage() {
             }
           >
             <AdminCharactersItemsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3B5: WORLD & MAP 2D CANVAS WIZARD (PHASE 7A) ================= */}
+        {activeTab === 'WORLD_WIZARD' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-emerald-200 font-semibold">
+                Đang tải World & Map 2D Canvas Wizard...
+              </div>
+            }
+          >
+            <AdminWorldWizardTab pushToast={pushToast} />
           </Suspense>
         )}
 

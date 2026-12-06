@@ -1000,13 +1000,50 @@ export function validateWorldDraft(draft) {
     const mode = portal.teleportMode ?? portal.mode;
     if (mode === 'FIXED_DESTINATION') {
       const targetMapId = portal.destMapId ?? portal.targetMapId ?? portal.destination?.mapId;
+      const destX = portal.destX ?? portal.destination?.x;
+      const destZ = portal.destZ ?? portal.destination?.z;
       if (!targetMapId || !mapIds.has(String(targetMapId))) {
         errors.push({
           code: 'INVALID_PORTAL_DESTINATION',
           path: `portals[${i}].destMapId`,
           message: `Cổng dịch chuyển "${portal.id}" kiểu FIXED_DESTINATION trỏ tới mapId="${targetMapId || ''}" không tồn tại.`,
         });
+      } else if (
+        (destX !== undefined && !Number.isFinite(Number(destX))) ||
+        (destZ !== undefined && !Number.isFinite(Number(destZ)))
+      ) {
+        errors.push({
+          code: 'INVALID_PORTAL_DESTINATION',
+          path: `portals[${i}].destX`,
+          message: `Cổng dịch chuyển "${portal.id}" kiểu FIXED_DESTINATION có tọa độ đích không hợp lệ.`,
+        });
       }
+    }
+  }
+
+  // Enrich errors with structured entityType / entityId / parentZoneId for 2D Canvas UI highlighting
+  const collectionMap = {
+    maps: { type: 'map', list: maps },
+    zones: { type: 'zone', list: zones },
+    zoneAssetSpawns: { type: 'zoneAssetSpawn', list: zoneAssetSpawns },
+    zoneMobSpawns: { type: 'zoneMobSpawn', list: zoneMobSpawns },
+    zoneBossPlacements: { type: 'zoneBossPlacement', list: zoneBossPlacements },
+    portals: { type: 'portal', list: portals },
+    zoneNpcPlacements: { type: 'zoneNpcPlacement', list: zoneNpcPlacements },
+    stores: { type: 'store', list: stores },
+  };
+  for (const err of errors) {
+    if (!err || typeof err.path !== 'string') continue;
+    const m = /^([a-zA-Z]+)\[(\d+)\]/.exec(err.path);
+    if (!m) continue;
+    const entry = collectionMap[m[1]];
+    if (!entry) continue;
+    const item = entry.list[Number(m[2])];
+    if (item && item.id !== undefined) {
+      err.entityType = entry.type;
+      err.entityId = String(item.id);
+      if (item.zoneId) err.zoneId = String(item.zoneId);
+      if (item.mapId) err.mapId = String(item.mapId);
     }
   }
 

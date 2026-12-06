@@ -2586,7 +2586,7 @@ export function startMultiplayerServer(port = PORT) {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
       try {
-        const body = await readJsonBody(req, 128 * 1024).catch(() => ({}));
+        const body = await readJsonBody(req, 512 * 1024).catch(() => ({}));
         const preview = await releaseEngine.compileDraftPreview(body.draftOverrides || {});
         sendHttpJson(res, 200, {
           ok: true,

@@ -743,18 +743,24 @@ export async function pruneAdminOrphanBlobs(options?: {
 
 import type {
   AssetDefinition,
+  BossDefinition,
   CharacterDefinition,
+  ChestDefinition,
   CurrencyDefinition,
   EventDefinition,
   ItemDefinition,
   ItemRepairRule,
   LootTableDefinition,
+  MobDefinition,
   NpcDefinition,
+  PortalDefinition,
   SkillDefinition,
   StoreDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
   ZoneAssetSpawnDefinition,
+  ZoneBossPlacementDefinition,
+  ZoneMobSpawnDefinition,
   ZoneNpcPlacementDefinition,
 } from '../data/worldManifest';
 
@@ -1312,5 +1318,199 @@ export async function deleteAdminEvent(id: string): Promise<{ ok: boolean; error
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể xóa Sự Kiện.' };
+  }
+}
+
+// ============================================================================
+// PHASE 7A: WORLD WIZARD HELPERS (MOBS, BOSSES, CHESTS, PORTALS & VALIDATION)
+// ============================================================================
+
+export interface WorldValidationIssue {
+  code: string;
+  path: string;
+  message: string;
+  entityType?: 'map' | 'zone' | 'zoneAssetSpawn' | 'zoneMobSpawn' | 'zoneBossPlacement' | 'portal' | 'zoneNpcPlacement' | 'store';
+  entityId?: string;
+  zoneId?: string;
+  mapId?: string;
+}
+
+export interface WorldValidationResult {
+  valid: boolean;
+  errors: WorldValidationIssue[];
+  warnings: WorldValidationIssue[];
+}
+
+export async function fetchAdminMobs(): Promise<MobDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/mobs', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.mobs) ? data.mobs : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAdminZoneMobSpawns(): Promise<ZoneMobSpawnDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/zone-mob-spawns', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.zoneMobSpawns) ? data.zoneMobSpawns : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminZoneMobSpawn(
+  payload: Partial<ZoneMobSpawnDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<ZoneMobSpawnDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/zone-mob-spawns/${encodeURIComponent(payload.id)}`
+        : '/api/admin/zone-mob-spawns';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.zoneMobSpawn ?? json.item ?? json.data };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Zone Mob Spawn.' };
+  }
+}
+
+export async function deleteAdminZoneMobSpawn(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/zone-mob-spawns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Zone Mob Spawn.' };
+  }
+}
+
+export async function fetchAdminBosses(): Promise<BossDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/bosses', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.bosses) ? data.bosses : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAdminZoneBossPlacements(): Promise<ZoneBossPlacementDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/zone-boss-placements', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.zoneBossPlacements) ? data.zoneBossPlacements : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminZoneBossPlacement(
+  payload: Partial<ZoneBossPlacementDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<ZoneBossPlacementDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/zone-boss-placements/${encodeURIComponent(payload.id)}`
+        : '/api/admin/zone-boss-placements';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.zoneBossPlacement ?? json.item ?? json.data };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Đấu Trường Boss.' };
+  }
+}
+
+export async function deleteAdminZoneBossPlacement(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/zone-boss-placements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Đấu Trường Boss.' };
+  }
+}
+
+export async function fetchAdminChests(): Promise<ChestDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/chests', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.chests) ? data.chests : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAdminPortals(): Promise<PortalDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/portals', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.portals) ? data.portals : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminPortal(
+  payload: Partial<PortalDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<PortalDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/portals/${encodeURIComponent(payload.id)}`
+        : '/api/admin/portals';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.portal ?? json.item ?? json.data };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Cổng dịch chuyển.' };
+  }
+}
+
+export async function deleteAdminPortal(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/portals/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Cổng dịch chuyển.' };
+  }
+}
+
+export async function validateAdminWorldDraft(
+  draftOverrides?: Record<string, unknown>
+): Promise<{ ok: boolean; validation?: WorldValidationResult; manifestHash?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/admin/releases/validate', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ draftOverrides: draftOverrides || {} }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể kiểm tra hợp lệ bản nháp thế giới.' };
   }
 }
