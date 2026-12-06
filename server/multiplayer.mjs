@@ -30,6 +30,7 @@ import {
   characterItemsStore,
   worldMapStore,
   skillsStore,
+  npcsStoresEventsStore,
   getPlayerProfile,
   getRecentMatches,
   getUserBySessionToken,
@@ -761,6 +762,24 @@ export function startMultiplayerServer(port = PORT) {
       durationSec,
       participants,
     });
+
+    // Phase 6: Record WIN_PVP event objective progress for the PvP match winner
+    if (room.roomMode === 'PVP' && winnerId) {
+      const winnerPlayer = room.players.get(winnerId);
+      const winnerProfileId = winnerPlayer?.profileId || winnerPlayer?.userId;
+      if (winnerProfileId) {
+        const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+        npcsStoresEventsStore
+          .recordEventProgress({
+            playerId: String(winnerProfileId),
+            objectiveType: 'WIN_PVP',
+            targetId: null,
+            delta: 1,
+            manifest,
+          })
+          .catch(() => {});
+      }
+    }
   }
 
   function checkPvpWinner(room) {
@@ -1737,6 +1756,250 @@ export function startMultiplayerServer(port = PORT) {
       } catch (err) {
         sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
       }
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // Phase 6: Lazy NPC Dialogue, Transactional Store Barter & Dynamic Events
+    // ------------------------------------------------------------------------
+    const npcDialogueMatch = pathname.match(/^\/api\/world\/npc\/([^/]+)\/dialogue$/);
+    if (npcDialogueMatch && req.method === 'GET') {
+      try {
+        const npcId = decodeURIComponent(npcDialogueMatch[1]);
+        const data = await npcsStoresEventsStore.getNpcDialogue(npcId);
+        if (!data) {
+          sendHttpJson(res, 404, { ok: false, error: 'Không tìm thấy hội thoại NPC.' });
+          return;
+        }
+        sendHttpJson(res, 200, { ok: true, ...data });
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    const storeBuyMatch = pathname.match(/^\/api\/stores\/([^/]+)\/buy$/);
+    if (storeBuyMatch && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để giao dịch tại Cửa Hàng.' });
+        return;
+      }
+      try {
+        const storeId = decodeURIComponent(storeBuyMatch[1]);
+        const body = await readJsonBody(req);
+        const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+        const result = await npcsStoresEventsStore.executeStorePurchaseTransaction({
+          userId: user.profileId || user.id,
+          mode: body.mode || 'SOLO',
+          storeId,
+          offerId: String(body.offerId || ''),
+          manifest,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (pathname === '/api/events/progress' && req.method === 'GET') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để xem tiến độ sự kiện.' });
+        return;
+      }
+      try {
+        const progress = await npcsStoresEventsStore.getPlayerEventProgress(user.profileId || user.id);
+        sendHttpJson(res, 200, { ok: true, progress });
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (pathname === '/api/events/progress' && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để cập nhật tiến độ sự kiện.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+        const result = await npcsStoresEventsStore.recordEventProgress({
+          playerId: user.profileId || user.id,
+          objectiveType: String(body.objectiveType || body.type || ''),
+          targetId: body.targetId != null ? String(body.targetId) : null,
+          delta: Number(body.delta || 1),
+          manifest,
+        });
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    const eventClaimMatch = pathname.match(/^\/api\/events\/([^/]+)\/claim$/);
+    if (eventClaimMatch && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để nhận thưởng sự kiện.' });
+        return;
+      }
+      try {
+        const eventId = decodeURIComponent(eventClaimMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+        const result = await npcsStoresEventsStore.claimEventRewardTransaction({
+          playerId: user.profileId || user.id,
+          mode: body.mode || 'SOLO',
+          eventId,
+          manifest,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    // Phase 6 Admin CRUD: Stores, NPCs, Zone NPC Placements, Events (with Optimistic Locking 409)
+    if (pathname === '/api/admin/stores' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const stores = await npcsStoresEventsStore.listStores();
+      sendHttpJson(res, 200, { ok: true, stores });
+      return;
+    }
+    if (pathname === '/api/admin/stores' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await npcsStoresEventsStore.upsertStore(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+    const adminStoreDelMatch = pathname.match(/^\/api\/admin\/stores\/([^/]+)$/);
+    if (adminStoreDelMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await npcsStoresEventsStore.deleteStore(decodeURIComponent(adminStoreDelMatch[1]), {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/npcs' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const npcs = await npcsStoresEventsStore.listNpcs({ includeDialogue: true });
+      sendHttpJson(res, 200, { ok: true, npcs });
+      return;
+    }
+    if (pathname === '/api/admin/npcs' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await npcsStoresEventsStore.upsertNpc(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+    const adminNpcDelMatch = pathname.match(/^\/api\/admin\/npcs\/([^/]+)$/);
+    if (adminNpcDelMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await npcsStoresEventsStore.deleteNpc(decodeURIComponent(adminNpcDelMatch[1]), {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/zone-npc-placements' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const placements = await npcsStoresEventsStore.listZoneNpcPlacements();
+      sendHttpJson(res, 200, { ok: true, placements });
+      return;
+    }
+    if (pathname === '/api/admin/zone-npc-placements' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await npcsStoresEventsStore.upsertZoneNpcPlacement(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+    const adminNpcPlaceDelMatch = pathname.match(/^\/api\/admin\/zone-npc-placements\/([^/]+)$/);
+    if (adminNpcPlaceDelMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await npcsStoresEventsStore.deleteZoneNpcPlacement(
+        decodeURIComponent(adminNpcPlaceDelMatch[1]),
+        { adminId: admin.username || admin.displayName || 'admin' }
+      );
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/events' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const events = await npcsStoresEventsStore.listEvents();
+      sendHttpJson(res, 200, { ok: true, events });
+      return;
+    }
+    if (pathname === '/api/admin/events' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await npcsStoresEventsStore.upsertEvent(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+    const adminEventDelMatch = pathname.match(/^\/api\/admin\/events\/([^/]+)$/);
+    if (adminEventDelMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await npcsStoresEventsStore.deleteEvent(decodeURIComponent(adminEventDelMatch[1]), {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
       return;
     }
 
@@ -3371,14 +3634,49 @@ export function startMultiplayerServer(port = PORT) {
               const zone = portal?.zoneId ? rm.sim?._zonesById?.get(String(portal.zoneId)) : null;
               const mapId = zone?.mapId || portal?.destMapId || 'map_meadows_edge';
               const fogR = Number(zone?.fogRevealRadius ?? 32);
+              const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
               for (const member of rm.players.values()) {
                 const pid = member.profileId || member.userId;
                 if (pid) {
                   characterItemsStore.grantPlayerUnlock(String(pid), 'PORTAL', String(portalId), 'BOSS_DEFEAT').catch(() => {});
+                  npcsStoresEventsStore.recordEventProgress({
+                    playerId: String(pid),
+                    objectiveType: 'UNLOCK_PORTAL',
+                    targetId: String(portalId),
+                    delta: 1,
+                    manifest,
+                  }).catch(() => {});
                   if (portal) {
                     revealPortalFogForPlayer(String(pid), rm.roomMode === 'PVP' ? 'pvp' : 'coop', mapId, portal.posX, portal.posZ, fogR).catch(() => {});
                   }
                 }
+              }
+            },
+            onMobKilled: (rm, mobId, attackerId) => {
+              const killer = attackerId ? rm.players.get(attackerId) : null;
+              const pid = killer?.profileId || killer?.userId;
+              if (!pid) return;
+              const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+              npcsStoresEventsStore.recordEventProgress({
+                playerId: String(pid),
+                objectiveType: 'KILL_MOB',
+                targetId: mobId ? String(mobId) : null,
+                delta: 1,
+                manifest,
+              }).catch(() => {});
+            },
+            onBossKilled: (rm, bossId) => {
+              const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+              for (const member of rm.players.values()) {
+                const pid = member.profileId || member.userId;
+                if (!pid) continue;
+                npcsStoresEventsStore.recordEventProgress({
+                  playerId: String(pid),
+                  objectiveType: 'KILL_BOSS',
+                  targetId: bossId ? String(bossId) : null,
+                  delta: 1,
+                  manifest,
+                }).catch(() => {});
               }
             },
           });
@@ -3963,6 +4261,34 @@ export function startMultiplayerServer(port = PORT) {
                 event: 'PORTAL_RESULT',
                 payload: portalRes,
               });
+              break;
+            }
+            if (msg.event === 'NPC_INTERACT_START' && p.placementId) {
+              const resNpc = room.sim.interactNpcStart(client.id, String(p.placementId));
+              sendJson(ws, {
+                type: 'GAME_EVENT',
+                senderId: 'SERVER',
+                event: 'NPC_INTERACT_ACK',
+                payload: { ok: resNpc.ok, placementId: String(p.placementId) },
+              });
+              break;
+            }
+            if (msg.event === 'NPC_INTERACT_END') {
+              room.sim.interactNpcEnd(client.id, p.placementId ? String(p.placementId) : null);
+              break;
+            }
+            if (msg.event === 'NPC_ATTACK_ATTEMPT' && (p.placementId || p.npcId)) {
+              const dmgRes = room.sim.applyNpcDamage(String(p.placementId || p.npcId), Number(p.damage || 0));
+              sendJson(ws, {
+                type: 'GAME_EVENT',
+                senderId: 'SERVER',
+                event: 'NPC_DAMAGE_RESULT',
+                payload: dmgRes,
+              });
+              break;
+            }
+            if (msg.event === 'PLAYER_DAMAGED') {
+              room.sim.notifyPlayerDamaged(client.id);
               break;
             }
             if (msg.event === 'QUERY_PLAYER_CONTEXT') {

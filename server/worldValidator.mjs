@@ -309,7 +309,10 @@ export function validateWorldDraft(draft) {
   const zoneMobSpawns = Array.isArray(draft.zoneMobSpawns) ? draft.zoneMobSpawns : [];
   const bosses = Array.isArray(draft.bosses) ? draft.bosses : [];
   const zoneBossPlacements = Array.isArray(draft.zoneBossPlacements) ? draft.zoneBossPlacements : [];
+  const stores = Array.isArray(draft.stores) ? draft.stores : [];
   const npcs = Array.isArray(draft.npcs) ? draft.npcs : [];
+  const zoneNpcPlacements = Array.isArray(draft.zoneNpcPlacements) ? draft.zoneNpcPlacements : [];
+  const events = Array.isArray(draft.events) ? draft.events : [];
   const portals = Array.isArray(draft.portals) ? draft.portals : [];
 
   const mapIds = new Set(maps.map((m) => String(m.id)));
@@ -325,6 +328,10 @@ export function validateWorldDraft(draft) {
   const bossIds = new Set(bosses.map((b) => String(b.id)));
   const portalIds = new Set(portals.map((p) => String(p.id)));
   const currencyIds = new Set(currencies.map((c) => String(c.id)));
+  const characterIds = new Set(characters.map((c) => String(c.id)));
+  const storeIds = new Set(stores.map((s) => String(s.id)));
+  const npcIds = new Set(npcs.map((n) => String(n.id)));
+  const eventIds = new Set(events.map((e) => String(e.id)));
 
   // 3. Validate Maps & Zones (polygons + bilingual names)
   for (let i = 0; i < maps.length; i++) {
@@ -796,7 +803,16 @@ export function validateWorldDraft(draft) {
 
   for (let i = 0; i < npcs.length; i++) {
     const npc = npcs[i];
+    if (npc.name !== undefined && !isValidLocalizedText(npc.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `npcs[${i}].name`,
+        message: `NPC "${npc.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
     checkRef(npc.skinId, skinIds, 'skinId', `npcs[${i}].skinId`, errors);
+    checkRef(npc.storeId, storeIds, 'storeId', `npcs[${i}].storeId`, errors);
+    checkNonNegativeNumber(npc.safeAuraRadiusM, `npcs[${i}].safeAuraRadiusM`, 'safeAuraRadiusM', errors, { min: 0 });
     if (npc.zoneId && npc.isStatic !== false) {
       const parentZone = zoneMap.get(String(npc.zoneId));
       if (!parentZone) {
@@ -811,6 +827,152 @@ export function validateWorldDraft(draft) {
           path: `npcs[${i}].position`,
           message: `NPC tĩnh "${npc.id}" nằm ngoài biên Zone cha "${npc.zoneId}".`,
         });
+      }
+    }
+  }
+
+  // 6b. Validate Zone NPC Placements (STATIC inside parent Zone; ROAM_POLYGON non-self-intersecting)
+  for (let i = 0; i < zoneNpcPlacements.length; i++) {
+    const pl = zoneNpcPlacements[i];
+    checkRef(pl.npcId, npcIds, 'npcId', `zoneNpcPlacements[${i}].npcId`, errors);
+    checkNonNegativeNumber(pl.roamSpeed, `zoneNpcPlacements[${i}].roamSpeed`, 'roamSpeed', errors, { min: 0 });
+    const parentZone = pl.zoneId ? zoneMap.get(String(pl.zoneId)) : null;
+    if (pl.zoneId && zoneMap.size > 0 && !parentZone) {
+      errors.push({
+        code: 'BROKEN_REFERENCE',
+        path: `zoneNpcPlacements[${i}].zoneId`,
+        message: `ZoneNpcPlacement "${pl.id}" tham chiếu zoneId="${pl.zoneId}" không tồn tại.`,
+      });
+    }
+    const mode = String(pl.movementMode ?? pl.movement_mode ?? 'STATIC').toUpperCase();
+    if (mode === 'STATIC') {
+      if (parentZone && !isPointInZone([pl.posX ?? pl.pos_x ?? 0, pl.posZ ?? pl.pos_z ?? 0], parentZone)) {
+        errors.push({
+          code: 'NPC_OUTSIDE_ZONE',
+          path: `zoneNpcPlacements[${i}].posX`,
+          message: `NPC tĩnh "${pl.id}" (${pl.posX}, ${pl.posZ}) nằm ngoài biên Zone cha "${pl.zoneId}".`,
+        });
+      }
+    } else if (mode === 'ROAM_POLYGON') {
+      const poly = pl.roamPolygon ?? pl.roam_polygon;
+      if (!Array.isArray(poly) || poly.length < 3 || hasPolygonSelfIntersection(poly)) {
+        errors.push({
+          code: 'POLYGON_SELF_INTERSECTION',
+          path: `zoneNpcPlacements[${i}].roamPolygon`,
+          message: `NPC tuần tra "${pl.id}" có roam_polygon bị tự cắt hoặc < 3 đỉnh.`,
+        });
+      }
+    }
+  }
+
+  // 6c. Validate Store Definitions (WORLD_STRUCTURE inside parent Zone, offers refs exist)
+  for (let i = 0; i < stores.length; i++) {
+    const st = stores[i];
+    if (st.name !== undefined && !isValidLocalizedText(st.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `stores[${i}].name`,
+        message: `Store "${st.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(st.skinId, skinIds, 'skinId', `stores[${i}].skinId`, errors);
+    checkRef(st.idleVfxId, vfxIds, 'vfxId', `stores[${i}].idleVfxId`, errors);
+    if (st.zoneId && zoneMap.size > 0) {
+      const parentZone = zoneMap.get(String(st.zoneId));
+      if (!parentZone) {
+        errors.push({
+          code: 'BROKEN_REFERENCE',
+          path: `stores[${i}].zoneId`,
+          message: `Store "${st.id}" tham chiếu zoneId="${st.zoneId}" không tồn tại.`,
+        });
+      } else if (st.placementType === 'WORLD_STRUCTURE' && !isPointInZone([st.posX ?? 0, st.posZ ?? 0], parentZone)) {
+        errors.push({
+          code: 'STORE_OUTSIDE_ZONE',
+          path: `stores[${i}].posX`,
+          message: `Công trình Store "${st.id}" (${st.posX}, ${st.posZ}) nằm ngoài biên Zone cha "${st.zoneId}".`,
+        });
+      }
+    }
+    if (Array.isArray(st.offers)) {
+      for (let j = 0; j < st.offers.length; j++) {
+        const offer = st.offers[j];
+        checkNonNegativeNumber(offer?.outputQty, `stores[${i}].offers[${j}].outputQty`, 'outputQty', errors, { min: 1 });
+        if (offer?.stockLimitPerPlayer != null) {
+          checkNonNegativeNumber(offer.stockLimitPerPlayer, `stores[${i}].offers[${j}].stockLimitPerPlayer`, 'stockLimitPerPlayer', errors, { min: 1 });
+        }
+        if (offer?.requiredEventId) {
+          checkRef(offer.requiredEventId, eventIds, 'eventId', `stores[${i}].offers[${j}].requiredEventId`, errors);
+        }
+        if (offer?.outputType === 'ITEM' || offer?.outputType === 'WEAPON') {
+          if (itemIds.size > 0) checkRef(offer.outputRefId, itemIds, 'itemId', `stores[${i}].offers[${j}].outputRefId`, errors);
+        } else if (offer?.outputType === 'CURRENCY') {
+          if (currencyIds.size > 0) checkRef(offer.outputRefId, currencyIds, 'currencyId', `stores[${i}].offers[${j}].outputRefId`, errors);
+        } else if (offer?.outputType === 'SKIN') {
+          if (skinIds.size > 0) checkRef(offer.outputRefId, skinIds, 'skinId', `stores[${i}].offers[${j}].outputRefId`, errors);
+        } else if (offer?.outputType === 'CHARACTER') {
+          if (characterIds.size > 0) checkRef(offer.outputRefId, characterIds, 'characterId', `stores[${i}].offers[${j}].outputRefId`, errors);
+        }
+        if (Array.isArray(offer?.costs)) {
+          for (let k = 0; k < offer.costs.length; k++) {
+            const c = offer.costs[k];
+            checkNonNegativeNumber(c?.qty, `stores[${i}].offers[${j}].costs[${k}].qty`, 'qty', errors, { min: 1 });
+            if (c?.costType === 'CURRENCY' && currencyIds.size > 0) {
+              checkRef(c.refId, currencyIds, 'currencyId', `stores[${i}].offers[${j}].costs[${k}].refId`, errors);
+            } else if (c?.costType === 'ITEM' && itemIds.size > 0) {
+              checkRef(c.refId, itemIds, 'itemId', `stores[${i}].offers[${j}].costs[${k}].refId`, errors);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 6d. Validate Event Definitions (bilingual, objectives & rewards refs exist)
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.name !== undefined && !isValidLocalizedText(ev.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `events[${i}].name`,
+        message: `Event "${ev.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    if (Array.isArray(ev.objectives)) {
+      for (let j = 0; j < ev.objectives.length; j++) {
+        const obj = ev.objectives[j];
+        checkNonNegativeNumber(obj?.targetCount, `events[${i}].objectives[${j}].targetCount`, 'targetCount', errors, { min: 1 });
+        if (obj?.targetId) {
+          if (obj.type === 'EXPLORE_ZONE' && zoneMap.size > 0 && !zoneMap.has(String(obj.targetId))) {
+            errors.push({
+              code: 'BROKEN_REFERENCE',
+              path: `events[${i}].objectives[${j}].targetId`,
+              message: `Event "${ev.id}" objective EXPLORE_ZONE tham chiếu zoneId="${obj.targetId}" không tồn tại.`,
+            });
+          } else if (obj.type === 'COLLECT_ITEM' && itemIds.size > 0) {
+            checkRef(obj.targetId, itemIds, 'itemId', `events[${i}].objectives[${j}].targetId`, errors);
+          } else if (obj.type === 'UNLOCK_PORTAL' && portalIds.size > 0) {
+            checkRef(obj.targetId, portalIds, 'portalId', `events[${i}].objectives[${j}].targetId`, errors);
+          } else if (obj.type === 'KILL_MOB' && mobIds.size > 0) {
+            checkRef(obj.targetId, mobIds, 'mobId', `events[${i}].objectives[${j}].targetId`, errors);
+          } else if (obj.type === 'KILL_BOSS' && bossIds.size > 0) {
+            checkRef(obj.targetId, bossIds, 'bossId', `events[${i}].objectives[${j}].targetId`, errors);
+          }
+        }
+      }
+    }
+    if (Array.isArray(ev.rewards)) {
+      for (let j = 0; j < ev.rewards.length; j++) {
+        const rew = ev.rewards[j];
+        checkNonNegativeNumber(rew?.qty, `events[${i}].rewards[${j}].qty`, 'qty', errors, { min: 1 });
+        if (rew?.rewardType === 'CURRENCY' && currencyIds.size > 0) {
+          checkRef(rew.refId, currencyIds, 'currencyId', `events[${i}].rewards[${j}].refId`, errors);
+        } else if ((rew?.rewardType === 'ITEM' || rew?.rewardType === 'WEAPON') && itemIds.size > 0) {
+          checkRef(rew.refId, itemIds, 'itemId', `events[${i}].rewards[${j}].refId`, errors);
+        } else if (rew?.rewardType === 'SKIN' && skinIds.size > 0) {
+          checkRef(rew.refId, skinIds, 'skinId', `events[${i}].rewards[${j}].refId`, errors);
+        } else if (rew?.rewardType === 'CHARACTER' && characterIds.size > 0) {
+          checkRef(rew.refId, characterIds, 'characterId', `events[${i}].rewards[${j}].refId`, errors);
+        }
       }
     }
   }

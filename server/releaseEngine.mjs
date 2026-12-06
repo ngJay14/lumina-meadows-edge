@@ -90,7 +90,17 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     zoneMobSpawns: Array.isArray(draft.zoneMobSpawns) ? draft.zoneMobSpawns : [],
     bosses: Array.isArray(draft.bosses) ? draft.bosses : [],
     zoneBossPlacements: Array.isArray(draft.zoneBossPlacements) ? draft.zoneBossPlacements : [],
-    npcs: Array.isArray(draft.npcs) ? draft.npcs : [],
+    stores: Array.isArray(draft.stores) ? draft.stores : [],
+    // Strictly exclude heavy dialogue trees from compiled manifest_json (lazy-fetched via /api/world/npc/:id/dialogue)
+    npcs: Array.isArray(draft.npcs)
+      ? draft.npcs.map((n) => {
+          if (!n || typeof n !== 'object') return n;
+          const { dialogueTree: _d1, dialogue_tree_i18n: _d2, ...lightNpc } = n;
+          return lightNpc;
+        })
+      : [],
+    zoneNpcPlacements: Array.isArray(draft.zoneNpcPlacements) ? draft.zoneNpcPlacements : [],
+    events: Array.isArray(draft.events) ? draft.events : [],
     portals: Array.isArray(draft.portals) ? draft.portals : [],
     propSpawns: Array.isArray(draft.zoneAssetSpawns)
       ? draft.zoneAssetSpawns
@@ -121,7 +131,10 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     zoneMobSpawns: manifest.zoneMobSpawns,
     bosses: manifest.bosses,
     zoneBossPlacements: manifest.zoneBossPlacements,
+    stores: manifest.stores,
     npcs: manifest.npcs,
+    zoneNpcPlacements: manifest.zoneNpcPlacements,
+    events: manifest.events,
     portals: manifest.portals,
     propSpawns: manifest.propSpawns,
   };
@@ -169,6 +182,10 @@ export class WorldReleaseEngine {
       getZoneMobSpawns = async () => [],
       getBosses = async () => [],
       getZoneBossPlacements = async () => [],
+      getStores = async () => [],
+      getNpcs = async () => [],
+      getZoneNpcPlacements = async () => [],
+      getEvents = async () => [],
     } = {}
   ) {
     this._getPool = typeof getPoolFn === 'function' ? getPoolFn : () => null;
@@ -191,6 +208,10 @@ export class WorldReleaseEngine {
     this._getZoneMobSpawns = getZoneMobSpawns;
     this._getBosses = getBosses;
     this._getZoneBossPlacements = getZoneBossPlacements;
+    this._getStores = getStores;
+    this._getNpcs = getNpcs;
+    this._getZoneNpcPlacements = getZoneNpcPlacements;
+    this._getEvents = getEvents;
 
     // In-memory active compiled release cache (read by Runtime & Room Pinning)
     this._activeRelease = null;
@@ -466,6 +487,10 @@ export class WorldReleaseEngine {
       zoneMobSpawns,
       bosses,
       zoneBossPlacements,
+      stores,
+      npcs,
+      zoneNpcPlacements,
+      events,
     ] = await Promise.all([
       this.getGlobalBalanceDraft(),
       Promise.resolve(this._getSkins()).catch(() => []),
@@ -486,6 +511,10 @@ export class WorldReleaseEngine {
       Promise.resolve(this._getZoneMobSpawns()).catch(() => []),
       Promise.resolve(this._getBosses()).catch(() => []),
       Promise.resolve(this._getZoneBossPlacements()).catch(() => []),
+      Promise.resolve(this._getStores()).catch(() => []),
+      Promise.resolve(this._getNpcs()).catch(() => []),
+      Promise.resolve(this._getZoneNpcPlacements()).catch(() => []),
+      Promise.resolve(this._getEvents()).catch(() => []),
     ]);
     const spawnsList = Array.isArray(zoneAssetSpawns) ? zoneAssetSpawns : [];
     return {
@@ -515,7 +544,10 @@ export class WorldReleaseEngine {
       zoneMobSpawns: Array.isArray(zoneMobSpawns) ? zoneMobSpawns : [],
       bosses: Array.isArray(bosses) ? bosses : [],
       zoneBossPlacements: Array.isArray(zoneBossPlacements) ? zoneBossPlacements : [],
-      npcs: [],
+      stores: Array.isArray(stores) ? stores : [],
+      npcs: Array.isArray(npcs) ? npcs : [],
+      zoneNpcPlacements: Array.isArray(zoneNpcPlacements) ? zoneNpcPlacements : [],
+      events: Array.isArray(events) ? events : [],
       portals: Array.isArray(portals) ? portals : [],
       propSpawns: spawnsList,
       ...(draftOverrides && typeof draftOverrides === 'object' ? draftOverrides : {}),

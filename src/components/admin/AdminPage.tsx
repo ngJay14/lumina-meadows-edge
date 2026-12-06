@@ -77,7 +77,11 @@ const AdminEntitiesLootPortalsTab = lazy(() =>
   import('./AdminEntitiesLootPortalsTab').then((m) => ({ default: m.AdminEntitiesLootPortalsTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'ROOMS';
+const AdminNpcsStoresEventsTab = lazy(() =>
+  import('./AdminNpcsStoresEventsTab').then((m) => ({ default: m.AdminNpcsStoresEventsTab }))
+);
+
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'NPCS_STORES_EVENTS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -887,6 +891,19 @@ export function AdminPage() {
           >
             <Layers className="w-4 h-4" />
             Quái, Boss, Loot & Cổng
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('NPCS_STORES_EVENTS')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'NPCS_STORES_EVENTS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            NPC, Cửa Hàng & Sự Kiện
           </button>
 
           <button
@@ -1995,6 +2012,19 @@ export function AdminPage() {
             }
           >
             <AdminEntitiesLootPortalsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3F: NPCS, STORES & DYNAMIC EVENTS (PHASE 6) ================= */}
+        {activeTab === 'NPCS_STORES_EVENTS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Quản lý NPC, Cửa Hàng & Sự Kiện...
+              </div>
+            }
+          >
+            <AdminNpcsStoresEventsTab pushToast={pushToast} />
           </Suspense>
         )}
 

@@ -348,6 +348,90 @@ export interface ZoneBossPlacementDefinition {
   updatedAt?: string;
 }
 
+export interface StoreOfferCost {
+  costType: 'CURRENCY' | 'ITEM';
+  refId: string;
+  qty: number;
+}
+
+export interface StoreOffer {
+  offerId: string;
+  outputType: 'ITEM' | 'WEAPON' | 'SKIN' | 'CHARACTER' | 'CURRENCY';
+  outputRefId: string;
+  outputQty: number;
+  costs: StoreOfferCost[];
+  stockLimitPerPlayer: number | null;
+  requiredEventId: string | null;
+}
+
+export interface StoreDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  skinId: string | null;
+  idleVfxId: string | null;
+  placementType: 'WORLD_STRUCTURE' | 'NPC_BOUND';
+  zoneId: string | null;
+  posX: number;
+  posZ: number;
+  offers: StoreOffer[];
+  updatedAt?: string;
+}
+
+export interface NpcDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  skinId: string | null;
+  npcRoles: Array<'LORE_GUIDE' | 'MERCHANT' | 'BLACKSMITH_REPAIR' | 'EVENT_GIVER'>;
+  storeId: string | null;
+  invulnerable: boolean;
+  safeAuraRadiusM: number;
+  updatedAt?: string;
+}
+
+export interface ZoneNpcPlacementDefinition {
+  id: string;
+  zoneId: string;
+  npcId: string;
+  movementMode: 'STATIC' | 'ROAM_POLYGON';
+  posX: number;
+  posZ: number;
+  facingY: number;
+  roamPolygon: PolygonPoint2D[];
+  roamSpeed: number;
+  updatedAt?: string;
+}
+
+export interface EventObjectiveDefinition {
+  objectiveId: string;
+  type: 'KILL_MOB' | 'KILL_BOSS' | 'EXPLORE_ZONE' | 'COLLECT_ITEM' | 'UNLOCK_PORTAL' | 'WIN_PVP';
+  targetId: string | null;
+  targetCount: number;
+  label: LocalizedText;
+}
+
+export interface EventRewardDefinition {
+  rewardType: 'SKIN' | 'CHARACTER' | 'ITEM' | 'WEAPON' | 'CURRENCY';
+  refId: string;
+  qty: number;
+}
+
+export interface EventDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  isActive: boolean;
+  startAt: string | null;
+  endAt: string | null;
+  objectives: EventObjectiveDefinition[];
+  rewards: EventRewardDefinition[];
+  updatedAt?: string;
+}
+
 export interface CompiledWorldManifest {
   schemaVersion: number;
   releaseId: number | null;
@@ -373,7 +457,10 @@ export interface CompiledWorldManifest {
   zoneMobSpawns?: ZoneMobSpawnDefinition[];
   bosses: BossDefinition[];
   zoneBossPlacements?: ZoneBossPlacementDefinition[];
-  npcs: unknown[];
+  stores?: StoreDefinition[];
+  npcs: NpcDefinition[];
+  zoneNpcPlacements?: ZoneNpcPlacementDefinition[];
+  events?: EventDefinition[];
   portals: PortalDefinition[];
   propSpawns: ZoneAssetSpawnDefinition[];
 }
@@ -467,6 +554,24 @@ export function getManifestMaps(): WorldMapDefinition[] {
 
 export function getManifestZones(): WorldZoneDefinition[] {
   return Array.isArray(currentState.manifest?.zones) ? currentState.manifest!.zones : [];
+}
+
+export function getManifestStores(): StoreDefinition[] {
+  return Array.isArray(currentState.manifest?.stores) ? currentState.manifest!.stores! : [];
+}
+
+export function getManifestNpcs(): NpcDefinition[] {
+  return Array.isArray(currentState.manifest?.npcs) ? currentState.manifest!.npcs : [];
+}
+
+export function getManifestZoneNpcPlacements(): ZoneNpcPlacementDefinition[] {
+  return Array.isArray(currentState.manifest?.zoneNpcPlacements)
+    ? currentState.manifest!.zoneNpcPlacements!
+    : [];
+}
+
+export function getManifestEvents(): EventDefinition[] {
+  return Array.isArray(currentState.manifest?.events) ? currentState.manifest!.events! : [];
 }
 
 export function getManifestAssetDefinitions(): AssetDefinition[] {

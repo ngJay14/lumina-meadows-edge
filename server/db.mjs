@@ -20,6 +20,7 @@ import { SkinsVfxStore } from './skinsVfxStore.mjs';
 import { CharacterItemsStore } from './characterItemsStore.mjs';
 import { WorldMapStore } from './worldMapStore.mjs';
 import { SkillsWorldStore } from './skillsStore.mjs';
+import { NpcsStoresEventsStore } from './npcsStoresEventsStore.mjs';
 import { listAdminAuditLogs, recordAdminAuditLog } from './auditLogs.mjs';
 import { upgradeAndSanitizeSaveEnvelope } from './saveUpgrader.mjs';
 
@@ -2077,6 +2078,10 @@ export const worldMapStore = new WorldMapStore(() => (dbReady ? pool : null));
 
 export const skillsStore = new SkillsWorldStore(() => (dbReady ? pool : null));
 
+export const npcsStoresEventsStore = new NpcsStoresEventsStore(() => (dbReady ? pool : null), {
+  characterItemsStore,
+});
+
 export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null), {
   getActiveAssetOverrides: () => getActiveAssetManifest(),
   getSkins: () => skinsVfxStore.listSkins(),
@@ -2097,6 +2102,10 @@ export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null
   getZoneMobSpawns: () => skillsStore.listZoneMobSpawns(),
   getBosses: () => skillsStore.listBosses(),
   getZoneBossPlacements: () => skillsStore.listZoneBossPlacements(),
+  getStores: () => npcsStoresEventsStore.listStores(),
+  getNpcs: () => npcsStoresEventsStore.listNpcs({ includeDialogue: false }),
+  getZoneNpcPlacements: () => npcsStoresEventsStore.listZoneNpcPlacements(),
+  getEvents: () => npcsStoresEventsStore.listEvents(),
 });
 
 export async function logAdminAudit(entry) {

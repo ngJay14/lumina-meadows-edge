@@ -38,6 +38,14 @@ import {
   rollLootTableDrops,
   selectWeightedEntitySkill,
 } from '../shared/worldEntities.mjs';
+import {
+  applyDamageToNpc,
+  createNpcRuntimeState,
+  endNpcInteraction,
+  isPlayerInNpcSafeAura,
+  startNpcInteraction,
+  stepNpcRoam,
+} from '../shared/npcSim.mjs';
 
 const SIM_TICK_MS = 50; // 20 Hz fixed simulation tick
 const SHRINE_RADIUS = 12.0;
@@ -427,16 +435,27 @@ export class RoomSimulation {
     this.aoiChunkRadius = Number.isInteger(room.aoiChunkRadius) ? Math.max(0, room.aoiChunkRadius) : 1;
     this.enemyGrid = new SpatialGridHash(CHUNK_SIZE);
     this.bossGrid = new SpatialGridHash(CHUNK_SIZE);
+    this.npcGrid = new SpatialGridHash(CHUNK_SIZE);
     this.playerGrid = new SpatialGridHash(CHUNK_SIZE);
     this._enemyById = new Map();
     this._bossById = new Map();
+    this._npcById = new Map();
     this._activeChunks = new Set();
     this._activeEnemyIds = [];
     this._activeBossIds = [];
+    this._activeNpcIds = [];
     this._eTuplesScratch = [];
     this._bTuplesScratch = [];
+    this._npcTuplesScratch = [];
     this._filteredEnemiesScratch = [];
     this._queryIdsScratch = [];
+    this.lastSyncedNpcState = new Map();
+
+    // Phase 6: Initialize invulnerable NPCs (STATIC & ROAM_POLYGON) from manifest
+    const npcDefById = new Map((this._manifest?.npcs || []).map((n) => [String(n.id), n]));
+    this.npcs = (this._manifest?.zoneNpcPlacements || []).map((pl) =>
+      createNpcRuntimeState(pl, npcDefById.get(String(pl.npcId)) || { id: pl.npcId })
+    );
     this.hibernationMetrics = {
       aiTicksByChunk: new Map(),
       broadcastBytesByChunk: new Map(),
@@ -667,6 +686,106 @@ export class RoomSimulation {
       this._bossById.set(b.id, b);
       this.bossGrid.upsert(b.id, b.x, b.z);
     }
+    this.npcGrid.clear();
+    this._npcById.clear();
+    for (let i = 0; i < this.npcs.length; i++) {
+      const n = this.npcs[i];
+      if (!n) continue;
+      this._npcById.set(n.placementId, n);
+      this.npcGrid.upsert(n.placementId, n.x, n.z);
+    }
+  }
+
+  /**
+   * Phase 6: Invulnerable NPC damage handler — ALWAYS deals 0 damage.
+   */
+  applyNpcDamage(placementOrNpcId, rawDamage = 0) {
+    const npc =
+      this._npcById.get(String(placementOrNpcId)) ||
+      this.npcs.find((n) => n.npcId === String(placementOrNpcId)) ||
+      null;
+    return applyDamageToNpc(npc, rawDamage);
+  }
+
+  /**
+   * Phase 6: Checks if a player stands inside any NPC's safe aura radius.
+   */
+  isPlayerInAnyNpcSafeAura(playerX, playerZ) {
+    for (let i = 0; i < this.npcs.length; i++) {
+      if (isPlayerInNpcSafeAura(playerX, playerZ, this.npcs[i])) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Phase 6: Pause roaming NPC & rotate to face player on interact (`F`).
+   */
+  interactNpcStart(playerId, placementId) {
+    const npc =
+      this._npcById.get(String(placementId)) ||
+      this.npcs.find((n) => n.npcId === String(placementId));
+    const player = this.room.players.get(playerId);
+    if (!npc || !player) return { ok: false, error: 'NPC or player not found' };
+    startNpcInteraction(npc, playerId, Number(player.x || 0), Number(player.z || 0));
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'NPC_INTERACT_STATE',
+      payload: {
+        placementId: npc.placementId,
+        npcId: npc.npcId,
+        interactingPlayerId: npc.interactingPlayerId,
+        x: r2(npc.x),
+        z: r2(npc.z),
+        facingY: r2(npc.facingY),
+      },
+    });
+    return { ok: true, npc };
+  }
+
+  interactNpcEnd(playerId, placementId = null) {
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      if (placementId && npc.placementId !== String(placementId) && npc.npcId !== String(placementId)) {
+        continue;
+      }
+      if (endNpcInteraction(npc, playerId)) {
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'NPC_INTERACT_STATE',
+          payload: {
+            placementId: npc.placementId,
+            npcId: npc.npcId,
+            interactingPlayerId: null,
+            x: r2(npc.x),
+            z: r2(npc.z),
+            facingY: r2(npc.facingY),
+          },
+        });
+      }
+    }
+  }
+
+  /**
+   * Phase 6: Immediately force-closes any open NPC dialogue/store if the player takes damage.
+   */
+  notifyPlayerDamaged(playerId) {
+    let closedAny = false;
+    for (let i = 0; i < this.npcs.length; i++) {
+      if (endNpcInteraction(this.npcs[i], playerId)) {
+        closedAny = true;
+      }
+    }
+    if (closedAny) {
+      this.cb.sendToPlayer(this.room, playerId, {
+        type: 'GAME_EVENT',
+        senderId: 'SERVER',
+        event: 'NPC_DIALOGUE_FORCE_CLOSE',
+        payload: { reason: 'PLAYER_DAMAGED' },
+      });
+    }
+    return closedAny;
   }
 
   registerEnemy(enemy) {
@@ -1820,10 +1939,20 @@ export class RoomSimulation {
     // Query ONLY entities located inside activeChunks (dormant chunks use 0 AI ticks & 0 CPU!)
     this.enemyGrid.queryInChunks(this._activeChunks, this._activeEnemyIds);
     this.bossGrid.queryInChunks(this._activeChunks, this._activeBossIds);
+    this.npcGrid.queryInChunks(this._activeChunks, this._activeNpcIds);
 
     const skippedEnemies = Math.max(0, this.enemies.length - this._activeEnemyIds.length);
     const skippedBosses = Math.max(0, this.bosses.length - this._activeBossIds.length);
-    this.hibernationMetrics.totalHibernatedSkipped += skippedEnemies + skippedBosses;
+    const skippedNpcs = Math.max(0, this.npcs.length - this._activeNpcIds.length);
+    this.hibernationMetrics.totalHibernatedSkipped += skippedEnemies + skippedBosses + skippedNpcs;
+
+    // Phase 6: Step ONLY Active-Chunk NPCs (ROAM_POLYGON subject to Chunk Hibernation!)
+    for (let i = 0; i < this._activeNpcIds.length; i++) {
+      const npc = this._npcById.get(this._activeNpcIds[i]);
+      if (!npc) continue;
+      stepNpcRoam(npc, dt, now);
+      this.npcGrid.upsert(npc.placementId, npc.x, npc.z);
+    }
 
     // Step ONLY Active-Chunk Monsters (20Hz authoritative)
     const anyBossActive = this.bosses.some((b) => b.active && !b.defeated);
@@ -2716,6 +2845,9 @@ export class RoomSimulation {
           killer.mobKills = (killer.mobKills || 0) + 1;
           this.cb.broadcastStatsUpdate(this.room);
         }
+        if (typeof this.cb.onMobKilled === 'function') {
+          this.cb.onMobKilled(this.room, e.mobId || e.kind || null, attackerId);
+        }
       }
       if (this.mode === 'COOP') {
         this.cb.broadcastRoom(this.room, {
@@ -2876,6 +3008,9 @@ export class RoomSimulation {
           bossRespawnSec: b.bossRespawnSec,
         },
       });
+      if (typeof this.cb.onBossKilled === 'function') {
+        this.cb.onBossKilled(this.room, b.bossId || b.id, attackerId);
+      }
       this.spawnEntityRewards(b, now);
 
       if (allCleared && this.mode === 'COOP') {
@@ -3095,12 +3230,30 @@ export class RoomSimulation {
       );
     }
 
+    // Phase 6: Delta-compressed active-chunk NPC tuples
+    const nTuples = this._npcTuplesScratch;
+    nTuples.length = 0;
+    for (let i = 0; i < this._activeNpcIds.length; i++) {
+      const n = this._npcById.get(this._activeNpcIds[i]);
+      if (!n) continue;
+      const nx = r2(n.x);
+      const nz = r2(n.z);
+      const nyaw = r2(n.facingY);
+      const moving = n.isMoving ? 1 : 0;
+      const talking = n.interactingPlayerId ? 1 : 0;
+      const nSig = `${nx},${nz},${nyaw},${moving},${talking}`;
+      if (!isKeyframe && this.lastSyncedNpcState.get(n.placementId) === nSig) continue;
+      this.lastSyncedNpcState.set(n.placementId, nSig);
+      nTuples.push([n.placementId, nx, nz, nyaw, moving, talking]);
+    }
+
     const pkt = {
       type: 'SIM_TICK',
       t: now,
       kf: isKeyframe ? 1 : 0,
       e: eTuples,
       b: bTuples,
+      ...(nTuples.length > 0 ? { n: nTuples } : {}),
     };
 
     if (isKeyframe || now - this.lastDayNightBroadcastAt >= 1000) {

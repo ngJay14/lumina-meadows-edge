@@ -745,13 +745,17 @@ import type {
   AssetDefinition,
   CharacterDefinition,
   CurrencyDefinition,
+  EventDefinition,
   ItemDefinition,
   ItemRepairRule,
   LootTableDefinition,
+  NpcDefinition,
   SkillDefinition,
+  StoreDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
   ZoneAssetSpawnDefinition,
+  ZoneNpcPlacementDefinition,
 } from '../data/worldManifest';
 
 export async function fetchAdminCharacters(): Promise<CharacterDefinition[]> {
@@ -1148,5 +1152,165 @@ export async function fetchAdminLootTables(): Promise<LootTableDefinition[]> {
     return data.ok && Array.isArray(data.lootTables) ? data.lootTables : [];
   } catch {
     return [];
+  }
+}
+
+// ============================================================================
+// PHASE 6: NPCS, ZONE NPC PLACEMENTS, STORES & DYNAMIC EVENTS ADMIN CRUD
+// ============================================================================
+
+export type AdminNpcRecord = NpcDefinition & {
+  dialogueTree?: Record<string, unknown>;
+};
+
+export async function fetchAdminNpcs(): Promise<AdminNpcRecord[]> {
+  try {
+    const res = await fetch('/api/admin/npcs', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.npcs) ? data.npcs : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminNpc(
+  payload: Partial<AdminNpcRecord> & { expectedUpdatedAt?: string | null }
+): Promise<AdminMutationResult<AdminNpcRecord>> {
+  try {
+    const res = await fetch('/api/admin/npcs', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.npc };
+  } catch {
+    return { ok: false, error: 'Không thể lưu NPC.' };
+  }
+}
+
+export async function deleteAdminNpc(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/npcs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa NPC.' };
+  }
+}
+
+export async function fetchAdminZoneNpcPlacements(): Promise<ZoneNpcPlacementDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/zone-npc-placements', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.placements) ? data.placements : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminZoneNpcPlacement(
+  payload: Partial<ZoneNpcPlacementDefinition> & { expectedUpdatedAt?: string | null }
+): Promise<AdminMutationResult<ZoneNpcPlacementDefinition>> {
+  try {
+    const res = await fetch('/api/admin/zone-npc-placements', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.placement };
+  } catch {
+    return { ok: false, error: 'Không thể lưu vị trí NPC.' };
+  }
+}
+
+export async function deleteAdminZoneNpcPlacement(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/zone-npc-placements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa vị trí NPC.' };
+  }
+}
+
+export async function fetchAdminStores(): Promise<StoreDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/stores', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.stores) ? data.stores : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminStore(
+  payload: Partial<StoreDefinition> & { expectedUpdatedAt?: string | null }
+): Promise<AdminMutationResult<StoreDefinition>> {
+  try {
+    const res = await fetch('/api/admin/stores', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.store };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Cửa Hàng.' };
+  }
+}
+
+export async function deleteAdminStore(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/stores/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Cửa Hàng.' };
+  }
+}
+
+export async function fetchAdminEvents(): Promise<EventDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/events', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.events) ? data.events : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminEvent(
+  payload: Partial<EventDefinition> & { expectedUpdatedAt?: string | null }
+): Promise<AdminMutationResult<EventDefinition>> {
+  try {
+    const res = await fetch('/api/admin/events', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.event };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Sự Kiện.' };
+  }
+}
+
+export async function deleteAdminEvent(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/events/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Sự Kiện.' };
   }
 }

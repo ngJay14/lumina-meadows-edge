@@ -7,6 +7,7 @@ import {
   FALLBACK_STARTER_CHARACTER,
   usePhase3Store,
 } from '../../store/usePhase3Store';
+import { NpcStoreEventModals } from './NpcStoreEventModals';
 
 export function Phase3HudWidgets() {
   const started = useGameStore((s) => s.started);
@@ -284,6 +285,9 @@ export function Phase3HudWidgets() {
           </div>
         </div>
       )}
+
+      {/* Phase 6: NPC Dialogue, Store Barter, Blacksmith Repair & Dynamic Events HUD/Modals */}
+      <NpcStoreEventModals />
 
       {/* Phase 3 Toast Banner */}
       {toast && (

@@ -2,6 +2,33 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.6.0] - 2026-12-06
+
+### Added
+- **Invulnerable NPCs (`STATIC` & `ROAM_POLYGON`) & Lazy Dialogue Fetch (`shared/npcSim.mjs`, `server/roomSim.mjs`, `server/multiplayer.mjs`, `src/components/canvas/WorldNpcsAndStores.tsx`):**
+  - Implemented zero-allocation `stepNpcRoam`, `isPointInNpcPolygon`, `startNpcInteraction`, `endNpcInteraction`, `isPlayerInNpcSafeAura`, and `applyDamageToNpc` (strictly `0` damage, `invulnerable = true`).
+  - Integrated NPCs into `server/roomSim.mjs` Active-Chunk Hibernation (`npcGrid` + `activeChunks`), pausing & rotating roaming NPCs to face players on `F`, and emitting `NPC_DIALOGUE_FORCE_CLOSE` (plus client HP-drop guard) whenever the player takes damage.
+  - Added lazy-fetch endpoint `GET /api/world/npc/:id/dialogue` and excluded `dialogue_tree_i18n` from compiled `world_releases.manifest_json` to keep initial manifest payloads lightweight.
+  - Wired `BLACKSMITH_REPAIR` NPCs/Stores to `item_repair_rules` with `requires_store_or_npc = true` (e.g., *Bột Quang Thạch* restoring `100%` durability).
+- **Transactional Multi-Currency & Barter Store Engine (`server/npcsStoresEventsStore.mjs`, `server/multiplayer.mjs`, `src/components/ui/NpcStoreEventModals.tsx`):**
+  - Added `POST /api/stores/:id/buy` wrapped in PostgreSQL `SELECT ... FOR UPDATE` transactions (for both Solo and Co-op), supporting `WORLD_STRUCTURE` and `NPC_BOUND` stores, `ITEM ↔ ITEM`, `CURRENCY ↔ ITEM/WEAPON/SKIN/CHARACTER/CURRENCY`, multi-ingredient `costs[]`, `stockLimitPerPlayer`, `requiredEventId`, and strict full-bag checks (`canAcquireInventoryItem`).
+- **Dynamic Events & Achievements Engine (`server/npcsStoresEventsStore.mjs`, `server/multiplayer.mjs`, `src/store/usePhase6Store.ts`, `src/components/ui/NpcStoreEventModals.tsx`):**
+  - Implemented progress tracking for all 6 objective types (`KILL_MOB`, `KILL_BOSS`, `EXPLORE_ZONE`, `COLLECT_ITEM`, `UNLOCK_PORTAL`, `WIN_PVP`) within `[start_at, end_at]` when `is_active = true`.
+  - Added `GET/POST /api/events/progress` and transactional `POST /api/events/:id/claim` (`SELECT ... FOR UPDATE` on `player_event_progress` + `player_open_world_saves`) granting `SKIN`/`CHARACTER` (`player_unlocks`), `ITEM`/`WEAPON` (blocking on full bag without setting `claimed_at`), and `CURRENCY`, rejecting duplicate claims (`409 ALREADY_CLAIMED`).
+  - Built responsive Desktop + Mobile Landscape bilingual `{ vi, en }` NPC Dialogue, Store Barter, Blacksmith Repair, and Events HUD/Modals.
+- **Lazy-Loaded `/admin` CRUD (`src/components/admin/AdminNpcsStoresEventsTab.tsx`, `src/net/adminClient.ts`):**
+  - Added responsive CRUD forms with Optimistic Locking (`409 Conflict`) for `npc_definitions`, `zone_npc_placements`, `store_definitions`, and `event_definitions`.
+
+### Changed
+- Extended `server/worldValidator.mjs` to validate static NPCs & `WORLD_STRUCTURE` stores inside parent Zones, non-self-intersecting `roam_polygon`, and all `store_id`/`skin_id`/`item_id`/`currency_id`/`character_id`/`event_id` references before Publish.
+- Updated `server/releaseEngine.mjs`, `server/db.mjs`, and `src/data/worldManifest.ts` to compile and expose `stores`, `npcs` (without `dialogue_tree_i18n`), `zoneNpcPlacements`, and `events`.
+
+### Fixed
+- Prevented double-buy and double-claim concurrency exploits via row-level PostgreSQL `SELECT ... FOR UPDATE` locks across `player_open_world_saves` and `player_event_progress`.
+
+### Database
+- Added idempotent migration `server/migrations/0006_npcs_stores_events.sql` creating `store_definitions`, `npc_definitions`, `zone_npc_placements`, `event_definitions`, and `player_event_progress` with bilingual `{ vi, en }` seed data (*Thợ Rèn & Thương Nhân Orin*, *Học Giả Tuần Tra Lyra*, *Lò Rèn & Quầy Giao Dịch Thánh Đường*, *Đài Trao Đổi Quang Thạch*, *Kỵ Sĩ Dương Quang*, *Áo Choàng Bình Minh*, and 2 starter Events).
+
 ## [1.5.5] - 2026-12-06
 
 ### Added

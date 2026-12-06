@@ -9,3 +9,4 @@ export * from './fogOfWar.mjs';
 export * from './skillExecutor.mjs';
 export * from './specialAssets.mjs';
 export * from './worldEntities.mjs';
+export * from './npcSim.mjs';

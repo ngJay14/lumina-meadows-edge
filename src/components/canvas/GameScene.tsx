@@ -17,6 +17,7 @@ import { ProjectileManager } from '../entities/ProjectileManager';
 import { LootManager } from '../entities/LootManager';
 import { BossMudManager } from './BossMudManager';
 import { InteractiveWorldEntities } from './InteractiveWorldEntities';
+import { WorldNpcsAndStores } from './WorldNpcsAndStores';
 import { TutorialBeacon } from './TutorialBeacon';
 import { AimTelegraph } from './AimTelegraph';
 import { useGameStore } from '../../store/useGameStore';
@@ -147,6 +148,7 @@ export function GameScene() {
           <ProjectileManager />
           <BossMudManager />
           <InteractiveWorldEntities />
+          <WorldNpcsAndStores />
           <LootManager />
           <ToxicFogZone />
           <VfxLayer />

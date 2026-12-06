@@ -542,6 +542,151 @@ export async function useBagUpgradeItem(params: {
   }
 }
 
+export interface NpcDialogueChoice {
+  id: string;
+  label: { vi: string; en: string };
+  nextNodeId?: string;
+  action?: 'OPEN_STORE' | 'OPEN_REPAIR' | 'OPEN_EVENTS' | 'CLOSE';
+}
+
+export interface NpcDialogueNode {
+  speaker: { vi: string; en: string };
+  text: { vi: string; en: string };
+  choices: NpcDialogueChoice[];
+}
+
+export interface NpcDialoguePayload {
+  ok: boolean;
+  npcId?: string;
+  name?: { vi: string; en: string };
+  npcRoles?: string[];
+  storeId?: string | null;
+  dialogueTree?: {
+    startNodeId?: string;
+    nodes?: Record<string, NpcDialogueNode>;
+  };
+  error?: string;
+}
+
+export async function fetchNpcDialogue(npcId: string): Promise<NpcDialoguePayload> {
+  try {
+    const res = await fetch(`/api/world/npc/${encodeURIComponent(npcId)}/dialogue`);
+    return (await res.json()) as NpcDialoguePayload;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export interface StoreBuyResponse {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  toast?: { vi: string; en: string };
+  storeId?: string;
+  offerId?: string;
+  purchasedCount?: number;
+  grantedUnlock?: { unlockType: string; refId: string } | null;
+  currencies?: Record<string, number>;
+  bagItems?: Array<{ itemId: string; qty: number; instanceId?: string }>;
+  inventory?: unknown[];
+  usedSlots?: number;
+  maxSlots?: number;
+}
+
+export async function buyStoreOffer(params: {
+  storeId: string;
+  offerId: string;
+  mode: 'SOLO' | 'COOP';
+}): Promise<StoreBuyResponse> {
+  if (!getStoredAuthToken()) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Chưa đăng nhập.' };
+  }
+  try {
+    const res = await fetch(`/api/stores/${encodeURIComponent(params.storeId)}/buy`, {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ offerId: params.offerId, mode: params.mode }),
+    });
+    return (await res.json()) as StoreBuyResponse;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export interface PlayerEventProgressRecord {
+  playerId: string;
+  eventId: string;
+  progress: Record<string, number>;
+  claimedAt: string | null;
+  updatedAt?: string;
+}
+
+export async function fetchEventProgress(): Promise<{
+  ok: boolean;
+  progress?: PlayerEventProgressRecord[];
+  error?: string;
+}> {
+  if (!getStoredAuthToken()) return { ok: false, progress: [] };
+  try {
+    const res = await fetch('/api/events/progress', {
+      headers: buildAuthHeaders(),
+      cache: 'no-store',
+    });
+    return (await res.json()) as { ok: boolean; progress?: PlayerEventProgressRecord[]; error?: string };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function reportEventProgress(params: {
+  objectiveType: 'KILL_MOB' | 'KILL_BOSS' | 'EXPLORE_ZONE' | 'COLLECT_ITEM' | 'UNLOCK_PORTAL' | 'WIN_PVP';
+  targetId?: string | null;
+  delta?: number;
+}): Promise<{ ok: boolean; updated?: PlayerEventProgressRecord[]; error?: string }> {
+  if (!getStoredAuthToken()) return { ok: false };
+  try {
+    const res = await fetch('/api/events/progress', {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    return (await res.json()) as { ok: boolean; updated?: PlayerEventProgressRecord[]; error?: string };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function claimEventReward(params: {
+  eventId: string;
+  mode: 'SOLO' | 'COOP';
+}): Promise<{
+  ok: boolean;
+  code?: string;
+  error?: string;
+  toast?: { vi: string; en: string };
+  eventId?: string;
+  claimedAt?: string;
+  currencies?: Record<string, number>;
+  bagItems?: Array<{ itemId: string; qty: number; instanceId?: string }>;
+  inventory?: unknown[];
+  usedSlots?: number;
+  maxSlots?: number;
+}> {
+  if (!getStoredAuthToken()) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Chưa đăng nhập.' };
+  }
+  try {
+    const res = await fetch(`/api/events/${encodeURIComponent(params.eventId)}/claim`, {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ mode: params.mode }),
+    });
+    return await res.json();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
 export async function fetchOpenWorldSaves(): Promise<OpenWorldSaveSlots> {
   if (!getStoredAuthToken()) return { solo: null, coop: null };
   try {
