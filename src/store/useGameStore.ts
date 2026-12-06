@@ -4934,6 +4934,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (!item) return;
 
     const p = gameRefs.playerPosition;
+    // Phase 3: Strict Full-Bag Rule before claiming WEAPON or ITEM drops
+    if (item.type === 'WEAPON' || item.type === 'ITEM') {
+      const p3 = (window as unknown as { __LUMINA_PHASE3__?: { canAcquireDroppedItem: (it: DroppedItem) => { ok: boolean }; grantPickedUpBagItem: (it: DroppedItem) => void; recomputeInventoryMetrics: () => void } }).__LUMINA_PHASE3__;
+      if (p3 && !p3.canAcquireDroppedItem(item).ok) {
+        return;
+      }
+    }
+
     if (item.type === 'EMBER') {
       const amt = item.amount ?? 10;
       soundEngine.playPickup(false);
@@ -4978,6 +4986,22 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           equippedBow: isBow && shouldAutoEquip ? newWeapon : s.player.equippedBow,
           equippedMelee: !isBow && shouldAutoEquip ? newWeapon : s.player.equippedMelee,
         },
+        droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+        nearbyLootId: s.nearbyLootId === itemId ? null : s.nearbyLootId,
+      }));
+      const p3 = (window as unknown as { __LUMINA_PHASE3__?: { recomputeInventoryMetrics: () => void } }).__LUMINA_PHASE3__;
+      p3?.recomputeInventoryMetrics();
+    } else if (item.type === 'ITEM') {
+      soundEngine.playPickup(false);
+      const qty = Math.max(1, Number(item.qty ?? item.amount ?? 1));
+      state.addFloatingDamage({
+        text: `+${qty} ${item.itemId || 'Item'}`,
+        position: [p.x, p.y + 1.6, p.z],
+        color: '#38bdf8',
+      });
+      const p3 = (window as unknown as { __LUMINA_PHASE3__?: { grantPickedUpBagItem: (it: DroppedItem) => void } }).__LUMINA_PHASE3__;
+      p3?.grantPickedUpBagItem(item);
+      set((s) => ({
         droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
         nearbyLootId: s.nearbyLootId === itemId ? null : s.nearbyLootId,
       }));

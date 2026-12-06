@@ -4,6 +4,7 @@ import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { RoomPlayerMeta } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
+import { EMOTE_CATALOG, usePhase3Store } from '../../store/usePhase3Store';
 import { gameRefs } from '../../store/gameRefs';
 import { canObserverSeeTarget } from '../../data/worldLayout';
 import { slerpYaw } from '../../utils/animationMixer';
@@ -290,6 +291,12 @@ const RemoteWarden = memo(function RemoteWarden({
     }
   });
 
+  const remoteEmote = usePhase3Store((s) => s.remoteEmotes[meta.id]);
+  const activeEmoteMeta = remoteEmote
+    ? EMOTE_CATALOG.find((e) => e.key === remoteEmote.key) ?? EMOTE_CATALOG[0]
+    : null;
+  const language = useGameStore((s) => s.language);
+
   return (
     <group ref={groupRef}>
       <pointLight
@@ -318,6 +325,11 @@ const RemoteWarden = memo(function RemoteWarden({
             IS_MOBILE_TOUCH ? 'pb-2.5' : 'pb-1.5'
           }`}
         >
+          {activeEmoteMeta && (
+            <div className="px-2 py-0.5 mb-0.5 rounded-full bg-amber-500/90 text-stone-950 text-[10px] font-bold shadow-lg animate-bounce whitespace-nowrap">
+              {activeEmoteMeta.icon} {language === 'en' ? activeEmoteMeta.label.en : activeEmoteMeta.label.vi}
+            </div>
+          )}
           <div
             className={`flex items-center gap-1 rounded-md bg-stone-950/85 border border-stone-700/80 font-semibold text-stone-100 whitespace-nowrap shadow ${
               IS_MOBILE_TOUCH ? 'px-1.5 py-0.5 text-[8px]' : 'px-2 py-0.5 text-[10px]'
@@ -387,6 +399,7 @@ export function RemotePlayers() {
 
   const isPvp = mode === 'PVP';
   const remotes = roomPlayers.filter((p) => p.id !== myPlayerId);
+
   return (
     <group>
       {remotes.map((meta) => (

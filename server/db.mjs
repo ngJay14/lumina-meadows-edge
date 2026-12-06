@@ -17,6 +17,7 @@ import { runSqlMigrations } from './migrations/runner.mjs';
 import { PostgresBlobAdapter } from './blobStorage.mjs';
 import { WorldReleaseEngine } from './releaseEngine.mjs';
 import { SkinsVfxStore } from './skinsVfxStore.mjs';
+import { CharacterItemsStore } from './characterItemsStore.mjs';
 import { listAdminAuditLogs, recordAdminAuditLog } from './auditLogs.mjs';
 import { upgradeAndSanitizeSaveEnvelope } from './saveUpgrader.mjs';
 
@@ -2068,10 +2069,16 @@ export const blobStorage = new PostgresBlobAdapter(() => (dbReady ? pool : null)
 
 export const skinsVfxStore = new SkinsVfxStore(() => (dbReady ? pool : null), blobStorage);
 
+export const characterItemsStore = new CharacterItemsStore(() => (dbReady ? pool : null));
+
 export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null), {
   getActiveAssetOverrides: () => getActiveAssetManifest(),
   getSkins: () => skinsVfxStore.listSkins(),
   getVfx: () => skinsVfxStore.listVfx(),
+  getCharacters: () => characterItemsStore.listCharacters(),
+  getCurrencies: () => characterItemsStore.listCurrencies(),
+  getItems: () => characterItemsStore.listItems(),
+  getRepairRules: () => characterItemsStore.listRepairRules(),
 });
 
 export async function logAdminAudit(entry) {

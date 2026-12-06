@@ -396,6 +396,11 @@ export interface SavedPlayerProgress {
   equippedMelee: Record<string, unknown>;
   equippedBow: Record<string, unknown>;
   inventory: Record<string, unknown>[];
+  bagItems?: Array<{ itemId: string; qty: number; instanceId?: string; currentDurability?: number; maxDurability?: number; skinId?: string | null }>;
+  characterId?: string;
+  characterBaseSlots?: number;
+  bonusInventorySlots?: number;
+  currencies?: Record<string, number>;
   isDowned?: boolean;
 }
 
@@ -427,6 +432,11 @@ export interface OpenWorldSaveData {
   equippedMelee: Record<string, unknown>;
   equippedBow: Record<string, unknown>;
   inventory: Record<string, unknown>[];
+  bagItems?: Array<{ itemId: string; qty: number; instanceId?: string; currentDurability?: number; maxDurability?: number; skinId?: string | null }>;
+  characterId?: string;
+  characterBaseSlots?: number;
+  bonusInventorySlots?: number;
+  currencies?: Record<string, number>;
   defeatedBossIds: string[];
   unlockedPortals: string[];
   chestOpened: boolean;
@@ -441,6 +451,95 @@ export interface OpenWorldSaveData {
 export interface OpenWorldSaveSlots {
   solo: OpenWorldSaveData | null;
   coop: OpenWorldSaveData | null;
+}
+
+export async function fetchPlayerUnlocks(): Promise<
+  Array<{ playerId: string; unlockType: string; refId: string; unlockedVia: string; unlockedAt: string }>
+> {
+  if (!getStoredAuthToken()) return [];
+  try {
+    const res = await fetch('/api/player/unlocks', {
+      headers: buildAuthHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ok?: boolean; unlocks?: Array<{ playerId: string; unlockType: string; refId: string; unlockedVia: string; unlockedAt: string }> };
+    return data.ok && Array.isArray(data.unlocks) ? data.unlocks : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function repairInventoryItem(params: {
+  mode: 'SOLO' | 'COOP';
+  targetInstanceId: string;
+  repairItemId: string;
+  atNpcOrStore?: boolean;
+}): Promise<{
+  ok: boolean;
+  code?: string;
+  error?: string;
+  targetInstanceId?: string;
+  currentDurability?: number;
+  maxDurability?: number;
+  remainingRepairQty?: number;
+  currencies?: Record<string, number>;
+}> {
+  if (!getStoredAuthToken()) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Chưa đăng nhập.' };
+  }
+  try {
+    const res = await fetch('/api/inventory/repair', {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    return (await res.json()) as {
+      ok: boolean;
+      code?: string;
+      error?: string;
+      targetInstanceId?: string;
+      currentDurability?: number;
+      maxDurability?: number;
+      remainingRepairQty?: number;
+      currencies?: Record<string, number>;
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function useBagUpgradeItem(params: {
+  mode: 'SOLO' | 'COOP';
+  bagItemId: string;
+}): Promise<{
+  ok: boolean;
+  code?: string;
+  error?: string;
+  bonusInventorySlots?: number;
+  maxSlots?: number;
+  remainingQty?: number;
+}> {
+  if (!getStoredAuthToken()) {
+    return { ok: false, code: 'UNAUTHENTICATED', error: 'Chưa đăng nhập.' };
+  }
+  try {
+    const res = await fetch('/api/inventory/use-bag-upgrade', {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    return (await res.json()) as {
+      ok: boolean;
+      code?: string;
+      error?: string;
+      bonusInventorySlots?: number;
+      maxSlots?: number;
+      remainingQty?: number;
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
 }
 
 export async function fetchOpenWorldSaves(): Promise<OpenWorldSaveSlots> {

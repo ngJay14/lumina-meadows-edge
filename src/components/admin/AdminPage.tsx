@@ -60,7 +60,11 @@ const AdminLibraryVfxTab = lazy(() =>
   import('./AdminLibraryVfxTab').then((m) => ({ default: m.AdminLibraryVfxTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'ROOMS';
+const AdminCharactersItemsTab = lazy(() =>
+  import('./AdminCharactersItemsTab').then((m) => ({ default: m.AdminCharactersItemsTab }))
+);
+
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -818,6 +822,19 @@ export function AdminPage() {
           >
             <Box className="w-4 h-4" />
             Thư viện 3D & VFX Studio
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('CHARACTERS_ITEMS')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'CHARACTERS_ITEMS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Shield className="w-4 h-4" />
+            Nhân vật, Vật phẩm & Độ bền
           </button>
 
           <button
@@ -1874,6 +1891,19 @@ export function AdminPage() {
             }
           >
             <AdminLibraryVfxTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3B: CHARACTERS, CURRENCIES, ITEMS & REPAIR RULES ================= */}
+        {activeTab === 'CHARACTERS_ITEMS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Quản lý Nhân vật, Vật phẩm & Độ bền...
+              </div>
+            }
+          >
+            <AdminCharactersItemsTab pushToast={pushToast} />
           </Suspense>
         )}
 

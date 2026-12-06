@@ -1346,6 +1346,51 @@ class MultiplayerClient {
         break;
       }
 
+      case 'STAMINA_RECONCILE': {
+        void import('../store/usePhase3Store').then(({ usePhase3Store }) => {
+          usePhase3Store.getState().reconcileServerStamina({
+            current: Number(payload.current ?? 0),
+            max: Number(payload.max ?? 100),
+            isExhausted: Boolean(payload.isExhausted),
+            exhaustedRemainingMs: Number(payload.exhaustedRemainingMs ?? 0),
+          });
+        });
+        break;
+      }
+
+      case 'DURABILITY_DELTA': {
+        void import('../store/usePhase3Store').then(({ usePhase3Store }) => {
+          usePhase3Store.getState().applyDurabilityDelta({
+            itemInstanceId: String(payload.itemInstanceId ?? ''),
+            currentDurability: Number(payload.currentDurability ?? 0),
+            maxDurability: Number(payload.maxDurability ?? 100),
+            broken: Boolean(payload.broken),
+            breakVfxId: payload.breakVfxId ? String(payload.breakVfxId) : null,
+          });
+        });
+        break;
+      }
+
+      case 'EMOTE': {
+        const emoteKey = String(payload.emoteKey ?? 'emote_wave');
+        if (senderId && senderId !== 'SERVER') {
+          void import('../store/usePhase3Store').then(({ usePhase3Store }) => {
+            usePhase3Store.getState().applyRemoteEmote(senderId, emoteKey);
+          });
+        }
+        break;
+      }
+
+      case 'PICKUP_GRANTED': {
+        const granted = payload.item as DroppedItem | undefined;
+        if (granted && granted.type === 'ITEM') {
+          void import('../store/usePhase3Store').then(({ usePhase3Store }) => {
+            usePhase3Store.getState().grantPickedUpBagItem(granted);
+          });
+        }
+        break;
+      }
+
       case 'RESET_COOP': {
         store.resetGameLocalOnly();
         break;

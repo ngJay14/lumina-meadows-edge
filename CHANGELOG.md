@@ -2,6 +2,33 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.3.0] - 2026-12-06
+
+### Added
+- **Shared Stamina & Dynamic Inventory Core (`shared/stamina.mjs`, `shared/inventory.mjs`):**
+  - Client-Predicted + Server-Reconciled Stamina engine with hard `dt <= 0.05s` clamp (preventing tab-switch tunneling/drain), `INSTANT` (`dash_roll` + `dashIframeMs`) and `PER_SEC` (`run`, `bow_draw`) rules, immediate cancel on stun/knockback, `exhaustedLockMs` lock at `0`, and server reconciliation when client drift `> 5` or exhausted status mismatches.
+  - Dynamic Inventory Slot calculation `min(cap, clamp(character.baseInventorySlots ?? global.defaultInventorySlots, 4, cap) + bonusInventorySlots)`, strict full-bag blocking with bilingual toast (`FULL_BAG_TOAST`) while permitting stack merges into partial stacks, safe overflow preservation when Admin lowers slot limits, and low-durability (`<= 20%`) / deduction helpers.
+- **Characters, Currencies, Items, Durability & Repair Store (`server/characterItemsStore.mjs`):**
+  - Full Admin CRUD REST APIs (`/api/admin/characters`, `/api/admin/currencies`, `/api/admin/items`, `/api/admin/repair-rules`) with Optimistic Locking (`expectedUpdatedAt`) and audit logging, plus `GET /api/player/unlocks`.
+  - Anti-dupe transactional REST endpoints (`POST /api/inventory/repair`, `POST /api/inventory/use-bag-upgrade`) wrapped in PostgreSQL `SELECT ... FOR UPDATE` transactions.
+- **Server RoomSim Authoritative Systems (`server/roomSim.mjs`, `server/multiplayer.mjs`):**
+  - Authoritative stamina stepping & `STAMINA_RECONCILE` emission, `EMOTE` broadcast to Co-op peers, authoritative weapon durability deduction emitting `DURABILITY_DELTA { itemInstanceId, currentDurability, maxDurability, broken, breakVfxId }`, and `DROP_ITEM` / `PICKUP_DROP` spawning 3D `WorldDrop`s preserving exact `skinId`, `qty`, `currentDurability`, `maxDurability`, and automatic despawn after `world_drop_despawn_sec`.
+- **Client Runtime, HUD, Emote Wheel, Character Select & Dynamic Bag UI (`src/store/usePhase3Store.ts`, `src/components/ui/Phase3HudWidgets.tsx`, `src/components/ui/InventoryModal.tsx`):**
+  - Responsive Stamina HUD (Desktop + Mobile Landscape), low-durability `<= 20%` alert, Unarmed Fallback (`unarmed_base_damage`) when weapons break at `0` with break VFX + bilingual toast, Emote Wheel (`[G]` / button) syncing to `RemotePlayers.tsx`, Character Selection modal, and Inventory Drop (with quantity slider for stackables) / Repair / `BAG_UPGRADE` controls.
+- **Lazy-Loaded `/admin` Phase 3 CRUD Tab (`src/components/admin/AdminCharactersItemsTab.tsx`):**
+  - Responsive Admin tab for authoring Characters (with **Stamina by Animation** matrix & `baseInventorySlots`), Currencies, Items/Weapons (durability & `BAG_UPGRADE`), and Repair Rules.
+
+### Changed
+- **Manifest Compiler & Validator (`server/releaseEngine.mjs`, `server/worldValidator.mjs`, `src/data/worldManifest.ts`):** Compiled `characters`, `currencies`, `items`, and `repairRules` into `world_releases.manifest_json` with full bilingual and referential validation (enforcing `has_durability => stackable=false, max_stack=1`).
+- **Orphan Blob GC (`server/blobStorage.mjs`):** Preserved blobs referenced by `currencies.logo_blob_id` and `item_definitions.icon_blob_id`.
+- **3D Loot & Player Integration (`src/components/entities/Player.tsx`, `LootManager.tsx`, `RemotePlayers.tsx`, `src/net/multiplayerClient.ts`):** Integrated Stamina dash/drain, durability loss on attacks, 3D ground drops for stackable/durable items, and Co-op emote bubbles.
+
+### Fixed
+- Prevented softlock when all durable weapons break by automatically equipping an zero-slot Unarmed Strike fallback using `unarmed_base_damage`.
+
+### Database
+- Added idempotent migration `server/migrations/0003_characters_items_durability.sql` creating `character_definitions`, `currencies`, `item_definitions`, `item_repair_rules`, and `player_unlocks` with complete bilingual `{ vi, en }` seed data: *Quang Thạch / Lumina Shard*, 4 Mana Stones (*Ma Thạch Vụn*, *Ma Thạch Rừng Xanh*, *Ma Thạch Tàn Tro*, *Tinh Hoa Cổ Thần*), 2 Repair Items (*Đá Mài Cổ*, *Bột Quang Thạch*) + rules, 1 Bag Upgrade (*Túi Không Gian Nhỏ* `+4` slots), 2 durable starter weapons, and starter Character (*Hiệp Sĩ Rừng / Forest Warden*, `16` slots).
+
 ## [1.2.0] - 2026-12-06
 
 ### Added

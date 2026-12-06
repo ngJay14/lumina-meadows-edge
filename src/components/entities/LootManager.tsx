@@ -68,6 +68,8 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
   const beamColor =
     item.type === 'WEAPON' && item.weapon
       ? RARITY_COLORS[item.weapon.rarity]
+      : item.type === 'ITEM'
+      ? '#38bdf8'
       : item.type === 'POTION'
       ? '#4ade80'
       : '#fb923c';
@@ -128,7 +130,8 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
   });
 
   const isWeapon = item.type === 'WEAPON' && item.weapon;
-  const showPrompt = isWeapon && nearbyLootId === item.id;
+  const isBagItem = item.type === 'ITEM';
+  const showPrompt = (isWeapon || isBagItem) && nearbyLootId === item.id;
 
   return (
     <group ref={groupRef} position={item.position}>
@@ -184,10 +187,22 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
         {isWeapon && item.weapon && (
           <DroppedWeaponGlb weapon={item.weapon} beamColor={beamColor} />
         )}
+
+        {isBagItem && (
+          <mesh>
+            <icosahedronGeometry args={[0.26, 0]} />
+            <meshStandardMaterial
+              color="#38bdf8"
+              emissive="#0284c7"
+              emissiveIntensity={1.5}
+              flatShading
+            />
+          </mesh>
+        )}
       </group>
 
-      {/* Pickup Tooltip for nearby weapon (< 2.0m) */}
-      {showPrompt && item.weapon && (
+      {/* Pickup Tooltip for nearby weapon or dropped item (< 2.0m) */}
+      {showPrompt && (item.weapon || isBagItem) && (
         <Html position={[0, 1.55, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
           <div
             className="px-2.5 py-1.5 rounded-lg bg-stone-950/92 border text-xs font-semibold whitespace-nowrap shadow-xl backdrop-blur-sm"
@@ -196,8 +211,22 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
             <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-500/25 border border-amber-400 text-amber-200 font-bold">
               F
             </span>
-            <span style={{ color: beamColor }}>{getWeaponDisplayName(item.weapon, language)}</span>
-            <span className="ml-1.5 text-stone-300">(+{item.weapon.damageBonus} ATK)</span>
+            {item.weapon ? (
+              <>
+                <span style={{ color: beamColor }}>{getWeaponDisplayName(item.weapon, language)}</span>
+                <span className="ml-1.5 text-stone-300">(+{item.weapon.damageBonus} ATK)</span>
+                {item.weapon.maxDurability ? (
+                  <span className="ml-1.5 text-amber-300">
+                    [{item.weapon.currentDurability ?? item.weapon.maxDurability}/{item.weapon.maxDurability}]
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <span style={{ color: beamColor }}>{item.itemId || 'Item'}</span>
+                <span className="ml-1.5 text-stone-200">×{item.qty ?? item.amount ?? 1}</span>
+              </>
+            )}
           </div>
         </Html>
       )}
@@ -225,11 +254,22 @@ export function LootManager() {
     let bestDist = 2.05;
 
     for (const item of store.droppedItems) {
-      if (item.type !== 'WEAPON') continue;
+      if (item.type !== 'WEAPON' && item.type !== 'ITEM') continue;
       const d = Math.hypot(p.x - item.position[0], p.z - item.position[2]);
       if (d < bestDist) {
         bestDist = d;
         closestId = item.id;
+      }
+    }
+
+    // Solo despawn sweep for expired world drops
+    if (store.mode === 'SOLO') {
+      const nowEpoch = Date.now();
+      const hasExpired = store.droppedItems.some((it) => it.despawnAt && nowEpoch >= it.despawnAt);
+      if (hasExpired) {
+        useGameStore.setState((s) => ({
+          droppedItems: s.droppedItems.filter((it) => !it.despawnAt || nowEpoch < it.despawnAt),
+        }));
       }
     }
 

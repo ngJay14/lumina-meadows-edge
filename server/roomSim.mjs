@@ -9,6 +9,14 @@
  */
 
 import { getActiveGameConfig } from './gameConfig.mjs';
+import {
+  createStaminaState,
+  DEFAULT_STAMINA_RULES,
+  stepStamina,
+  tryConsumeInstantStamina,
+  STAMINA_RECONCILE_DRIFT_THRESHOLD,
+} from '../shared/stamina.mjs';
+import { deductDurability } from '../shared/inventory.mjs';
 
 const SIM_TICK_MS = 50; // 20 Hz fixed simulation tick
 const SHRINE_RADIUS = 12.0;
@@ -365,9 +373,193 @@ export class RoomSimulation {
     }
     this.enemies = this.createInitialEnemies();
     this.droppedItems = new Map();
+    this.playerStamina = new Map();
+    this.playerDurability = new Map();
     this.lastSyncedEnemyState = new Map();
     this.lastSyncedBossState = new Map();
     this.rosterDirty = true;
+  }
+
+  getWorldDropDespawnSec() {
+    const manifestVal = Number(this.room?.pinnedManifest?.globalBalance?.worldDropDespawnSec);
+    if (Number.isFinite(manifestVal) && manifestVal >= 15) return manifestVal;
+    return 180;
+  }
+
+  getOrCreatePlayerStamina(playerId, baseStats = null, rules = null) {
+    let entry = this.playerStamina.get(playerId);
+    if (!entry) {
+      entry = {
+        state: createStaminaState(baseStats || {}),
+        rules: Array.isArray(rules) && rules.length > 0 ? rules : DEFAULT_STAMINA_RULES,
+        activePerSecAction: null,
+        lastClientStamina: null,
+      };
+      this.playerStamina.set(playerId, entry);
+    } else if (baseStats) {
+      entry.state = createStaminaState(baseStats);
+      if (Array.isArray(rules) && rules.length > 0) entry.rules = rules;
+    }
+    return entry;
+  }
+
+  handlePlayerStaminaEvent(playerId, payload = {}, now = Date.now()) {
+    const entry = this.getOrCreatePlayerStamina(playerId);
+    const action = payload.action ? String(payload.action) : null;
+    const mode = String(payload.mode || 'INSTANT').toUpperCase();
+    const isStunned = Boolean(payload.isStunned);
+
+    if (isStunned) {
+      entry.activePerSecAction = null;
+      stepStamina(entry.state, {
+        rawDt: 0.05,
+        activePerSecAction: null,
+        rules: entry.rules,
+        nowMs: now,
+        isStunnedOrKnockedBack: true,
+      });
+    } else if (mode === 'PER_SEC') {
+      entry.activePerSecAction = payload.active ? action : null;
+    } else if (mode === 'INSTANT' && action) {
+      tryConsumeInstantStamina(entry.state, entry.rules, action, now, payload.weaponCostOverride || null);
+    }
+
+    if (typeof payload.clientCurrent === 'number' && Number.isFinite(payload.clientCurrent)) {
+      entry.lastClientStamina = payload.clientCurrent;
+      const drift = Math.abs(entry.state.current - payload.clientCurrent);
+      const clientExhausted = Boolean(payload.clientExhausted);
+      if (drift > STAMINA_RECONCILE_DRIFT_THRESHOLD || clientExhausted !== entry.state.isExhausted) {
+        if (this.cb?.sendToPlayer) {
+          this.cb.sendToPlayer(this.room, playerId, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'STAMINA_RECONCILE',
+            payload: {
+              current: Math.round(entry.state.current * 10) / 10,
+              max: entry.state.max,
+              isExhausted: entry.state.isExhausted,
+              exhaustedRemainingMs: Math.max(0, entry.state.exhaustedUntilMs - now),
+              iframeUntilMs: entry.state.iframeUntilMs,
+            },
+          });
+        }
+      }
+    }
+    return entry.state;
+  }
+
+  syncPlayerDurabilityMap(playerId, items = []) {
+    let map = this.playerDurability.get(playerId);
+    if (!map) {
+      map = new Map();
+      this.playerDurability.set(playerId, map);
+    }
+    for (const it of items) {
+      if (!it || !it.instanceId) continue;
+      const maxDur = Number(it.maxDurability || 0);
+      if (maxDur <= 0) continue;
+      map.set(String(it.instanceId), {
+        itemInstanceId: String(it.instanceId),
+        itemId: String(it.itemId || it.id || ''),
+        currentDurability: Math.max(0, Math.min(maxDur, Number(it.currentDurability ?? maxDur))),
+        maxDurability: maxDur,
+        lossPerUse: Math.max(0, Number(it.durabilityLossPerUse ?? 1)),
+        breakVfxId: it.breakVfxId || 'vfx_weapon_break',
+      });
+    }
+  }
+
+  deductPlayerWeaponDurability(playerId, { itemInstanceId, itemId, currentDurability, maxDurability, lossPerUse, breakVfxId } = {}) {
+    if (!itemInstanceId) return null;
+    let map = this.playerDurability.get(playerId);
+    if (!map) {
+      map = new Map();
+      this.playerDurability.set(playerId, map);
+    }
+    const key = String(itemInstanceId);
+    let rec = map.get(key);
+    if (!rec) {
+      const manifestItems = Array.isArray(this.room?.pinnedManifest?.items) ? this.room.pinnedManifest.items : [];
+      const def = manifestItems.find((i) => String(i.id) === String(itemId));
+      const maxD = Number(def?.maxDurability || maxDurability || 100);
+      const loss = Number(def?.durabilityLossPerUse ?? lossPerUse ?? 1);
+      rec = {
+        itemInstanceId: key,
+        itemId: String(itemId || ''),
+        currentDurability: Math.max(0, Math.min(maxD, Number(currentDurability ?? maxD))),
+        maxDurability: maxD,
+        lossPerUse: loss,
+        breakVfxId: def?.breakVfxId || breakVfxId || 'vfx_weapon_break',
+      };
+      map.set(key, rec);
+    }
+    const res = deductDurability(rec.currentDurability, rec.maxDurability, rec.lossPerUse);
+    rec.currentDurability = res.currentDurability;
+    if (res.broken) {
+      map.delete(key);
+    }
+    const delta = {
+      itemInstanceId: key,
+      itemId: rec.itemId,
+      currentDurability: res.currentDurability,
+      maxDurability: res.maxDurability,
+      broken: res.broken,
+      lowDurability: res.lowDurability,
+      breakVfxId: res.broken ? rec.breakVfxId : null,
+    };
+    if (this.cb?.sendToPlayer) {
+      this.cb.sendToPlayer(this.room, playerId, {
+        type: 'GAME_EVENT',
+        senderId: 'SERVER',
+        event: 'DURABILITY_DELTA',
+        payload: delta,
+      });
+    }
+    return delta;
+  }
+
+  spawnPlayerDrop(playerId, payload = {}) {
+    const member = this.room.players.get(playerId);
+    const px = typeof payload.x === 'number' ? payload.x : typeof member?.x === 'number' ? member.x : 0;
+    const pz = typeof payload.z === 'number' ? payload.z : typeof member?.z === 'number' ? member.z : 29;
+    const now = Date.now();
+    const despawnSec = Number(payload.despawnSecOverride || this.getWorldDropDespawnSec());
+    const dropId = `wdrop-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 1.1 + Math.random() * 0.6;
+    const drop = {
+      id: dropId,
+      position: [r2(px + Math.cos(angle) * dist), 0, r2(pz + Math.sin(angle) * dist)],
+      spawnOrigin: [r2(px), 0.7, r2(pz)],
+      type: payload.type || (payload.weapon ? 'WEAPON' : 'ITEM'),
+      itemId: payload.itemId || payload.weapon?.itemId || payload.weapon?.id || null,
+      itemType: payload.itemType || (payload.weapon ? 'WEAPON' : 'MATERIAL_MANA_STONE'),
+      skinId: payload.skinId || payload.weapon?.skinId || null,
+      qty: Math.max(1, Math.round(Number(payload.qty ?? payload.amount ?? 1))),
+      amount: Math.max(1, Math.round(Number(payload.qty ?? payload.amount ?? 1))),
+      currentDurability: payload.currentDurability ?? payload.weapon?.currentDurability ?? null,
+      maxDurability: payload.maxDurability ?? payload.weapon?.maxDurability ?? null,
+      weapon: payload.weapon ? { ...payload.weapon } : undefined,
+      droppedBy: playerId,
+      createdAt: now,
+      despawnAt: now + Math.max(1, despawnSec) * 1000,
+    };
+
+    this.droppedItems.set(drop.id, drop);
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'LOOT_SPAWN',
+      payload: { items: [drop] },
+    });
+    return drop;
+  }
+
+  claimLootItem(itemId) {
+    const item = this.droppedItems.get(itemId);
+    if (!item) return null;
+    this.droppedItems.delete(itemId);
+    return item;
   }
 
   getTotalPlayerLevel() {
@@ -676,6 +868,33 @@ export class RoomSimulation {
       if ((p.vx || p.vz) && p.lastStateAt && now - p.lastStateAt > 500) {
         p.vx = 0;
         p.vz = 0;
+      }
+      // Step server-authoritative stamina (cancels PER_SEC drain on HURT/stun)
+      const stEntry = this.playerStamina.get(p.id);
+      if (stEntry) {
+        const stunned = p.playerState === 'HURT' || p.playerState === 'DOWNED' || p.playerState === 'DEAD';
+        stepStamina(stEntry.state, {
+          rawDt: dt,
+          activePerSecAction: stEntry.activePerSecAction,
+          rules: stEntry.rules,
+          nowMs: now,
+          isStunnedOrKnockedBack: stunned,
+        });
+      }
+    }
+
+    // 0b. Despawn expired ground drops (world_drop_despawn_sec)
+    if (this.droppedItems.size > 0 && this.tickCount % 5 === 0) {
+      for (const [dropId, drop] of this.droppedItems.entries()) {
+        if (drop.despawnAt && now >= drop.despawnAt) {
+          this.droppedItems.delete(dropId);
+          this.cb.broadcastRoom(this.room, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'LOOT_REMOVED',
+            payload: { itemId: dropId, reason: 'DESPAWNED' },
+          });
+        }
       }
     }
 

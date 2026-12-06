@@ -13,6 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
+import { usePhase3Store } from '../../store/usePhase3Store';
+import { getManifestItems } from '../../data/worldManifest';
+import { localizeText } from '../../../shared/index.mjs';
 import { RARITY_COLORS } from '../../data/weapons';
 import {
   getScaledWeaponArtCooldownMs,
@@ -56,7 +59,22 @@ export function InventoryModal() {
   const useTorch = useGameStore((s) => s.useTorch);
   const useNextTacticalItem = useGameStore((s) => s.useNextTacticalItem);
 
+  const usedInventorySlots = usePhase3Store((s) => s.usedInventorySlots);
+  const maxInventorySlots = usePhase3Store((s) => s.maxInventorySlots);
+  const dropWeaponToGround = usePhase3Store((s) => s.dropWeaponToGround);
+  const dropBagItemToGround = usePhase3Store((s) => s.dropBagItemToGround);
+  const repairDurableWeapon = usePhase3Store((s) => s.repairDurableWeapon);
+  const consumeBagUpgrade = usePhase3Store((s) => s.consumeBagUpgrade);
+
   const [selected, setSelected] = useState<InventorySelection | null>(null);
+  const [dropQtyMap, setDropQtyMap] = useState<Record<string, number>>({});
+  const lang = language === 'en' ? 'en' : 'vi';
+  const manifestItems = getManifestItems();
+  const bagItems = player.bagItems ?? [];
+  const repairBagItems = bagItems.filter((b) => {
+    const def = manifestItems.find((i) => i.id === b.itemId);
+    return def?.itemType === 'REPAIR_ITEM' && b.qty > 0;
+  });
 
   useEffect(() => {
     if (!inventoryOpen) setSelected(null);
@@ -355,21 +373,67 @@ export function InventoryModal() {
                           {WEAPON_ART_TEXT_I18N[language][art.kind].desc}
                         </div>
                       )}
+                      {selectedWeapon.maxDurability ? (
+                        <div className="mt-1 flex items-center gap-2 text-[10px] font-mono">
+                          <span
+                            className={
+                              (selectedWeapon.currentDurability ?? selectedWeapon.maxDurability) /
+                                selectedWeapon.maxDurability <=
+                              0.2
+                                ? 'text-red-400 font-bold animate-pulse'
+                                : 'text-amber-300'
+                            }
+                          >
+                            {tr(language, 'Độ bền', 'Durability')}:{' '}
+                            {selectedWeapon.currentDurability ?? selectedWeapon.maxDurability}/
+                            {selectedWeapon.maxDurability}
+                          </span>
+                        </div>
+                      ) : null}
                     </div>
-                    {equipped ? (
-                      <span className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-300/70 text-amber-200 text-[11px] font-extrabold shrink-0 flex items-center gap-1">
-                        <Check className="w-3.5 h-3.5" />
-                        {tr(language, 'Đang cầm', 'Equipped')}
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => equipWeapon(selectedWeapon.id)}
-                        className="ui-btn-primary px-3.5 py-2 text-amber-50 font-display font-extrabold text-xs shrink-0 active:scale-95 transition"
-                      >
-                        {tr(language, 'SỬ DỤNG', 'EQUIP')}
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {equipped ? (
+                        <span className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-300/70 text-amber-200 text-[11px] font-extrabold shrink-0 flex items-center gap-1">
+                          <Check className="w-3.5 h-3.5" />
+                          {tr(language, 'Đang cầm', 'Equipped')}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => equipWeapon(selectedWeapon.id)}
+                          className="ui-btn-primary px-3 py-1.5 text-amber-50 font-display font-extrabold text-xs shrink-0 active:scale-95 transition"
+                        >
+                          {tr(language, 'SỬ DỤNG', 'EQUIP')}
+                        </button>
+                      )}
+                      {selectedWeapon.maxDurability && repairBagItems.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void repairDurableWeapon(
+                              selectedWeapon.instanceId || selectedWeapon.id,
+                              repairBagItems[0].itemId,
+                              false
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 border border-emerald-400/70 text-emerald-50 font-display font-bold text-[11px] active:scale-95 transition"
+                        >
+                          {tr(language, 'SỬA', 'REPAIR')}
+                        </button>
+                      ) : null}
+                      {!selectedWeapon.isUnarmed && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            dropWeaponToGround(selectedWeapon.id);
+                            setSelected(null);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-900/80 hover:bg-rose-800 border border-rose-400/60 text-rose-100 font-display font-bold text-[11px] active:scale-95 transition"
+                        >
+                          {tr(language, 'Vứt ra ngoài', 'Drop')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })()
@@ -445,6 +509,84 @@ export function InventoryModal() {
                 )}
               </div>
             )}
+
+            {/* Dynamic Slot Capacity & Stackable Bag Items (Mana Stones, Repair, Bag Upgrades) */}
+            <div className="mt-2 pt-2 border-t border-[#4a3522]/70">
+              <div className="flex items-center justify-between text-[11px] mb-1.5">
+                <span className="font-display font-bold text-amber-200">
+                  {tr(language, 'Ô túi đồ động & Vật phẩm', 'Dynamic Slots & Bag Items')}
+                </span>
+                <span
+                  className={`font-mono font-bold px-2 py-0.5 rounded border ${
+                    usedInventorySlots > maxInventorySlots
+                      ? 'bg-red-950/80 border-red-400 text-red-200'
+                      : usedInventorySlots >= maxInventorySlots
+                      ? 'bg-amber-950/80 border-amber-400 text-amber-200'
+                      : 'bg-stone-900 border-stone-700 text-emerald-300'
+                  }`}
+                >
+                  {usedInventorySlots}/{maxInventorySlots}{' '}
+                  {usedInventorySlots > maxInventorySlots
+                    ? tr(language, '(Quá tải — hãy vứt bớt)', '(Overflow — drop items)')
+                    : tr(language, 'ô', 'slots')}
+                </span>
+              </div>
+              {bagItems.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pr-1">
+                  {bagItems.map((entry) => {
+                    const def = manifestItems.find((i) => i.id === entry.itemId);
+                    const label = def ? localizeText(def.name, lang) : entry.itemId;
+                    const dropQty = Math.min(entry.qty, Math.max(1, dropQtyMap[entry.itemId] ?? 1));
+                    return (
+                      <div
+                        key={entry.itemId}
+                        className="rounded-lg bg-[#16100c]/90 border border-stone-700/80 px-2 py-1.5 flex flex-col gap-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-amber-100 truncate">{label}</span>
+                          <span className="font-mono text-sky-300 shrink-0">×{entry.qty}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          {entry.qty > 1 && (
+                            <input
+                              type="range"
+                              min={1}
+                              max={entry.qty}
+                              value={dropQty}
+                              onChange={(e) =>
+                                setDropQtyMap((prev) => ({
+                                  ...prev,
+                                  [entry.itemId]: Number(e.target.value),
+                                }))
+                              }
+                              className="w-16 accent-amber-400"
+                            />
+                          )}
+                          <div className="flex items-center gap-1 ml-auto">
+                            {def?.itemType === 'BAG_UPGRADE' && (
+                              <button
+                                type="button"
+                                onClick={() => void consumeBagUpgrade(entry.itemId)}
+                                className="px-2 py-1 rounded bg-emerald-600/85 hover:bg-emerald-500 text-white text-[10px] font-bold"
+                              >
+                                {tr(language, 'Mở rộng', 'Use')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => dropBagItemToGround(entry.itemId, dropQty)}
+                              className="px-2 py-1 rounded bg-rose-900/85 hover:bg-rose-800 border border-rose-500/50 text-rose-100 text-[10px] font-bold"
+                            >
+                              {tr(language, `Vứt (${dropQty})`, `Drop (${dropQty})`)}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* Owned Roguelike Perks Compact Strip */}
             {player.perks.length > 0 && (

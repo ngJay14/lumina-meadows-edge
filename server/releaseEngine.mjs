@@ -75,6 +75,7 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     vfx: Array.isArray(draft.vfx) ? draft.vfx : [],
     characters: Array.isArray(draft.characters) ? draft.characters : [],
     items: Array.isArray(draft.items) ? draft.items : [],
+    repairRules: Array.isArray(draft.repairRules) ? draft.repairRules : [],
     skills: Array.isArray(draft.skills) ? draft.skills : [],
     lootTables: Array.isArray(draft.lootTables) ? draft.lootTables : [],
     currencies: Array.isArray(draft.currencies) ? draft.currencies : [],
@@ -96,6 +97,7 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     vfx: manifest.vfx,
     characters: manifest.characters,
     items: manifest.items,
+    repairRules: manifest.repairRules,
     skills: manifest.skills,
     lootTables: manifest.lootTables,
     currencies: manifest.currencies,
@@ -133,12 +135,20 @@ export class WorldReleaseEngine {
       getActiveAssetOverrides = () => ({}),
       getSkins = async () => [],
       getVfx = async () => [],
+      getCharacters = async () => [],
+      getCurrencies = async () => [],
+      getItems = async () => [],
+      getRepairRules = async () => [],
     } = {}
   ) {
     this._getPool = typeof getPoolFn === 'function' ? getPoolFn : () => null;
     this._getActiveAssetOverrides = getActiveAssetOverrides;
     this._getSkins = getSkins;
     this._getVfx = getVfx;
+    this._getCharacters = getCharacters;
+    this._getCurrencies = getCurrencies;
+    this._getItems = getItems;
+    this._getRepairRules = getRepairRules;
 
     // In-memory active compiled release cache (read by Runtime & Room Pinning)
     this._activeRelease = null;
@@ -394,10 +404,14 @@ export class WorldReleaseEngine {
    * Assembles the complete Working Draft ready for validation & compilation.
    */
   async buildWorkingDraft(draftOverrides = {}) {
-    const [globalBalance, skins, vfx] = await Promise.all([
+    const [globalBalance, skins, vfx, characters, currencies, items, repairRules] = await Promise.all([
       this.getGlobalBalanceDraft(),
       Promise.resolve(this._getSkins()).catch(() => []),
       Promise.resolve(this._getVfx()).catch(() => []),
+      Promise.resolve(this._getCharacters()).catch(() => []),
+      Promise.resolve(this._getCurrencies()).catch(() => []),
+      Promise.resolve(this._getItems()).catch(() => []),
+      Promise.resolve(this._getRepairRules()).catch(() => []),
     ]);
     return {
       globalBalance: {
@@ -413,11 +427,12 @@ export class WorldReleaseEngine {
       zones: [],
       skins: Array.isArray(skins) ? skins : [],
       vfx: Array.isArray(vfx) ? vfx : [],
-      characters: [],
-      items: [],
+      characters: Array.isArray(characters) ? characters : [],
+      items: Array.isArray(items) ? items : [],
+      repairRules: Array.isArray(repairRules) ? repairRules : [],
       skills: [],
       lootTables: [],
-      currencies: [],
+      currencies: Array.isArray(currencies) ? currencies : [],
       mobs: [],
       bosses: [],
       npcs: [],

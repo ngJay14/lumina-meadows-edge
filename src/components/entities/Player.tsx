@@ -4,6 +4,7 @@ import { Html } from '@react-three/drei';
 import { CapsuleCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { useGameStore } from '../../store/useGameStore';
+import { usePhase3Store } from '../../store/usePhase3Store';
 import { gameRefs } from '../../store/gameRefs';
 import { mobileInput } from '../../store/mobileInput';
 import { multiplayerClient } from '../../net/multiplayerClient';
@@ -287,6 +288,7 @@ export function Player() {
       comboStep: nextStep,
     };
     store.addSlashVfx(slashPayload);
+    usePhase3Store.getState().consumeWeaponDurability('MELEE');
     if (store.mode === 'COOP' || store.mode === 'PVP') {
       multiplayerClient.sendGameEvent('PLAYER_SLASH', slashPayload, 'OTHERS');
     }
@@ -371,6 +373,7 @@ export function Player() {
       maxLifeMs: (bow.range / arrowSpeed) * 1000,
     };
     store.spawnProjectile(arrowPayload);
+    usePhase3Store.getState().consumeWeaponDurability('BOW');
     if (store.mode === 'COOP' || store.mode === 'PVP') {
       multiplayerClient.sendGameEvent(
         'SPAWN_PROJECTILE',
@@ -719,10 +722,15 @@ export function Player() {
         .normalize();
     }
 
+    // Phase 3: Client-Predicted Stamina check for dash_roll (grants dashIframeMs)
+    if (!usePhase3Store.getState().triggerInstantStamina('dash_roll')) {
+      return;
+    }
+
     dodgeStartRef.current = now;
     dodgeUntilRef.current = now + 250;
     gameRefs.isDodgingLocal = true;
-    gameRefs.isInvincible = false;
+    gameRefs.isInvincible = usePhase3Store.getState().hasActiveDashIframe(now);
     attackActiveRef.current = false;
     const activePlayerCount =
       store.mode === 'PVP'
@@ -1534,7 +1542,12 @@ export function Player() {
     const isRooted = now < gameRefs.rootedUntil;
     const isDodging = !isDowned && !isRooted && now < dodgeUntilRef.current;
     gameRefs.isDodgingLocal = isDodging;
-    gameRefs.isInvincible = false;
+    gameRefs.isInvincible = usePhase3Store.getState().hasActiveDashIframe(now);
+
+    // Phase 3: Clamped dt <= 0.05s Stamina Tick (cancels immediately on HURT/stun/knockback)
+    const isStunnedOrHurt = store.playerState === 'HURT' || isDowned || isRooted;
+    const activePerSec = !isDodging && store.playerState === 'ATTACK_BOW' ? 'bow_draw' : null;
+    usePhase3Store.getState().tickStamina(rawDelta, activePerSec, isStunnedOrHurt);
 
     let targetVx = 0;
     let targetVz = 0;

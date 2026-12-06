@@ -736,3 +736,162 @@ export async function pruneAdminOrphanBlobs(options?: {
     return { ok: false, error: 'Không thể chạy Orphan Blob GC.' };
   }
 }
+
+// ============================================================================
+// PHASE 3: CHARACTERS, CURRENCIES, ITEMS & REPAIR RULES ADMIN CRUD
+// ============================================================================
+
+import type {
+  CharacterDefinition,
+  CurrencyDefinition,
+  ItemDefinition,
+  ItemRepairRule,
+} from '../data/worldManifest';
+
+export async function fetchAdminCharacters(): Promise<CharacterDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/characters', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.characters) ? data.characters : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminCharacter(
+  payload: Partial<CharacterDefinition> & { expectedUpdatedAt?: string | null }
+): Promise<{ ok: boolean; character?: CharacterDefinition; error?: string; code?: string }> {
+  try {
+    const res = await fetch('/api/admin/characters', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu nhân vật.' };
+  }
+}
+
+export async function deleteAdminCharacter(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/characters/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa nhân vật.' };
+  }
+}
+
+export async function fetchAdminCurrencies(): Promise<CurrencyDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/currencies', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.currencies) ? data.currencies : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminCurrency(
+  payload: Partial<CurrencyDefinition> & { expectedUpdatedAt?: string | null }
+): Promise<{ ok: boolean; currency?: CurrencyDefinition; error?: string; code?: string }> {
+  try {
+    const res = await fetch('/api/admin/currencies', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu tiền tệ.' };
+  }
+}
+
+export async function deleteAdminCurrency(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/currencies/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa tiền tệ.' };
+  }
+}
+
+export async function fetchAdminItems(): Promise<ItemDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/items', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminItem(
+  payload: Partial<ItemDefinition> & { expectedUpdatedAt?: string | null }
+): Promise<{ ok: boolean; item?: ItemDefinition; error?: string; code?: string }> {
+  try {
+    const res = await fetch('/api/admin/items', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu vật phẩm.' };
+  }
+}
+
+export async function deleteAdminItem(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa vật phẩm.' };
+  }
+}
+
+export async function fetchAdminRepairRules(): Promise<ItemRepairRule[]> {
+  try {
+    const res = await fetch('/api/admin/repair-rules', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.repairRules) ? data.repairRules : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminRepairRule(
+  payload: Partial<ItemRepairRule> & { expectedUpdatedAt?: string | null }
+): Promise<{ ok: boolean; rule?: ItemRepairRule; error?: string; code?: string }> {
+  try {
+    const res = await fetch('/api/admin/repair-rules', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu quy tắc sửa chữa.' };
+  }
+}
+
+export async function deleteAdminRepairRule(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/repair-rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa quy tắc sửa chữa.' };
+  }
+}

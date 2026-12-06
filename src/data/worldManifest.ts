@@ -12,6 +12,100 @@ export interface WorldManifestGlobalBalance {
   updatedAt?: string;
 }
 
+export interface CharacterBaseStats {
+  maxHp: number;
+  baseAtk: number;
+  baseDef: number;
+  moveSpeed: number;
+  agility: number;
+  critRate: number;
+  critMult: number;
+  maxStamina: number;
+  staminaRegenPerSec: number;
+  staminaRegenDelayMs: number;
+  exhaustedLockMs: number;
+  dashIframeMs: number;
+  baseInventorySlots: number;
+}
+
+export interface CharacterStaminaRule {
+  actionOrClipKey: string;
+  mode: 'INSTANT' | 'PER_SEC';
+  cost: number;
+  minStaminaRequired: number;
+}
+
+export interface CharacterDefinition {
+  id: string;
+  name: LocalizedText;
+  info: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  defaultSkinId: string | null;
+  baseStats: CharacterBaseStats;
+  staminaAnimationRules: CharacterStaminaRule[];
+  innateSkillIds: string[];
+  startingItemIds: string[];
+  unlockType: 'FREE' | 'STORE' | 'EVENT';
+  isActive: boolean;
+  updatedAt?: string;
+}
+
+export interface CurrencyDefinition {
+  id: string;
+  slug: string;
+  isDefaultPrimary: boolean;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  logoBlobId: number | null;
+  logoSha256?: string | null;
+  skinId: string | null;
+  dropVfxId: string | null;
+  maxStack: number;
+  updatedAt?: string;
+}
+
+export interface ItemDefinition {
+  id: string;
+  itemType: 'WEAPON' | 'CONSUMABLE' | 'MATERIAL_MANA_STONE' | 'REPAIR_ITEM' | 'BAG_UPGRADE' | 'TRAP' | 'KEY_ITEM';
+  weaponClass: 'SWORD' | 'GREATSWORD' | 'BOW' | 'STAFF' | 'SPEAR' | 'DAGGER' | 'SHIELD' | null;
+  rarity: 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  iconBlobId: number | null;
+  iconSha256?: string | null;
+  defaultSkinId: string | null;
+  stats: Record<string, unknown>;
+  attachedSkillIds: string[];
+  actionVfxId: string | null;
+  hasDurability: boolean;
+  maxDurability: number;
+  durabilityLossPerUse: number;
+  breakVfxId: string | null;
+  staminaCostOverride: Record<string, number> | null;
+  stackable: boolean;
+  maxStack: number;
+  droppable: boolean;
+  updatedAt?: string;
+}
+
+export interface ItemRepairRule {
+  id: string;
+  repairItemId: string;
+  targetScope: 'ALL_DURABLE' | 'ITEM_TYPE' | 'WEAPON_CLASS' | 'SPECIFIC_ITEM';
+  targetFilterValue: string | null;
+  durabilityRestoreFlat: number;
+  durabilityRestorePct: number;
+  allowOvercap: boolean;
+  usableInInventory: boolean;
+  requiresStoreOrNpc: boolean;
+  currencyFeeId: string | null;
+  currencyFeeAmount: number;
+  updatedAt?: string;
+}
+
 export interface CompiledWorldManifest {
   schemaVersion: number;
   releaseId: number | null;
@@ -24,11 +118,12 @@ export interface CompiledWorldManifest {
   zones: unknown[];
   skins: unknown[];
   vfx: unknown[];
-  characters: unknown[];
-  items: unknown[];
+  characters: CharacterDefinition[];
+  items: ItemDefinition[];
+  repairRules?: ItemRepairRule[];
   skills: unknown[];
   lootTables: unknown[];
-  currencies: unknown[];
+  currencies: CurrencyDefinition[];
   mobs: unknown[];
   bosses: unknown[];
   npcs: unknown[];
@@ -97,6 +192,26 @@ export function isDraftPreviewMode(): boolean {
 
 export function getWorldManifestState(): WorldManifestState {
   return currentState;
+}
+
+export function getManifestCharacters(): CharacterDefinition[] {
+  return Array.isArray(currentState.manifest?.characters) ? currentState.manifest!.characters : [];
+}
+
+export function getManifestItems(): ItemDefinition[] {
+  return Array.isArray(currentState.manifest?.items) ? currentState.manifest!.items : [];
+}
+
+export function getManifestCurrencies(): CurrencyDefinition[] {
+  return Array.isArray(currentState.manifest?.currencies) ? currentState.manifest!.currencies : [];
+}
+
+export function getManifestRepairRules(): ItemRepairRule[] {
+  return Array.isArray(currentState.manifest?.repairRules) ? currentState.manifest!.repairRules! : [];
+}
+
+export function getManifestGlobalBalance(): WorldManifestGlobalBalance | null {
+  return currentState.manifest?.globalBalance ?? null;
 }
 
 export function subscribeWorldManifest(

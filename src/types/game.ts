@@ -23,7 +23,7 @@ export interface BossArena {
 
 export type Rarity = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
 export type WeaponType = 'SWORD' | 'GREATSWORD' | 'BOW';
-export type ItemType = 'WEAPON' | 'POTION' | 'EMBER';
+export type ItemType = 'WEAPON' | 'POTION' | 'EMBER' | 'ITEM';
 export type PlayerState =
   | 'IDLE'
   | 'MOVE'
@@ -64,6 +64,8 @@ export type ZoneId = 'START_CLEARING' | 'MEADOW_ROAD' | 'SPIRIT_SHRINE';
 
 export interface WeaponData {
   id: string;
+  instanceId?: string;
+  itemId?: string;
   name: string;
   type: WeaponType;
   rarity: Rarity;
@@ -74,6 +76,23 @@ export interface WeaponData {
   colorHex: string; // Màu sắc hiển thị trên mesh vũ khí & beam rơi đồ
   upgradeLevel?: number; // 0..3 (Cường hóa tại Bàn Rèn Cổ)
   baseDamageBonus?: number; // Lưu damageBonus gốc trước cường hóa
+  hasDurability?: boolean;
+  currentDurability?: number;
+  maxDurability?: number;
+  durabilityLossPerUse?: number;
+  breakVfxId?: string | null;
+  skinId?: string | null;
+  staminaCostOverride?: Record<string, number> | null;
+  isUnarmed?: boolean;
+}
+
+export interface BagItemStack {
+  itemId: string;
+  qty: number;
+  instanceId?: string;
+  currentDurability?: number;
+  maxDurability?: number;
+  skinId?: string | null;
 }
 
 export interface DroppedItem {
@@ -83,6 +102,14 @@ export interface DroppedItem {
   type: ItemType;
   weapon?: WeaponData; // Nếu type === 'WEAPON'
   amount?: number; // Số lượng (nếu là POTION hoặc EMBER)
+  itemId?: string | null;
+  itemType?: string;
+  skinId?: string | null;
+  qty?: number;
+  currentDurability?: number | null;
+  maxDurability?: number | null;
+  despawnAt?: number;
+  droppedBy?: string;
   createdAt: number;
 }
 
@@ -106,6 +133,12 @@ export interface PlayerStats {
   equippedMelee: WeaponData;
   equippedBow: WeaponData;
   inventory: WeaponData[]; // Túi đồ chứa vũ khí nhặt được
+  bagItems?: BagItemStack[]; // Vật phẩm xếp chồng / sửa chữa / ma thạch / mở rộng túi
+  characterId?: string;
+  defaultSkinId?: string | null;
+  baseInventorySlots?: number;
+  bonusInventorySlots?: number;
+  currencies?: Record<string, number>;
   tacticalItems: TacticalItemKind[]; // Tối đa 2 món (Bom Khói / Bẫy Gấu)
   perks: PerkId[]; // Thẻ nâng cấp Roguelike đã chọn
 }

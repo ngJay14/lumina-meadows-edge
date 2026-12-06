@@ -27,6 +27,7 @@ import {
   getLeaderboard,
   getPlayerOpenWorldSave,
   getPlayerOpenWorldSaves,
+  characterItemsStore,
   getPlayerProfile,
   getRecentMatches,
   getUserBySessionToken,
@@ -1546,6 +1547,273 @@ export function startMultiplayerServer(port = PORT) {
           summary: `Xóa VFX ${vfxId}`,
         });
       }
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    // Phase 3: Player Unlocks & Transactional Inventory Mutations (Repair / Bag Upgrade)
+    if (pathname === '/api/player/unlocks' && req.method === 'GET') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Chưa đăng nhập.' });
+        return;
+      }
+      const unlocks = await characterItemsStore.listPlayerUnlocks(user.profileId || user.id);
+      sendHttpJson(res, 200, { ok: true, unlocks });
+      return;
+    }
+
+    if (pathname === '/api/inventory/repair' && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để sửa chữa trang bị.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+        const result = await characterItemsStore.executeRepairTransaction({
+          userId: user.profileId || user.id,
+          mode: body.mode || 'SOLO',
+          targetInstanceId: String(body.targetInstanceId || ''),
+          repairItemId: String(body.repairItemId || ''),
+          atNpcOrStore: Boolean(body.atNpcOrStore),
+          manifest,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (pathname === '/api/inventory/use-bag-upgrade' && req.method === 'POST') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để mở rộng túi đồ.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const manifest = releaseEngine.getActiveRelease()?.manifest ?? null;
+        const result = await characterItemsStore.executeBagUpgradeTransaction({
+          userId: user.profileId || user.id,
+          mode: body.mode || 'SOLO',
+          bagItemId: String(body.bagItemId || ''),
+          manifest,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    // Phase 3 Admin CRUD: Characters, Currencies, Items, Repair Rules
+    if (pathname === '/api/admin/characters' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const characters = await characterItemsStore.listCharacters();
+      sendHttpJson(res, 200, { ok: true, characters });
+      return;
+    }
+    if (pathname === '/api/admin/characters' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertCharacter(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const charIdMatch = pathname.match(/^\/api\/admin\/characters\/([a-zA-Z0-9_-]{1,64})$/);
+    if (charIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertCharacter(
+          { ...body, id: charIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (charIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await characterItemsStore.deleteCharacter(charIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/currencies' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const currencies = await characterItemsStore.listCurrencies();
+      sendHttpJson(res, 200, { ok: true, currencies });
+      return;
+    }
+    if (pathname === '/api/admin/currencies' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertCurrency(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const curIdMatch = pathname.match(/^\/api\/admin\/currencies\/([a-zA-Z0-9_-]{1,64})$/);
+    if (curIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertCurrency(
+          { ...body, id: curIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (curIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await characterItemsStore.deleteCurrency(curIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/items' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const itemType = urlObj.searchParams.get('itemType') || null;
+      const items = await characterItemsStore.listItems({ itemType });
+      sendHttpJson(res, 200, { ok: true, items });
+      return;
+    }
+    if (pathname === '/api/admin/items' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertItem(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const itemIdMatch = pathname.match(/^\/api\/admin\/items\/([a-zA-Z0-9_-]{1,64})$/);
+    if (itemIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertItem(
+          { ...body, id: itemIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (itemIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await characterItemsStore.deleteItem(itemIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/repair-rules' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const repairRules = await characterItemsStore.listRepairRules();
+      sendHttpJson(res, 200, { ok: true, repairRules });
+      return;
+    }
+    if (pathname === '/api/admin/repair-rules' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertRepairRule(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const rrIdMatch = pathname.match(/^\/api\/admin\/repair-rules\/([a-zA-Z0-9_-]{1,64})$/);
+    if (rrIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await characterItemsStore.upsertRepairRule(
+          { ...body, id: rrIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (rrIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await characterItemsStore.deleteRepairRule(rrIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
       sendHttpJson(res, result.ok ? 200 : 404, result);
       return;
     }
@@ -3088,9 +3356,51 @@ export function startMultiplayerServer(port = PORT) {
             if (msg.event === 'TRIGGER_BEAR_TRAP' && p.victimKind === 'ENEMY' && p.victimId) {
               room.sim.rootEnemy(String(p.victimId), 2000);
             }
-            if (msg.event === 'LOOT_PICKUP' && p.itemId) {
-              if (!room.sim.claimLoot(String(p.itemId))) {
-                // Already picked up by someone else -> still tell sender to remove local visual
+            if (msg.event === 'STAMINA_ACTION') {
+              room.sim.handlePlayerStaminaEvent(client.id, p, now);
+              break;
+            }
+            if (msg.event === 'CHARACTER_SELECT') {
+              room.sim.getOrCreatePlayerStamina(client.id, p.baseStats, p.staminaAnimationRules);
+              if (Array.isArray(p.durableItems)) {
+                room.sim.syncPlayerDurabilityMap(client.id, p.durableItems);
+              }
+              broadcastRoom(
+                room,
+                {
+                  type: 'GAME_EVENT',
+                  senderId: client.id,
+                  event: 'CHARACTER_SELECT',
+                  payload: { characterId: p.characterId, defaultSkinId: p.defaultSkinId || null },
+                },
+                client.id
+              );
+              break;
+            }
+            if (msg.event === 'USE_WEAPON_DURABILITY') {
+              room.sim.deductPlayerWeaponDurability(client.id, p);
+              break;
+            }
+            if (msg.event === 'DROP_ITEM') {
+              room.sim.spawnPlayerDrop(client.id, p);
+              break;
+            }
+            if (msg.event === 'EMOTE') {
+              broadcastRoom(
+                room,
+                {
+                  type: 'GAME_EVENT',
+                  senderId: client.id,
+                  event: 'EMOTE',
+                  payload: { emoteKey: String(p.emoteKey || 'emote_wave').slice(0, 48), timestamp: now },
+                },
+                client.id
+              );
+              break;
+            }
+            if ((msg.event === 'LOOT_PICKUP' || msg.event === 'PICKUP_DROP') && p.itemId) {
+              const claimed = room.sim.claimLootItem(String(p.itemId));
+              if (!claimed) {
                 sendJson(ws, {
                   type: 'GAME_EVENT',
                   senderId: 'SERVER',
@@ -3099,6 +3409,12 @@ export function startMultiplayerServer(port = PORT) {
                 });
                 break;
               }
+              sendJson(ws, {
+                type: 'GAME_EVENT',
+                senderId: 'SERVER',
+                event: 'PICKUP_GRANTED',
+                payload: { item: claimed },
+              });
               broadcastRoom(
                 room,
                 {

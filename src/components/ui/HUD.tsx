@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
+import { Phase3HudWidgets } from './Phase3HudWidgets';
 import {
   AlertTriangle,
   Backpack,
@@ -3618,6 +3619,9 @@ export function HUD() {
           </div>
         </div>
       )}
+
+      {/* Phase 3: Stamina Bar, Emote Wheel, Character Switcher & Durability Alerts */}
+      <Phase3HudWidgets />
 
       {/* Mobile / Spectator Room Chat Box (Desktop living chat is stacked inline in bottom-right above!) */}
       {(isCompactLandscape || isSpectating) && <RoomChatBox compact={isCompactLandscape} />}

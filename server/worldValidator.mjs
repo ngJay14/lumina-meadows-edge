@@ -272,6 +272,7 @@ export function validateWorldDraft(draft) {
   const vfxList = Array.isArray(draft.vfx) ? draft.vfx : [];
   const skills = Array.isArray(draft.skills) ? draft.skills : [];
   const items = Array.isArray(draft.items) ? draft.items : [];
+  const repairRules = Array.isArray(draft.repairRules) ? draft.repairRules : [];
   const lootTables = Array.isArray(draft.lootTables) ? draft.lootTables : [];
   const currencies = Array.isArray(draft.currencies) ? draft.currencies : [];
   const characters = Array.isArray(draft.characters) ? draft.characters : [];
@@ -350,32 +351,92 @@ export function validateWorldDraft(draft) {
     }
   }
 
-  // 5. Validate Characters, Items, Skills, LootTables
+  // 5. Validate Characters, Currencies, Items, Repair Rules, Skills, LootTables
+  for (let i = 0; i < currencies.length; i++) {
+    const cur = currencies[i];
+    if (cur.name !== undefined && !isValidLocalizedText(cur.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `currencies[${i}].name`,
+        message: `Currency "${cur.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(cur.skinId, skinIds, 'skinId', `currencies[${i}].skinId`, errors);
+    checkRef(cur.dropVfxId, vfxIds, 'dropVfxId', `currencies[${i}].dropVfxId`, errors);
+    checkNonNegativeNumber(cur.maxStack, `currencies[${i}].maxStack`, 'maxStack', errors, { min: 1 });
+  }
+
   for (let i = 0; i < characters.length; i++) {
     const ch = characters[i];
-    checkRef(ch.skinId, skinIds, 'skinId', `characters[${i}].skinId`, errors);
-    checkNonNegativeNumber(ch.baseHp, `characters[${i}].baseHp`, 'baseHp', errors, { min: 1 });
-    checkNonNegativeNumber(ch.baseStamina, `characters[${i}].baseStamina`, 'baseStamina', errors, { min: 1 });
-    if (ch.baseInventorySlots !== undefined) {
-      const slots = Number(ch.baseInventorySlots);
+    if (ch.name !== undefined && !isValidLocalizedText(ch.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `characters[${i}].name`,
+        message: `Character "${ch.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(ch.defaultSkinId ?? ch.skinId, skinIds, 'skinId', `characters[${i}].defaultSkinId`, errors);
+    const bs = ch.baseStats && typeof ch.baseStats === 'object' ? ch.baseStats : ch;
+    checkNonNegativeNumber(bs.maxHp ?? ch.baseHp, `characters[${i}].baseStats.maxHp`, 'maxHp', errors, { min: 1 });
+    checkNonNegativeNumber(bs.maxStamina ?? ch.baseStamina, `characters[${i}].baseStats.maxStamina`, 'maxStamina', errors, { min: 1 });
+    const baseSlots = bs.baseInventorySlots ?? ch.baseInventorySlots;
+    if (baseSlots !== undefined) {
+      const slots = Number(baseSlots);
       if (!Number.isInteger(slots) || slots < 4 || slots > maxSlotsCap) {
         errors.push({
           code: 'INVALID_SLOT_LIMIT',
-          path: `characters[${i}].baseInventorySlots`,
+          path: `characters[${i}].baseStats.baseInventorySlots`,
           message: `Character "${ch.id}" có baseInventorySlots không hợp lệ (${slots}).`,
         });
+      }
+    }
+    if (Array.isArray(ch.startingItemIds) && itemIds.size > 0) {
+      for (let j = 0; j < ch.startingItemIds.length; j++) {
+        checkRef(ch.startingItemIds[j], itemIds, 'itemId', `characters[${i}].startingItemIds[${j}]`, errors);
+      }
+    }
+    if (Array.isArray(ch.staminaAnimationRules)) {
+      for (let j = 0; j < ch.staminaAnimationRules.length; j++) {
+        const r = ch.staminaAnimationRules[j];
+        checkNonNegativeNumber(r?.cost, `characters[${i}].staminaAnimationRules[${j}].cost`, 'cost', errors, { min: 0 });
+        checkNonNegativeNumber(r?.minStaminaRequired, `characters[${i}].staminaAnimationRules[${j}].minStaminaRequired`, 'minStaminaRequired', errors, { min: 0 });
       }
     }
   }
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    checkRef(it.skinId, skinIds, 'skinId', `items[${i}].skinId`, errors);
-    checkRef(it.vfxId, vfxIds, 'vfxId', `items[${i}].vfxId`, errors);
+    if (it.name !== undefined && !isValidLocalizedText(it.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `items[${i}].name`,
+        message: `Item "${it.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(it.defaultSkinId ?? it.skinId, skinIds, 'skinId', `items[${i}].defaultSkinId`, errors);
+    checkRef(it.actionVfxId ?? it.vfxId, vfxIds, 'vfxId', `items[${i}].actionVfxId`, errors);
+    checkRef(it.breakVfxId, vfxIds, 'breakVfxId', `items[${i}].breakVfxId`, errors);
     checkNonNegativeNumber(it.maxDurability, `items[${i}].maxDurability`, 'maxDurability', errors, { min: 0 });
+    checkNonNegativeNumber(it.durabilityLossPerUse, `items[${i}].durabilityLossPerUse`, 'durabilityLossPerUse', errors, { min: 0 });
     checkNonNegativeNumber(it.damage, `items[${i}].damage`, 'damage', errors, { min: 0 });
     checkNonNegativeNumber(it.defense, `items[${i}].defense`, 'defense', errors, { min: 0 });
     checkNonNegativeNumber(it.maxStack, `items[${i}].maxStack`, 'maxStack', errors, { min: 1 });
+    if (it.hasDurability && (it.stackable || Number(it.maxStack ?? 1) > 1)) {
+      errors.push({
+        code: 'DURABLE_ITEM_STACKABLE',
+        path: `items[${i}].stackable`,
+        message: `Item "${it.id}" có độ bền (has_durability=true) bắt buộc stackable=false và max_stack=1.`,
+      });
+    }
+  }
+
+  for (let i = 0; i < repairRules.length; i++) {
+    const rr = repairRules[i];
+    checkRef(rr.repairItemId, itemIds, 'repairItemId', `repairRules[${i}].repairItemId`, errors);
+    checkRef(rr.currencyFeeId, currencyIds, 'currencyFeeId', `repairRules[${i}].currencyFeeId`, errors);
+    checkNonNegativeNumber(rr.durabilityRestoreFlat, `repairRules[${i}].durabilityRestoreFlat`, 'durabilityRestoreFlat', errors, { min: 0 });
+    checkNonNegativeNumber(rr.durabilityRestorePct, `repairRules[${i}].durabilityRestorePct`, 'durabilityRestorePct', errors, { min: 0 });
+    checkNonNegativeNumber(rr.currencyFeeAmount, `repairRules[${i}].currencyFeeAmount`, 'currencyFeeAmount', errors, { min: 0 });
   }
 
   for (let i = 0; i < skills.length; i++) {
