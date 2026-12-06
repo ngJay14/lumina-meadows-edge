@@ -71,6 +71,12 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     // Extensible runtime registries populated progressively in Phases 2-6
     maps: Array.isArray(draft.maps) ? draft.maps : [],
     zones: Array.isArray(draft.zones) ? draft.zones : [],
+    assetDefinitions: Array.isArray(draft.assetDefinitions) ? draft.assetDefinitions : [],
+    zoneAssetSpawns: Array.isArray(draft.zoneAssetSpawns)
+      ? draft.zoneAssetSpawns
+      : Array.isArray(draft.propSpawns)
+        ? draft.propSpawns
+        : [],
     skins: Array.isArray(draft.skins) ? draft.skins : [],
     vfx: Array.isArray(draft.vfx) ? draft.vfx : [],
     characters: Array.isArray(draft.characters) ? draft.characters : [],
@@ -83,7 +89,11 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     bosses: Array.isArray(draft.bosses) ? draft.bosses : [],
     npcs: Array.isArray(draft.npcs) ? draft.npcs : [],
     portals: Array.isArray(draft.portals) ? draft.portals : [],
-    propSpawns: Array.isArray(draft.propSpawns) ? draft.propSpawns : [],
+    propSpawns: Array.isArray(draft.zoneAssetSpawns)
+      ? draft.zoneAssetSpawns
+      : Array.isArray(draft.propSpawns)
+        ? draft.propSpawns
+        : [],
   };
 
   // Compute deterministic content hash excluding volatile compiledAt/releaseId/versionNumber
@@ -93,6 +103,8 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     assetOverrides: manifest.assetOverrides,
     maps: manifest.maps,
     zones: manifest.zones,
+    assetDefinitions: manifest.assetDefinitions,
+    zoneAssetSpawns: manifest.zoneAssetSpawns,
     skins: manifest.skins,
     vfx: manifest.vfx,
     characters: manifest.characters,
@@ -139,6 +151,10 @@ export class WorldReleaseEngine {
       getCurrencies = async () => [],
       getItems = async () => [],
       getRepairRules = async () => [],
+      getMaps = async () => [],
+      getZones = async () => [],
+      getAssetDefinitions = async () => [],
+      getZoneAssetSpawns = async () => [],
     } = {}
   ) {
     this._getPool = typeof getPoolFn === 'function' ? getPoolFn : () => null;
@@ -149,6 +165,10 @@ export class WorldReleaseEngine {
     this._getCurrencies = getCurrencies;
     this._getItems = getItems;
     this._getRepairRules = getRepairRules;
+    this._getMaps = getMaps;
+    this._getZones = getZones;
+    this._getAssetDefinitions = getAssetDefinitions;
+    this._getZoneAssetSpawns = getZoneAssetSpawns;
 
     // In-memory active compiled release cache (read by Runtime & Room Pinning)
     this._activeRelease = null;
@@ -404,7 +424,19 @@ export class WorldReleaseEngine {
    * Assembles the complete Working Draft ready for validation & compilation.
    */
   async buildWorkingDraft(draftOverrides = {}) {
-    const [globalBalance, skins, vfx, characters, currencies, items, repairRules] = await Promise.all([
+    const [
+      globalBalance,
+      skins,
+      vfx,
+      characters,
+      currencies,
+      items,
+      repairRules,
+      maps,
+      zones,
+      assetDefinitions,
+      zoneAssetSpawns,
+    ] = await Promise.all([
       this.getGlobalBalanceDraft(),
       Promise.resolve(this._getSkins()).catch(() => []),
       Promise.resolve(this._getVfx()).catch(() => []),
@@ -412,7 +444,12 @@ export class WorldReleaseEngine {
       Promise.resolve(this._getCurrencies()).catch(() => []),
       Promise.resolve(this._getItems()).catch(() => []),
       Promise.resolve(this._getRepairRules()).catch(() => []),
+      Promise.resolve(this._getMaps()).catch(() => []),
+      Promise.resolve(this._getZones()).catch(() => []),
+      Promise.resolve(this._getAssetDefinitions()).catch(() => []),
+      Promise.resolve(this._getZoneAssetSpawns()).catch(() => []),
     ]);
+    const spawnsList = Array.isArray(zoneAssetSpawns) ? zoneAssetSpawns : [];
     return {
       globalBalance: {
         balanceConfig: globalBalance.balanceConfig,
@@ -423,8 +460,10 @@ export class WorldReleaseEngine {
         updatedAt: globalBalance.updatedAt,
       },
       assetOverrides: this._getActiveAssetOverrides(),
-      maps: [],
-      zones: [],
+      maps: Array.isArray(maps) ? maps : [],
+      zones: Array.isArray(zones) ? zones : [],
+      assetDefinitions: Array.isArray(assetDefinitions) ? assetDefinitions : [],
+      zoneAssetSpawns: spawnsList,
       skins: Array.isArray(skins) ? skins : [],
       vfx: Array.isArray(vfx) ? vfx : [],
       characters: Array.isArray(characters) ? characters : [],
@@ -437,7 +476,7 @@ export class WorldReleaseEngine {
       bosses: [],
       npcs: [],
       portals: [],
-      propSpawns: [],
+      propSpawns: spawnsList,
       ...(draftOverrides && typeof draftOverrides === 'object' ? draftOverrides : {}),
     };
   }

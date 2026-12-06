@@ -106,6 +106,82 @@ export interface ItemRepairRule {
   updatedAt?: string;
 }
 
+export interface PolygonPoint2D {
+  x: number;
+  z: number;
+}
+
+export interface WorldMapDefinition {
+  id: string;
+  slug: string;
+  mapType: 'open_world' | 'pvp_arena';
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  shape: 'CIRCLE' | 'ROUNDED_RECT' | 'POLYGON';
+  originX: number;
+  originZ: number;
+  width: number;
+  height: number;
+  polygon: PolygonPoint2D[];
+  blendWidth: number;
+  blendNoiseScale: number;
+  themeConfig: Record<string, unknown>;
+  sortOrder: number;
+  updatedAt?: string;
+}
+
+export interface WorldZoneDefinition {
+  id: string;
+  mapId: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  shape: 'CIRCLE' | 'RECT' | 'POLYGON';
+  centerX: number;
+  centerZ: number;
+  radius: number;
+  polygon: PolygonPoint2D[];
+  recommendedLevelMin: number;
+  recommendedLevelMax: number;
+  fogRevealRadius: number;
+  isSafeZone: boolean;
+  sortOrder: number;
+  updatedAt?: string;
+}
+
+export interface AssetDefinition {
+  id: string;
+  isSpecial: boolean;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  defaultSkinId: string | null;
+  animationMode: 'NONE' | 'SHADER_SWAY' | 'POOLED_TRIGGER';
+  colliderType: 'NONE' | 'SOLID_PRIMITIVE' | 'SENSOR_TRIGGER';
+  colliderConfig: Record<string, unknown>;
+  specialEffects: Array<Record<string, unknown>>;
+  idleVfxId: string | null;
+  triggerVfxId: string | null;
+  harvestLootTableId: string | null;
+  updatedAt?: string;
+}
+
+export interface ZoneAssetSpawnDefinition {
+  id: string;
+  zoneId: string;
+  assetId: string;
+  skinId: string | null;
+  placementMode: 'WHOLE_ZONE' | 'POLYGON_REGION';
+  regionPolygon: PolygonPoint2D[];
+  targetCount: number;
+  frequencyWeight: number;
+  minSpacingM: number;
+  scaleDistribution: Array<{ label: string; scale: number; probability: number }>;
+  randomRotationY: boolean;
+  updatedAt?: string;
+}
+
 export interface CompiledWorldManifest {
   schemaVersion: number;
   releaseId: number | null;
@@ -114,8 +190,10 @@ export interface CompiledWorldManifest {
   compiledAt: string;
   globalBalance: WorldManifestGlobalBalance;
   assetOverrides: Record<string, unknown>;
-  maps: unknown[];
-  zones: unknown[];
+  maps: WorldMapDefinition[];
+  zones: WorldZoneDefinition[];
+  assetDefinitions?: AssetDefinition[];
+  zoneAssetSpawns?: ZoneAssetSpawnDefinition[];
   skins: unknown[];
   vfx: unknown[];
   characters: CharacterDefinition[];
@@ -128,7 +206,7 @@ export interface CompiledWorldManifest {
   bosses: unknown[];
   npcs: unknown[];
   portals: unknown[];
-  propSpawns: unknown[];
+  propSpawns: ZoneAssetSpawnDefinition[];
 }
 
 export interface DraftValidationIssue {
@@ -212,6 +290,27 @@ export function getManifestRepairRules(): ItemRepairRule[] {
 
 export function getManifestGlobalBalance(): WorldManifestGlobalBalance | null {
   return currentState.manifest?.globalBalance ?? null;
+}
+
+export function getManifestMaps(): WorldMapDefinition[] {
+  return Array.isArray(currentState.manifest?.maps) ? currentState.manifest!.maps : [];
+}
+
+export function getManifestZones(): WorldZoneDefinition[] {
+  return Array.isArray(currentState.manifest?.zones) ? currentState.manifest!.zones : [];
+}
+
+export function getManifestAssetDefinitions(): AssetDefinition[] {
+  return Array.isArray(currentState.manifest?.assetDefinitions)
+    ? currentState.manifest!.assetDefinitions!
+    : [];
+}
+
+export function getManifestZoneAssetSpawns(): ZoneAssetSpawnDefinition[] {
+  if (Array.isArray(currentState.manifest?.zoneAssetSpawns)) {
+    return currentState.manifest!.zoneAssetSpawns!;
+  }
+  return Array.isArray(currentState.manifest?.propSpawns) ? currentState.manifest!.propSpawns : [];
 }
 
 export function subscribeWorldManifest(

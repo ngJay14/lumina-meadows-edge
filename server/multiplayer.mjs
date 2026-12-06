@@ -28,6 +28,7 @@ import {
   getPlayerOpenWorldSave,
   getPlayerOpenWorldSaves,
   characterItemsStore,
+  worldMapStore,
   getPlayerProfile,
   getRecentMatches,
   getUserBySessionToken,
@@ -1815,6 +1816,219 @@ export function startMultiplayerServer(port = PORT) {
         adminId: admin.username || admin.displayName || 'admin',
       });
       sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 4A: World Maps, Zones, Asset Definitions & Zone Asset Spawns CRUD
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/admin/maps' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const maps = await worldMapStore.listMaps();
+      sendHttpJson(res, 200, { ok: true, maps });
+      return;
+    }
+    if (pathname === '/api/admin/maps' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertMap(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const mapIdMatch = pathname.match(/^\/api\/admin\/maps\/([a-zA-Z0-9_-]{1,64})$/);
+    if (mapIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertMap(
+          { ...body, id: mapIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? body.updatedAt ?? null,
+            isUpdate: true,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (mapIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await worldMapStore.deleteMap(mapIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : result.status || 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/zones' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const mapId = urlObj.searchParams.get('mapId') || null;
+      const zones = await worldMapStore.listZones({ mapId });
+      sendHttpJson(res, 200, { ok: true, zones });
+      return;
+    }
+    if (pathname === '/api/admin/zones' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertZone(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const zoneIdMatch = pathname.match(/^\/api\/admin\/zones\/([a-zA-Z0-9_-]{1,64})$/);
+    if (zoneIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertZone(
+          { ...body, id: zoneIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? body.updatedAt ?? null,
+            isUpdate: true,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (zoneIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await worldMapStore.deleteZone(zoneIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : result.status || 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/asset-definitions' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const assets = await worldMapStore.listAssetDefinitions();
+      sendHttpJson(res, 200, { ok: true, assets });
+      return;
+    }
+    if (pathname === '/api/admin/asset-definitions' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertAssetDefinition(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const assetDefIdMatch = pathname.match(/^\/api\/admin\/asset-definitions\/([a-zA-Z0-9_-]{1,64})$/);
+    if (assetDefIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertAssetDefinition(
+          { ...body, id: assetDefIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? body.updatedAt ?? null,
+            isUpdate: true,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (assetDefIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await worldMapStore.deleteAssetDefinition(assetDefIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : result.status || 404, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/zone-spawns' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const zoneId = urlObj.searchParams.get('zoneId') || null;
+      const spawns = await worldMapStore.listZoneAssetSpawns({ zoneId });
+      sendHttpJson(res, 200, { ok: true, spawns });
+      return;
+    }
+    if (pathname === '/api/admin/zone-spawns' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertZoneAssetSpawn(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const zoneSpawnIdMatch = pathname.match(/^\/api\/admin\/zone-spawns\/([a-zA-Z0-9_-]{1,64})$/);
+    if (zoneSpawnIdMatch && (req.method === 'PUT' || req.method === 'PATCH')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await worldMapStore.upsertZoneAssetSpawn(
+          { ...body, id: zoneSpawnIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? body.updatedAt ?? null,
+            isUpdate: true,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.status || (result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400), result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (zoneSpawnIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await worldMapStore.deleteZoneAssetSpawn(zoneSpawnIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : result.status || 404, result);
       return;
     }
 

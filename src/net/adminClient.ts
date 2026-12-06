@@ -742,10 +742,14 @@ export async function pruneAdminOrphanBlobs(options?: {
 // ============================================================================
 
 import type {
+  AssetDefinition,
   CharacterDefinition,
   CurrencyDefinition,
   ItemDefinition,
   ItemRepairRule,
+  WorldMapDefinition,
+  WorldZoneDefinition,
+  ZoneAssetSpawnDefinition,
 } from '../data/worldManifest';
 
 export async function fetchAdminCharacters(): Promise<CharacterDefinition[]> {
@@ -893,5 +897,195 @@ export async function deleteAdminRepairRule(id: string): Promise<{ ok: boolean; 
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể xóa quy tắc sửa chữa.' };
+  }
+}
+
+// ============================================================================
+// PHASE 4A: MAPS, ZONES, ASSET DEFINITIONS & ZONE ASSET SPAWNS ADMIN CRUD
+// ============================================================================
+
+export interface AdminMutationResult<T> {
+  ok: boolean;
+  status?: number;
+  code?: string;
+  error?: string;
+  currentUpdatedAt?: string | null;
+  data?: T;
+}
+
+export async function fetchAdminMaps(): Promise<WorldMapDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/maps', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.maps) ? data.maps : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminMap(
+  payload: Partial<WorldMapDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<WorldMapDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/maps/${encodeURIComponent(payload.id)}`
+        : '/api/admin/maps';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.map };
+  } catch {
+    return { ok: false, error: 'Không thể lưu bản đồ.' };
+  }
+}
+
+export async function deleteAdminMap(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/maps/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa bản đồ.' };
+  }
+}
+
+export async function fetchAdminZones(mapId?: string): Promise<WorldZoneDefinition[]> {
+  try {
+    const qs = mapId ? `?mapId=${encodeURIComponent(mapId)}` : '';
+    const res = await fetch(`/api/admin/zones${qs}`, { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.zones) ? data.zones : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminZone(
+  payload: Partial<WorldZoneDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<WorldZoneDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/zones/${encodeURIComponent(payload.id)}`
+        : '/api/admin/zones';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.zone };
+  } catch {
+    return { ok: false, error: 'Không thể lưu khu vực (Zone).' };
+  }
+}
+
+export async function deleteAdminZone(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/zones/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa khu vực (Zone).' };
+  }
+}
+
+export async function fetchAdminAssetDefinitions(): Promise<AssetDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/asset-definitions', { headers: adminHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.assets) ? data.assets : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminAssetDefinition(
+  payload: Partial<AssetDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<AssetDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/asset-definitions/${encodeURIComponent(payload.id)}`
+        : '/api/admin/asset-definitions';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.asset };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Asset.' };
+  }
+}
+
+export async function deleteAdminAssetDefinition(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/asset-definitions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Asset.' };
+  }
+}
+
+export async function fetchAdminZoneSpawns(zoneId?: string): Promise<ZoneAssetSpawnDefinition[]> {
+  try {
+    const qs = zoneId ? `?zoneId=${encodeURIComponent(zoneId)}` : '';
+    const res = await fetch(`/api/admin/zone-spawns${qs}`, {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.spawns) ? data.spawns : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminZoneSpawn(
+  payload: Partial<ZoneAssetSpawnDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<ZoneAssetSpawnDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/zone-spawns/${encodeURIComponent(payload.id)}`
+        : '/api/admin/zone-spawns';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.spawn };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Zone Asset Spawn.' };
+  }
+}
+
+export async function deleteAdminZoneSpawn(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/zone-spawns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Zone Asset Spawn.' };
   }
 }

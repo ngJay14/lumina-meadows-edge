@@ -1,5 +1,13 @@
 export const CHUNK_SIZE: number;
 export const FOG_CELL_SIZE: number;
+export const CHUNK_TIER_RADIUS: Readonly<{ ECO: 1; BALANCED: 2; HIGH: 3 }>;
+export function getChunkTierRadius(tier: 'ECO' | 'BALANCED' | 'HIGH' | string): number;
+export function collectChunksForTier(
+  cx: number,
+  cz: number,
+  tier?: 'ECO' | 'BALANCED' | 'HIGH' | string,
+  outSet?: Set<string>
+): Set<string>;
 
 export interface ChunkCoord {
   cx: number;

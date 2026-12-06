@@ -14,6 +14,7 @@ import {
   Flame,
   Info,
   KeyRound,
+  Layers,
   Lock,
   LogOut,
   Map as MapIcon,
@@ -64,7 +65,11 @@ const AdminCharactersItemsTab = lazy(() =>
   import('./AdminCharactersItemsTab').then((m) => ({ default: m.AdminCharactersItemsTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'ROOMS';
+const AdminWorldAssetsTab = lazy(() =>
+  import('./AdminWorldAssetsTab').then((m) => ({ default: m.AdminWorldAssetsTab }))
+);
+
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -835,6 +840,19 @@ export function AdminPage() {
           >
             <Shield className="w-4 h-4" />
             Nhân vật, Vật phẩm & Độ bền
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('WORLD_ASSETS')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'WORLD_ASSETS'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            Bản đồ, Zones & Assets
           </button>
 
           <button
@@ -1904,6 +1922,19 @@ export function AdminPage() {
             }
           >
             <AdminCharactersItemsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3C: WORLD MAPS, ZONES & ASSETS (PHASE 4A) ================= */}
+        {activeTab === 'WORLD_ASSETS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-emerald-200 font-semibold">
+                Đang tải Quản lý Bản đồ, Zones & Assets...
+              </div>
+            }
+          >
+            <AdminWorldAssetsTab pushToast={pushToast} />
           </Suspense>
         )}
 

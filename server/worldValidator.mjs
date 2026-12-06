@@ -268,6 +268,12 @@ export function validateWorldDraft(draft) {
   // 2. Build ID registries for referential integrity checks
   const maps = Array.isArray(draft.maps) ? draft.maps : [];
   const zones = Array.isArray(draft.zones) ? draft.zones : [];
+  const assetDefinitions = Array.isArray(draft.assetDefinitions) ? draft.assetDefinitions : [];
+  const zoneAssetSpawns = Array.isArray(draft.zoneAssetSpawns)
+    ? draft.zoneAssetSpawns
+    : Array.isArray(draft.propSpawns)
+      ? draft.propSpawns
+      : [];
   const skins = Array.isArray(draft.skins) ? draft.skins : [];
   const vfxList = Array.isArray(draft.vfx) ? draft.vfx : [];
   const skills = Array.isArray(draft.skills) ? draft.skills : [];
@@ -280,10 +286,10 @@ export function validateWorldDraft(draft) {
   const bosses = Array.isArray(draft.bosses) ? draft.bosses : [];
   const npcs = Array.isArray(draft.npcs) ? draft.npcs : [];
   const portals = Array.isArray(draft.portals) ? draft.portals : [];
-  const propSpawns = Array.isArray(draft.propSpawns) ? draft.propSpawns : [];
 
   const mapIds = new Set(maps.map((m) => String(m.id)));
   const zoneMap = new Map(zones.map((z) => [String(z.id), z]));
+  const assetDefIds = new Set(assetDefinitions.map((a) => String(a.id)));
   const skinIds = new Set(skins.map((s) => String(s.id)));
   const vfxIds = new Set(vfxList.map((v) => String(v.id)));
   const skillIds = new Set(skills.map((s) => String(s.id)));
@@ -301,13 +307,23 @@ export function validateWorldDraft(draft) {
         message: `Map "${m.id}" thiếu LocalizedText song ngữ { vi, en }.`,
       });
     }
-    if (Array.isArray(m.polygon) && m.polygon.length > 0 && hasPolygonSelfIntersection(m.polygon)) {
+    const mPoly = m.polygon ?? m.polygonPoints;
+    if (m.shape === 'POLYGON' && (!Array.isArray(mPoly) || mPoly.length < 3)) {
+      errors.push({
+        code: 'INVALID_POLYGON',
+        path: `maps[${i}].polygon`,
+        message: `Map "${m.id}" có shape=POLYGON nhưng thiếu tối thiểu 3 đỉnh hợp lệ.`,
+      });
+    } else if (Array.isArray(mPoly) && mPoly.length > 0 && hasPolygonSelfIntersection(mPoly)) {
       errors.push({
         code: 'POLYGON_SELF_INTERSECTION',
         path: `maps[${i}].polygon`,
         message: `Polygon của Map "${m.id}" bị tự cắt hoặc có ít hơn 3 đỉnh hợp lệ.`,
       });
     }
+    checkNonNegativeNumber(m.width, `maps[${i}].width`, 'width', errors, { min: 16 });
+    checkNonNegativeNumber(m.height, `maps[${i}].height`, 'height', errors, { min: 16 });
+    checkNonNegativeNumber(m.blendWidth, `maps[${i}].blendWidth`, 'blendWidth', errors, { min: 0 });
   }
 
   for (let i = 0; i < zones.length; i++) {
@@ -322,7 +338,14 @@ export function validateWorldDraft(draft) {
     if (z.mapId && mapIds.size > 0) {
       checkRef(z.mapId, mapIds, 'mapId', `zones[${i}].mapId`, errors);
     }
-    if (Array.isArray(z.polygon) && z.polygon.length > 0 && hasPolygonSelfIntersection(z.polygon)) {
+    const zPoly = z.polygon ?? z.polygonPoints;
+    if (z.shape === 'POLYGON' && (!Array.isArray(zPoly) || zPoly.length < 3)) {
+      errors.push({
+        code: 'INVALID_POLYGON',
+        path: `zones[${i}].polygon`,
+        message: `Zone "${z.id}" có shape=POLYGON nhưng thiếu tối thiểu 3 đỉnh hợp lệ.`,
+      });
+    } else if (Array.isArray(zPoly) && zPoly.length > 0 && hasPolygonSelfIntersection(zPoly)) {
       errors.push({
         code: 'POLYGON_SELF_INTERSECTION',
         path: `zones[${i}].polygon`,
@@ -338,14 +361,56 @@ export function validateWorldDraft(draft) {
     }
   }
 
-  // 4. Validate Prop Spawns (`scale_distribution` + `skinId`)
-  for (let i = 0; i < propSpawns.length; i++) {
-    const sp = propSpawns[i];
-    checkRef(sp.skinId, skinIds, 'skinId', `propSpawns[${i}].skinId`, errors);
+  // 4. Validate Asset Definitions & Zone Asset Spawns (`scale_distribution`, polygons, refs)
+  for (let i = 0; i < assetDefinitions.length; i++) {
+    const a = assetDefinitions[i];
+    if (a.name !== undefined && !isValidLocalizedText(a.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `assetDefinitions[${i}].name`,
+        message: `Asset "${a.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(a.defaultSkinId, skinIds, 'skinId', `assetDefinitions[${i}].defaultSkinId`, errors);
+    checkRef(a.idleVfxId, vfxIds, 'vfxId', `assetDefinitions[${i}].idleVfxId`, errors);
+    checkRef(a.triggerVfxId, vfxIds, 'vfxId', `assetDefinitions[${i}].triggerVfxId`, errors);
+  }
+
+  for (let i = 0; i < zoneAssetSpawns.length; i++) {
+    const sp = zoneAssetSpawns[i];
+    if (sp.zoneId && zoneMap.size > 0 && !zoneMap.has(String(sp.zoneId))) {
+      errors.push({
+        code: 'BROKEN_REFERENCE',
+        path: `zoneAssetSpawns[${i}].zoneId`,
+        message: `Tham chiếu zoneId="${sp.zoneId}" không tồn tại trong bản nháp.`,
+      });
+    }
+    if (sp.assetId && assetDefIds.size > 0) {
+      checkRef(sp.assetId, assetDefIds, 'assetId', `zoneAssetSpawns[${i}].assetId`, errors);
+    }
+    checkRef(sp.skinId, skinIds, 'skinId', `zoneAssetSpawns[${i}].skinId`, errors);
+    checkNonNegativeNumber(sp.targetCount, `zoneAssetSpawns[${i}].targetCount`, 'targetCount', errors, { min: 0 });
+    checkNonNegativeNumber(sp.minSpacingM, `zoneAssetSpawns[${i}].minSpacingM`, 'minSpacingM', errors, { min: 0 });
+    const regPoly = sp.regionPolygon ?? sp.region_polygon;
+    if ((sp.placementMode ?? sp.placement_mode) === 'POLYGON_REGION') {
+      if (!Array.isArray(regPoly) || regPoly.length < 3 || hasPolygonSelfIntersection(regPoly)) {
+        errors.push({
+          code: 'POLYGON_SELF_INTERSECTION',
+          path: `zoneAssetSpawns[${i}].regionPolygon`,
+          message: `ZoneAssetSpawn "${sp.id}" (POLYGON_REGION) có region_polygon không hợp lệ hoặc tự cắt.`,
+        });
+      }
+    } else if (Array.isArray(regPoly) && regPoly.length > 0 && hasPolygonSelfIntersection(regPoly)) {
+      errors.push({
+        code: 'POLYGON_SELF_INTERSECTION',
+        path: `zoneAssetSpawns[${i}].regionPolygon`,
+        message: `ZoneAssetSpawn "${sp.id}" có region_polygon tự cắt.`,
+      });
+    }
     if (sp.scaleDistribution || sp.scale_distribution) {
       validateScaleDistribution(
         sp.scaleDistribution ?? sp.scale_distribution,
-        `propSpawns[${i}].scale_distribution`,
+        `zoneAssetSpawns[${i}].scale_distribution`,
         errors
       );
     }

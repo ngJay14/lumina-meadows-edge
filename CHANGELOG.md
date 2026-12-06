@@ -2,6 +2,32 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.4.0] - 2026-12-06
+
+### Added
+- **Deterministic World Asset Spawner (`shared/assetSpawner.mjs`, `shared/assetSpawner.d.mts`):**
+  - Implemented `mulberry32(hashSeed(worldSeed, zoneId, spawnId))` deterministic asset placement shared identically between Client and Server (`<= 1e-4` parity on `(x, z)` and `scale_distribution` buckets `small/medium/large/giant`).
+  - Supported `WHOLE_ZONE` (`CIRCLE`, `RECT`, `POLYGON`) and `POLYGON_REGION` (ray-casting point-in-polygon + `min_spacing_m` + `random_rotation_y`) plus deterministic scaled collider dimension calculation (`computeScaledColliderDimensions`).
+  - Added `CHUNK_TIER_RADIUS` (`ECO=1`, `BALANCED=2`, `HIGH=3`) and `collectChunksForTier` helpers in `shared/spatialGrid.mjs`.
+- **64×64m Chunk Streamer & Two-Tier `InstancedMesh` (`src/components/canvas/ManifestChunkStreamer.tsx`):**
+  - Streams `64×64m` chunks around player position by graphics tier (`ECO = 3×3`, `BALANCED = 5×5`, `HIGH = 7×7`) with zero object allocations inside `useFrame` and hard `dt <= 0.05s` clamping.
+  - Batches repeated assets by `(chunkKey, skinId, animationMode)` into `InstancedMesh` with `SHADER_SWAY` Vertex Shader wind motion (`onBeforeCompile`) and `POOLED_TRIGGER` reusable rig swap/return lifecycle.
+  - Mounts Rapier primitive/sensor colliders scaled proportionally to each rolled instance's `scale` and cleans up GPU resources (`.dispose()`) & rigid bodies on chunk unmount.
+- **World Maps, Zones, Assets & Spawns Store (`server/worldMapStore.mjs`) & Admin REST APIs:**
+  - Added full CRUD with **Optimistic Locking** (`expectedUpdatedAt` -> HTTP `409 Conflict` / `OPTIMISTIC_LOCK_CONFLICT`) and audit logging at `/api/admin/maps*`, `/api/admin/zones*`, `/api/admin/asset-definitions*`, and `/api/admin/zone-spawns*`.
+- **Lazy-Loaded `/admin` Phase 4A CRUD Tab (`src/components/admin/AdminWorldAssetsTab.tsx`):**
+  - Added responsive Admin CRUD forms for `maps`, `zones`, `asset_definitions`, and `zone_asset_spawns` (JSON polygon editor, `scale_distribution` sum validation, `animation_mode`, `collider_type`) with Optimistic Lock `409 Conflict` warning banner and reload action.
+
+### Changed
+- **Manifest Compiler & Validator (`server/releaseEngine.mjs`, `server/worldValidator.mjs`, `server/db.mjs`, `src/data/worldManifest.ts`):** Integrated `maps`, `zones`, `assetDefinitions`, and `zoneAssetSpawns` into `world_releases.manifest_json` compilation and strict validation (`scale_distribution` sum `1.0 ± 0.001`, non-self-intersecting polygons, bilingual `{ vi, en }`, and referential integrity).
+- **Graphics Quality Presets (`src/utils/graphicsQuality.ts`, `src/components/canvas/GameScene.tsx`):** Exposed `chunkStreamRadius` (`1 | 2 | 3`) per tier and mounted `<ManifestChunkStreamer />` inside `<Physics>`.
+
+### Fixed
+- Upgraded pre-existing `asset_definitions` table non-destructively in `0004_maps_zones_assets_fow.sql` (`ADD COLUMN IF NOT EXISTS` + updated `animation_mode` check constraint) so idempotent re-runs never fail on existing databases.
+
+### Database
+- Added idempotent migration `server/migrations/0004_maps_zones_assets_fow.sql` creating/upgrading `maps`, `zones`, `asset_definitions`, `zone_asset_spawns`, and `player_fog_of_war`, seeded with starter `open_world` Map (*Đồng Cỏ Khởi Nguyên / Meadow's Edge*), `pvp_arena` Map (*Đấu Trường Ánh Sáng / Sunlit Arena*), 4 starter Zones, 5 starter Asset Definitions, and 5 starter Zone Asset Spawns. All 9 legacy tables remain intact.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added

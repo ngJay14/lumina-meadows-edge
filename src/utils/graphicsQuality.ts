@@ -19,6 +19,8 @@ export interface GraphicsQualityConfig {
   /** 0 = native VSync frameloop="always"; >0 = thermal-friendly FPS cap (e.g., 30 FPS on mobile/ECO) */
   targetFps: number;
   minimapFps: number;
+  /** 64x64m Chebyshev chunk stream radius: ECO=1 (3x3), BALANCED=2 (5x5), HIGH=3 (7x7) */
+  chunkStreamRadius: 1 | 2 | 3;
   powerPreference: WebGLPowerPreference;
 }
 
@@ -96,6 +98,7 @@ export function getGraphicsConfig(
         cloudOuterCount: 6,
         targetFps: 30,
         minimapFps: 10,
+        chunkStreamRadius: 1,
         powerPreference: 'low-power',
       };
 
@@ -116,6 +119,7 @@ export function getGraphicsConfig(
         cloudOuterCount: 16,
         targetFps: isTouch ? 45 : 0,
         minimapFps: 20,
+        chunkStreamRadius: 3,
         powerPreference: isTouch ? 'default' : 'high-performance',
       };
 
@@ -140,6 +144,7 @@ export function getGraphicsConfig(
         // Desktop uses native VSync (0 -> frameloop="always") to eliminate custom-timer micro-stutter!
         targetFps: isTouch ? 30 : 0,
         minimapFps: isTouch ? 10 : 15,
+        chunkStreamRadius: 2,
         powerPreference: 'default',
       };
   }

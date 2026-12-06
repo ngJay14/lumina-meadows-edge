@@ -6,6 +6,29 @@
 export const CHUNK_SIZE = 64;
 export const FOG_CELL_SIZE = 8;
 
+export const CHUNK_TIER_RADIUS = Object.freeze({
+  ECO: 1,       // 3x3 = 9 chunks
+  BALANCED: 2,  // 5x5 = 25 chunks
+  HIGH: 3,      // 7x7 = 49 chunks
+});
+
+/**
+ * Returns Chebyshev chunk radius for a graphics tier: ECO=1 (3x3), BALANCED=2 (5x5), HIGH=3 (7x7).
+ */
+export function getChunkTierRadius(tier) {
+  const key = String(tier || 'BALANCED').toUpperCase();
+  return CHUNK_TIER_RADIUS[key] ?? CHUNK_TIER_RADIUS.BALANCED;
+}
+
+/**
+ * Populates `outSet` (cleared first) with all chunk keys for a graphics tier ring around `(cx, cz)`.
+ * Reuses `outSet` for zero allocations in hot loops.
+ */
+export function collectChunksForTier(cx, cz, tier = 'BALANCED', outSet = new Set()) {
+  outSet.clear();
+  return collectChunksInRadius(cx, cz, getChunkTierRadius(tier), outSet);
+}
+
 /**
  * Converts world (x, z) coordinates to integer chunk coordinates (cx, cz).
  */

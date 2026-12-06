@@ -18,6 +18,7 @@ import { PostgresBlobAdapter } from './blobStorage.mjs';
 import { WorldReleaseEngine } from './releaseEngine.mjs';
 import { SkinsVfxStore } from './skinsVfxStore.mjs';
 import { CharacterItemsStore } from './characterItemsStore.mjs';
+import { WorldMapStore } from './worldMapStore.mjs';
 import { listAdminAuditLogs, recordAdminAuditLog } from './auditLogs.mjs';
 import { upgradeAndSanitizeSaveEnvelope } from './saveUpgrader.mjs';
 
@@ -2071,6 +2072,8 @@ export const skinsVfxStore = new SkinsVfxStore(() => (dbReady ? pool : null), bl
 
 export const characterItemsStore = new CharacterItemsStore(() => (dbReady ? pool : null));
 
+export const worldMapStore = new WorldMapStore(() => (dbReady ? pool : null));
+
 export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null), {
   getActiveAssetOverrides: () => getActiveAssetManifest(),
   getSkins: () => skinsVfxStore.listSkins(),
@@ -2079,6 +2082,10 @@ export const releaseEngine = new WorldReleaseEngine(() => (dbReady ? pool : null
   getCurrencies: () => characterItemsStore.listCurrencies(),
   getItems: () => characterItemsStore.listItems(),
   getRepairRules: () => characterItemsStore.listRepairRules(),
+  getMaps: () => worldMapStore.listMaps(),
+  getZones: () => worldMapStore.listZones(),
+  getAssetDefinitions: () => worldMapStore.listAssetDefinitions(),
+  getZoneAssetSpawns: () => worldMapStore.listZoneAssetSpawns(),
 });
 
 export async function logAdminAudit(entry) {

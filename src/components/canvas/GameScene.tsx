@@ -4,6 +4,7 @@ import { Physics } from '@react-three/rapier';
 import { LightingAndSky } from './LightingAndSky';
 import { CameraRig } from './CameraRig';
 import { WorldEnvironment } from './WorldEnvironment';
+import { ManifestChunkStreamer } from './ManifestChunkStreamer';
 import { VfxLayer } from './VfxLayer';
 import { NetworkSync } from './NetworkSync';
 import { ToxicFogZone } from './ToxicFogZone';
@@ -135,6 +136,7 @@ export function GameScene() {
             }
           >
             <WorldEnvironment />
+            <ManifestChunkStreamer />
             <Player />
           </Physics>
 
