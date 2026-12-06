@@ -4573,7 +4573,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         gameRefs.bossKnockbacks.set(boss.id, kb);
       }
       kb.set(knockbackDir[0] * 1.4, 0, knockbackDir[1] * 1.4);
-      if (boss.id === 'boss-1') {
+      if (state.bosses[0]?.id === boss.id) {
         gameRefs.bossKnockback.set(knockbackDir[0] * 1.4, 0, knockbackDir[1] * 1.4);
       }
     }
@@ -5731,7 +5731,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       lastTickAt: prev?.lastTickAt ?? now,
       dps,
     });
-    if (bossId === 'boss-1') {
+    if (state.bosses[0]?.id === bossId) {
       gameRefs.bossBurn.until = Math.max(gameRefs.bossBurn.until, now + durationMs);
       gameRefs.bossBurn.dps = dps;
       if (gameRefs.bossBurn.lastTickAt === 0) gameRefs.bossBurn.lastTickAt = now;

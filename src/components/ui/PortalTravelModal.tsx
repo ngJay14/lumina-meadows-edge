@@ -2,6 +2,9 @@ import { Compass, Lock, MapPin, Sparkles, X } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { buildOpenWorldPortals } from '../../data/portals';
+import { getManifestPortals, getManifestZones } from '../../data/worldManifest';
+import { localizeText } from '../../../shared/index.mjs';
+import { revealPortalZoneFog } from '../../store/useFogOfWarStore';
 import { tr, getLocalizedBossName } from '../../i18n/translations';
 
 export function PortalTravelModal() {
@@ -18,10 +21,54 @@ export function PortalTravelModal() {
 
   if (!portalModalOpen) return null;
 
-  const portals = buildOpenWorldPortals(mode, tutorialMode, bossArenas, bosses, unlockedPortals);
+  const manifestPortals = getManifestPortals();
+  const manifestZones = getManifestZones();
+  const unlockedSet = new Set(unlockedPortals);
   const lp = gameRefs.playerPosition;
+
+  const hybridPortals = manifestPortals.map((mp) => {
+    const zone = mp.zoneId ? manifestZones.find((z) => z.id === mp.zoneId) : null;
+    const isUnlocked = Boolean(mp.unlockedByDefault || unlockedSet.has(mp.id));
+    return {
+      id: mp.id,
+      nameVi: localizeText(mp.name, 'vi'),
+      nameEn: localizeText(mp.name, 'en'),
+      x: mp.teleportMode === 'FIXED_DESTINATION' ? mp.destX : mp.posX,
+      z: mp.teleportMode === 'FIXED_DESTINATION' ? mp.destZ : mp.posZ,
+      destMapId: mp.destMapId || zone?.mapId || 'map_meadows_edge',
+      teleportMode: mp.teleportMode,
+      fogRevealRadius: zone?.fogRevealRadius ?? 32,
+      unlocked: isUnlocked,
+      isHub: mp.unlockedByDefault,
+      accentColor: mp.teleportMode === 'FIXED_DESTINATION' ? '#f59e0b' : '#38bdf8',
+      bossName: null as string | null,
+    };
+  });
+
+  const portals =
+    hybridPortals.length > 0
+      ? hybridPortals
+      : buildOpenWorldPortals(mode, tutorialMode, bossArenas, bosses, unlockedPortals).map((p) => ({
+          ...p,
+          destMapId: 'map_meadows_edge',
+          teleportMode: 'WAYPOINT_NETWORK' as const,
+          fogRevealRadius: 32,
+        }));
+
   const unlockedBossCount = portals.filter((p) => !p.isHub && p.unlocked).length;
   const totalBossCount = portals.filter((p) => !p.isHub).length;
+
+  const handleWarp = (portal: (typeof portals)[number]) => {
+    // Reveal destination Zone fog_reveal_radius on Fog of War bitmask
+    revealPortalZoneFog(portal.x, portal.z, portal.fogRevealRadius);
+    if (hybridPortals.length > 0) {
+      gameRefs.playerPosition.set(portal.x, 0.9, portal.z);
+      gameRefs.pendingTeleportPos = [portal.x, 0.9, portal.z];
+      togglePortalModal(false);
+    } else {
+      teleportToPortal(portal.id);
+    }
+  };
 
   return (
     <div
@@ -105,7 +152,7 @@ export function PortalTravelModal() {
                     <div className="text-[10px] font-mono text-stone-400">
                       {portal.bossName
                         ? `${getLocalizedBossName(portal.bossName, language)} • ${dist}m`
-                        : `${tr(language, 'Điểm tập kết & Bàn Rèn', 'Safe Hub & Forge')} • ${dist}m`}
+                        : `${portal.teleportMode === 'FIXED_DESTINATION' ? tr(language, `Dịch chuyển cố định → ${portal.destMapId}`, `Fixed Rift → ${portal.destMapId}`) : tr(language, 'Mạng lưới điểm dịch chuyển', 'Waypoint Network')} • ${dist}m`}
                     </div>
                   </div>
                 </div>
@@ -114,7 +161,7 @@ export function PortalTravelModal() {
                   <button
                     type="button"
                     disabled={isHere}
-                    onClick={() => teleportToPortal(portal.id)}
+                    onClick={() => handleWarp(portal)}
                     className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-400 hover:brightness-110 text-stone-950 text-xs font-extrabold shadow transition disabled:opacity-35 disabled:cursor-not-allowed"
                   >
                     <Sparkles className="w-3.5 h-3.5" />

@@ -16,7 +16,11 @@ import {
   tryConsumeInstantStamina,
   STAMINA_RECONCILE_DRIFT_THRESHOLD,
 } from '../shared/stamina.mjs';
-import { deductDurability } from '../shared/inventory.mjs';
+import {
+  canAcquireInventoryItem,
+  deductDurability,
+  FULL_BAG_TOAST,
+} from '../shared/inventory.mjs';
 import {
   CHUNK_SIZE,
   SpatialGridHash,
@@ -26,6 +30,14 @@ import {
 import { SkillExecutor } from '../shared/skillExecutor.mjs';
 import { SpecialAssetRuntime } from '../shared/specialAssets.mjs';
 import { spawnWorldAssetsDeterministic } from '../shared/assetSpawner.mjs';
+import {
+  evaluateBossPhaseTransition,
+  isPlayerInsideBossArena,
+  resolveZoneBossPlacements,
+  resolveZoneMobSpawns,
+  rollLootTableDrops,
+  selectWeightedEntitySkill,
+} from '../shared/worldEntities.mjs';
 
 const SIM_TICK_MS = 50; // 20 Hz fixed simulation tick
 const SHRINE_RADIUS = 12.0;
@@ -184,10 +196,14 @@ function getWeaponDamageBonusFromConfig(weaponId, fallback) {
 function computeScaledEnemyStats(kind, totalLevel, diff) {
   const tpl = ENEMY_TEMPLATES[kind] || ENEMY_TEMPLATES.SLIME;
   const eCfg = getActiveGameConfig().enemies;
-  const baseHp =
-    kind === 'SLIME' ? eCfg.slimeHp : kind === 'WISP' ? eCfg.wispHp : eCfg.wolfHp;
-  const baseAtk =
-    kind === 'SLIME' ? eCfg.slimeAtk : kind === 'WISP' ? eCfg.wispAtk : eCfg.wolfAtk;
+  const statKeyMap = {
+    SLIME: { hp: eCfg.slimeHp, atk: eCfg.slimeAtk },
+    WISP: { hp: eCfg.wispHp, atk: eCfg.wispAtk },
+    WOLF: { hp: eCfg.wolfHp, atk: eCfg.wolfAtk },
+  };
+  const cfgStats = statKeyMap[kind] || { hp: tpl.maxHp, atk: tpl.attack };
+  const baseHp = cfgStats.hp;
+  const baseAtk = cfgStats.atk;
   const level = Math.max(1, Math.round(totalLevel || 1));
   const lvDelta = Math.max(0, level - 1);
   const hpLevelMult = 1 + lvDelta * 0.14;
@@ -358,6 +374,25 @@ export class RoomSimulation {
       phaseRemainingSec: timers.pvpFogInitialWaitSec,
       elapsedSec: 0,
     };
+
+    // Phase 5B: Build O(1) manifest registries before spawning Bosses & Zone Mobs
+    this._manifest = room?.pinnedManifest || null;
+    this._skillsById = new Map((this._manifest?.skills || []).map((s) => [String(s.id), s]));
+    this._lootTablesById = new Map((this._manifest?.lootTables || []).map((l) => [String(l.id), l]));
+    this._chestsById = new Map((this._manifest?.chests || []).map((c) => [String(c.id), c]));
+    this._itemsById = new Map((this._manifest?.items || []).map((it) => [String(it.id), it]));
+    this._currenciesById = new Map((this._manifest?.currencies || []).map((c) => [String(c.id), c]));
+    this._portalsById = new Map((this._manifest?.portals || []).map((p) => [String(p.id), p]));
+    this._zonesById = new Map((this._manifest?.zones || []).map((z) => [String(z.id), z]));
+    this._mapsById = new Map((this._manifest?.maps || []).map((m) => [String(m.id), m]));
+
+    this.worldChests = new Map();
+    this.unlockedPortals = new Set(
+      Array.isArray(resume?.unlockedPortals) ? resume.unlockedPortals.map(String) : []
+    );
+    for (const p of this._portalsById.values()) {
+      if (p.unlockedByDefault) this.unlockedPortals.add(String(p.id));
+    }
 
     const resumeBossCount =
       resume && Number.isFinite(Number(resume.bossCount)) ? Number(resume.bossCount) : null;
@@ -839,9 +874,321 @@ export class RoomSimulation {
 
   claimLootItem(itemId) {
     const item = this.droppedItems.get(itemId);
-    if (!item) return null;
+    if (!item || item.claimed) return null;
+    item.claimed = true;
     this.droppedItems.delete(itemId);
     return item;
+  }
+
+  /**
+   * Phase 5B Atomic Shared FFA (`SHARED_FFA`) Pickup:
+   * - Validates full-bag rule BEFORE claiming so a full-bag player does NOT consume/delete the WorldDrop.
+   * - Atomically sets `item.claimed = true` and deletes from `this.droppedItems` on the single server tick.
+   */
+  claimLootItemAtomic(playerId, itemId, inventorySnapshot = null) {
+    const item = this.droppedItems.get(String(itemId));
+    if (!item || item.claimed) {
+      return { ok: false, reason: 'ALREADY_CLAIMED', toast: null };
+    }
+
+    const isCurrency = item.rewardType === 'CURRENCY' || item.type === 'EMBER';
+    if (!isCurrency && inventorySnapshot && typeof inventorySnapshot === 'object') {
+      const gb = this._manifest?.globalBalance || {};
+      const maxSlots = Math.max(
+        4,
+        Number(inventorySnapshot.maxSlots ?? gb.defaultInventorySlots ?? 16)
+      );
+      const usedSlots = Math.max(0, Number(inventorySnapshot.usedSlots ?? 0));
+      const bagItems = Array.isArray(inventorySnapshot.bagItems) ? inventorySnapshot.bagItems : [];
+      const itemDef = item.itemId ? this._itemsById.get(String(item.itemId)) : null;
+      const stackable = item.stackable !== undefined ? Boolean(item.stackable) : Boolean(itemDef?.stackable ?? false);
+      const maxStack = Number(item.maxStack ?? itemDef?.maxStack ?? (stackable ? 99 : 1));
+      const qty = Math.max(1, Math.round(Number(item.qty ?? item.amount ?? 1)));
+
+      const check = canAcquireInventoryItem({
+        usedSlots,
+        maxSlots,
+        bagItems,
+        itemId: item.itemId || item.refId || item.id,
+        stackable,
+        maxStack,
+        qty,
+      });
+
+      if (!check.ok) {
+        // Strictly do NOT consume or delete the WorldDrop so another player can claim it!
+        return {
+          ok: false,
+          reason: 'INVENTORY_FULL',
+          toast: check.toast || FULL_BAG_TOAST,
+        };
+      }
+    }
+
+    // Atomic First-Come claim
+    item.claimed = true;
+    item.claimedBy = playerId;
+    this.droppedItems.delete(String(itemId));
+    return { ok: true, item };
+  }
+
+  /**
+   * Spawns Shared FFA rewards (DIRECT_DROP or CHEST_SPAWN) when a Mob or Boss is defeated.
+   */
+  spawnEntityRewards(entity, now = Date.now()) {
+    if (!entity) return { mode: 'NONE', drops: [], chest: null };
+    const mapId = entity.mapId || 'map_meadows_edge';
+    const x = Number(entity.x ?? 0);
+    const z = Number(entity.z ?? 0);
+    const isSmallMob = Boolean(entity.isSmallMob);
+    const rewardMode = entity.rewardMode === 'CHEST_SPAWN' ? 'CHEST_SPAWN' : 'DIRECT_DROP';
+
+    if (rewardMode === 'CHEST_SPAWN' && entity.chestId) {
+      const chestDef = this._chestsById.get(String(entity.chestId));
+      if (chestDef) {
+        const chestInstanceId = `wchest-${now}-${Math.random().toString(36).slice(2, 7)}`;
+        const chestObj = {
+          id: chestInstanceId,
+          chestId: String(chestDef.id),
+          nameI18n: chestDef.name,
+          descriptionI18n: chestDef.description,
+          rarity: chestDef.rarity || 'COMMON',
+          skinId: chestDef.skinId || null,
+          idleVfxId: chestDef.idleVfxId || null,
+          openVfxId: chestDef.openVfxId || null,
+          openAnimationClip: chestDef.openAnimationClip || 'chest_open',
+          despawnAfterOpenSec: Math.max(0, Number(chestDef.despawnAfterOpenSec ?? 30)),
+          mapId,
+          position: [r2(x), 0, r2(z)],
+          lootTableId: entity.lootTableId || null,
+          mobLevel: Number(entity.level || 1),
+          isSmallMob,
+          opened: false,
+          openedBy: null,
+          openedAt: null,
+          despawnAt: null,
+          createdAt: now,
+        };
+        this.worldChests.set(chestInstanceId, chestObj);
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'CHEST_SPAWNED',
+          payload: { chest: chestObj },
+        });
+        return { mode: 'CHEST_SPAWN', drops: [], chest: chestObj };
+      }
+    }
+
+    const lootTable = entity.lootTableId ? this._lootTablesById.get(String(entity.lootTableId)) : null;
+    if (lootTable) {
+      const drops = rollLootTableDrops(lootTable, {
+        mobLevel: Number(entity.level || 1),
+        itemsById: this._itemsById,
+        currenciesById: this._currenciesById,
+        isSmallMob,
+        originX: x,
+        originZ: z,
+        mapId,
+        despawnSec: this.getWorldDropDespawnSec(),
+        nowMs: now,
+        idPrefix: isSmallMob ? 'mobdrop' : 'bossdrop',
+      });
+      if (drops.length > 0) {
+        for (const d of drops) {
+          this.droppedItems.set(d.id, d);
+        }
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'LOOT_SPAWN',
+          payload: { items: drops },
+        });
+      }
+      return { mode: 'DIRECT_DROP', drops, chest: null };
+    }
+
+    // Legacy fallback if no manifest loot table was attached
+    this.spawnLootAt(x, z, !isSmallMob);
+    return { mode: 'LEGACY', drops: [], chest: null };
+  }
+
+  /**
+   * Opens a WorldChest atomically, spawning Shared FFA WorldDrops for all players in AOI
+   * and scheduling despawn after `despawnAfterOpenSec`.
+   */
+  openWorldChest(playerId, chestInstanceId, now = Date.now()) {
+    const chest = this.worldChests.get(String(chestInstanceId));
+    if (!chest || chest.opened) {
+      return { ok: false, reason: 'ALREADY_OPENED', drops: [] };
+    }
+    chest.opened = true;
+    chest.openedBy = playerId;
+    chest.openedAt = now;
+    chest.despawnAt = now + Math.max(0, Number(chest.despawnAfterOpenSec ?? 30)) * 1000;
+
+    const lootTable = chest.lootTableId ? this._lootTablesById.get(String(chest.lootTableId)) : null;
+    const drops = lootTable
+      ? rollLootTableDrops(lootTable, {
+          mobLevel: chest.mobLevel || 1,
+          itemsById: this._itemsById,
+          currenciesById: this._currenciesById,
+          isSmallMob: Boolean(chest.isSmallMob),
+          originX: chest.position[0],
+          originZ: chest.position[2],
+          mapId: chest.mapId,
+          despawnSec: this.getWorldDropDespawnSec(),
+          nowMs: now,
+          idPrefix: 'chestdrop',
+        })
+      : [];
+
+    for (const d of drops) {
+      this.droppedItems.set(d.id, d);
+    }
+
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'CHEST_OPENED',
+      payload: {
+        chestInstanceId: chest.id,
+        chestId: chest.chestId,
+        openedBy: playerId,
+        openAnimationClip: chest.openAnimationClip,
+        openVfxId: chest.openVfxId,
+        despawnAfterOpenSec: chest.despawnAfterOpenSec,
+        despawnAt: chest.despawnAt,
+      },
+    });
+
+    if (drops.length > 0) {
+      this.cb.broadcastRoom(this.room, {
+        type: 'GAME_EVENT',
+        senderId: 'SERVER',
+        event: 'LOOT_SPAWN',
+        payload: { items: drops },
+      });
+    }
+
+    return { ok: true, chest, drops };
+  }
+
+  /**
+   * Hybrid Portal handler (`FIXED_DESTINATION` + `WAYPOINT_NETWORK`).
+   * Unlocks portal, reveals zone fog_reveal_radius via callback, and computes target (mapId, x, z).
+   */
+  usePortal(playerId, portalId, { targetPortalId = null } = {}) {
+    const portal = this._portalsById.get(String(portalId));
+    if (!portal) {
+      return { ok: false, reason: 'PORTAL_NOT_FOUND' };
+    }
+
+    const member = this.room.players.get(playerId);
+    const zone = portal.zoneId ? this._zonesById.get(String(portal.zoneId)) : null;
+    const fogRevealRadius = Number(zone?.fogRevealRadius ?? 32);
+    const sourceMapId = zone?.mapId || portal.destMapId || 'map_meadows_edge';
+
+    // Ensure portal is unlocked in room state when activated
+    this.unlockedPortals.add(String(portal.id));
+
+    if (portal.teleportMode === 'FIXED_DESTINATION') {
+      const destMapId = portal.destMapId || sourceMapId;
+      const destX = Number(portal.destX ?? 0);
+      const destZ = Number(portal.destZ ?? 0);
+      if (member) {
+        member.mapId = destMapId;
+        member.x = destX;
+        member.z = destZ;
+      }
+      return {
+        ok: true,
+        mode: 'FIXED_DESTINATION',
+        portalId: portal.id,
+        activateVfxId: portal.activateVfxId || null,
+        sourceMapId,
+        sourceX: portal.posX,
+        sourceZ: portal.posZ,
+        fogRevealRadius,
+        destMapId,
+        destX,
+        destZ,
+      };
+    }
+
+    // WAYPOINT_NETWORK
+    const unlockedWaypoints = [];
+    for (const p of this._portalsById.values()) {
+      if (p.teleportMode === 'WAYPOINT_NETWORK' && (p.unlockedByDefault || this.unlockedPortals.has(String(p.id)))) {
+        const pZone = p.zoneId ? this._zonesById.get(String(p.zoneId)) : null;
+        unlockedWaypoints.push({
+          id: p.id,
+          name: p.name,
+          mapId: pZone?.mapId || p.destMapId || 'map_meadows_edge',
+          x: p.posX,
+          z: p.posZ,
+          destX: p.destX ?? p.posX,
+          destZ: p.destZ ?? p.posZ,
+        });
+      }
+    }
+
+    if (targetPortalId) {
+      const target = this._portalsById.get(String(targetPortalId));
+      if (!target || (!target.unlockedByDefault && !this.unlockedPortals.has(String(target.id)))) {
+        return { ok: false, reason: 'WAYPOINT_LOCKED', unlockedWaypoints };
+      }
+      const targetZone = target.zoneId ? this._zonesById.get(String(target.zoneId)) : null;
+      const destMapId = targetZone?.mapId || target.destMapId || 'map_meadows_edge';
+      const destX = Number(target.destX ?? target.posX ?? 0);
+      const destZ = Number(target.destZ ?? target.posZ ?? 0);
+      if (member) {
+        member.mapId = destMapId;
+        member.x = destX;
+        member.z = destZ;
+      }
+      return {
+        ok: true,
+        mode: 'WAYPOINT_NETWORK',
+        teleported: true,
+        portalId: portal.id,
+        targetPortalId: target.id,
+        activateVfxId: target.activateVfxId || portal.activateVfxId || null,
+        sourceMapId,
+        sourceX: portal.posX,
+        sourceZ: portal.posZ,
+        fogRevealRadius: Number(targetZone?.fogRevealRadius ?? fogRevealRadius),
+        destMapId,
+        destX,
+        destZ,
+        unlockedWaypoints,
+      };
+    }
+
+    return {
+      ok: true,
+      mode: 'WAYPOINT_NETWORK',
+      teleported: false,
+      portalId: portal.id,
+      activateVfxId: portal.activateVfxId || null,
+      sourceMapId,
+      sourceX: portal.posX,
+      sourceZ: portal.posZ,
+      fogRevealRadius,
+      unlockedWaypoints,
+    };
+  }
+
+  /**
+   * Co-op Cross-Map Isolation: returns only Bosses whose Arena contains the given player
+   * on the same Map (for arena-scoped Boss HP bars).
+   */
+  getVisibleBossesForPlayer(player) {
+    if (!player) return [];
+    const px = Number(player.x ?? 0);
+    const pz = Number(player.z ?? 0);
+    const pMap = player.mapId || 'map_meadows_edge';
+    return this.bosses.filter((b) => isPlayerInsideBossArena(px, pz, pMap, b, 2.5));
   }
 
   getTotalPlayerLevel() {
@@ -853,6 +1200,80 @@ export class RoomSimulation {
   }
 
   createInitialBosses() {
+    const manifestPlacements = resolveZoneBossPlacements(this._manifest);
+    if (manifestPlacements.length > 0) {
+      const partyScale = Math.max(1, 1 + (Math.max(1, this.room.players.size) - 1) * 0.25);
+      const diffHp = this.diff?.bossHpMult ?? 1;
+      const diffAtk = this.diff?.bossAtkMult ?? 1;
+      return manifestPlacements.map((bp, idx) => {
+        const scaledMaxHp = Math.max(1, Math.round(bp.maxHp * partyScale * diffHp));
+        return {
+          id: bp.id,
+          placementId: bp.placementId,
+          bossDefId: bp.bossDefId,
+          arenaId: bp.arenaId,
+          arenaIndex: idx,
+          zoneId: bp.zoneId,
+          mapId: bp.mapId,
+          skinId: bp.skinId,
+          nameI18n: bp.nameI18n,
+          descriptionI18n: bp.descriptionI18n,
+          loreI18n: bp.loreI18n,
+          arenaCenter: [bp.arenaX, bp.arenaZ],
+          arenaX: bp.arenaX,
+          arenaZ: bp.arenaZ,
+          arenaRadius: bp.arenaRadius,
+          name: bp.name,
+          active: false,
+          defeated: false,
+          phase: 1,
+          hp: scaledMaxHp,
+          maxHp: scaledMaxHp,
+          baseDamage: bp.baseDamage,
+          defense: bp.defense,
+          moveSpeed: bp.moveSpeed,
+          aggroRadius: bp.aggroRadius,
+          leashRadius: bp.leashRadius,
+          expReward: bp.expReward,
+          atkMult: Number(diffAtk.toFixed(2)),
+          speedMult: 1.0,
+          skillsConfig: bp.skillsConfig,
+          activeSkillsConfig: bp.phasesConfig[0]?.skills?.length ? bp.phasesConfig[0].skills : bp.skillsConfig,
+          phasesConfig: bp.phasesConfig,
+          skillCooldowns: new Map(),
+          bossRespawnSec: bp.bossRespawnSec,
+          respawnAt: 0,
+          rewardMode: bp.rewardMode,
+          lootTableId: bp.lootTableId,
+          chestId: bp.chestId,
+          spawnPortalId: bp.spawnPortalId,
+          isSmallMob: false,
+          x: bp.arenaX,
+          z: bp.arenaZ,
+          vx: 0,
+          vz: 0,
+          kbX: 0,
+          kbZ: 0,
+          yaw: 0,
+          state: 'IDLE',
+          aiPhase: 'CHASE',
+          timer: 0,
+          skill: 'NONE',
+          skillIndex: 0,
+          slamTargetX: bp.arenaX,
+          slamTargetZ: bp.arenaZ,
+          mireTargets: [],
+          mireSpitReadyAt: 0,
+          telegraphRadius: 3.6,
+          hurtUntil: 0,
+          burnUntil: 0,
+          burnDps: 6,
+          lastBurnTickAt: 0,
+          summonedMinions: false,
+        };
+      });
+    }
+
     const count = this.arenaCenters.length;
     const stats = computeScaledBossStats(this.room.players.size, this.diff, Math.min(3, count));
     return this.arenaCenters.map((center, idx) => {
@@ -863,7 +1284,11 @@ export class RoomSimulation {
         id: `boss-${idx + 1}`,
         arenaId: `boss-${idx + 1}`,
         arenaIndex: idx,
+        mapId: 'map_meadows_edge',
         arenaCenter: [center[0], center[1]],
+        arenaX: center[0],
+        arenaZ: center[1],
+        arenaRadius: SHRINE_RADIUS + 2,
         name: BOSS_NAMES[idx % BOSS_NAMES.length],
         active: false,
         defeated: false,
@@ -872,6 +1297,17 @@ export class RoomSimulation {
         maxHp: tierMaxHp,
         atkMult: Number((stats.atkMult * atkTier).toFixed(2)),
         speedMult: stats.speedMult,
+        skillsConfig: [],
+        activeSkillsConfig: [],
+        phasesConfig: [],
+        skillCooldowns: new Map(),
+        bossRespawnSec: null,
+        respawnAt: 0,
+        rewardMode: 'DIRECT_DROP',
+        lootTableId: null,
+        chestId: null,
+        spawnPortalId: null,
+        isSmallMob: false,
         x: center[0],
         z: center[1] - 2.5,
         vx: 0,
@@ -885,20 +1321,86 @@ export class RoomSimulation {
         skill: 'NONE',
         skillIndex: 0,
         slamTargetX: center[0],
-      slamTargetZ: center[1],
-      mireTargets: [],
-      mireSpitReadyAt: 0,
-      telegraphRadius: 3.6,
-      hurtUntil: 0,
-      burnUntil: 0,
-      burnDps: 6,
-      lastBurnTickAt: 0,
-      summonedMinions: false,
+        slamTargetZ: center[1],
+        mireTargets: [],
+        mireSpitReadyAt: 0,
+        telegraphRadius: 3.6,
+        hurtUntil: 0,
+        burnUntil: 0,
+        burnDps: 6,
+        lastBurnTickAt: 0,
+        summonedMinions: false,
       };
     });
   }
 
   createInitialEnemies() {
+    const manifestMobs = resolveZoneMobSpawns(this._manifest, {
+      worldSeed: this.room.mapSeed || 42077,
+    });
+    if (manifestMobs.length > 0) {
+      return manifestMobs.map((m) => ({
+        id: m.id,
+        spawnConfigId: m.spawnConfigId,
+        mobDefId: m.mobDefId,
+        zoneId: m.zoneId,
+        mapId: m.mapId,
+        skinId: m.skinId,
+        nameI18n: m.nameI18n,
+        descriptionI18n: m.descriptionI18n,
+        loreI18n: m.loreI18n,
+        kind: m.mobDefId,
+        name: m.name,
+        level: m.level,
+        levelMin: m.levelMin,
+        levelMax: m.levelMax,
+        spawnX: m.spawnX,
+        spawnZ: m.spawnZ,
+        x: m.x,
+        z: m.z,
+        vx: 0,
+        vz: 0,
+        kbX: 0,
+        kbZ: 0,
+        yaw: m.yaw,
+        hp: m.maxHp,
+        maxHp: m.maxHp,
+        attack: m.baseDamage,
+        baseDamage: m.baseDamage,
+        defense: m.defense,
+        speed: m.moveSpeed,
+        aggroRange: m.aggroRadius,
+        leashRadius: m.leashRadius,
+        attackRange: 2.6,
+        telegraphDur: 0.42,
+        attackCooldown: 1.05,
+        combatStyle: 'MELEE',
+        expReward: m.expReward,
+        respawnSec: m.respawnSec,
+        skillsConfig: m.skillsConfig,
+        skillCooldowns: new Map(),
+        rewardMode: m.rewardMode,
+        lootTableId: m.lootTableId,
+        chestId: m.chestId,
+        isSmallMob: true,
+        state: 'PATROL',
+        stateTimer: 0.5,
+        patrolX: m.spawnX,
+        patrolZ: m.spawnZ,
+        attackDirX: 0,
+        attackDirZ: 1,
+        attackHitDone: false,
+        respawnAt: 0,
+        hurtUntil: 0,
+        rootUntil: 0,
+        burnUntil: 0,
+        burnDps: 6,
+        lastBurnTickAt: 0,
+        isMinion: false,
+        arenaId: null,
+      }));
+    }
+
     const rng = createRng((this.room.mapSeed || 42077) ^ 0x51a3c9e);
     const totalCount = getTargetMobCount(this.mode, this.room.players.size);
     const totalLv = this.getTotalPlayerLevel();
@@ -1053,6 +1555,8 @@ export class RoomSimulation {
         telegraphRadius: b.telegraphRadius,
       })),
       droppedItems: Array.from(this.droppedItems.values()),
+      worldChests: Array.from(this.worldChests.values()),
+      unlockedPortals: Array.from(this.unlockedPortals),
       shrineLit: this.shrineLit,
       chestOpened: this.chestOpened,
     };
@@ -1351,6 +1855,66 @@ export class RoomSimulation {
       );
     }
 
+    // 4b. Phase 5B: Boss Respawn Timer (`boss_respawn_sec > 0` respawns boss while keeping unlocked portals permanently active)
+    for (let i = 0; i < this.bosses.length; i++) {
+      const b = this.bosses[i];
+      if (b.defeated && b.respawnAt > 0 && now >= b.respawnAt) {
+        b.defeated = false;
+        b.active = false;
+        b.phase = 1;
+        b.hp = b.maxHp;
+        b.x = b.arenaX ?? b.arenaCenter[0];
+        b.z = b.arenaZ ?? b.arenaCenter[1];
+        b.vx = 0;
+        b.vz = 0;
+        b.state = 'IDLE';
+        b.skill = 'NONE';
+        b.respawnAt = 0;
+        b.summonedMinions = false;
+        b.activeSkillsConfig = b.phasesConfig?.[0]?.skills?.length ? b.phasesConfig[0].skills : b.skillsConfig;
+        this.bossGrid.upsert(b.id, b.x, b.z);
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'BOSS_RESPAWNED',
+          payload: {
+            bossId: b.id,
+            arenaX: b.x,
+            arenaZ: b.z,
+            hp: b.hp,
+            maxHp: b.maxHp,
+            phase: 1,
+            spawnPortalId: b.spawnPortalId || null,
+            portalRemainsUnlocked: b.spawnPortalId ? this.unlockedPortals.has(String(b.spawnPortalId)) : false,
+          },
+        });
+      }
+    }
+
+    // 4c. Phase 5B: Despawn opened WorldChests after `despawnAfterOpenSec` & expired WorldDrops
+    for (const [cid, ch] of this.worldChests.entries()) {
+      if (ch.opened && ch.despawnAt && now >= ch.despawnAt) {
+        this.worldChests.delete(cid);
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'CHEST_DESPAWNED',
+          payload: { chestInstanceId: cid },
+        });
+      }
+    }
+    for (const [did, drop] of this.droppedItems.entries()) {
+      if (drop.despawnAt && now >= drop.despawnAt) {
+        this.droppedItems.delete(did);
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'LOOT_REMOVED',
+          payload: { itemId: did },
+        });
+      }
+    }
+
     // 5. Broadcast ultra-compact 20Hz SIM_TICK packet (active chunks only; 0 bytes for dormant chunks)
     this.broadcastSimTick(now);
   }
@@ -1508,45 +2072,31 @@ export class RoomSimulation {
           break;
         }
         e.yaw = Math.atan2(dirX, dirZ);
-        if (e.kind === 'WISP') {
+        const effSpeed = Number(e.speed ?? tpl.speed ?? 3.2);
+        const effAttackRange = Number(e.attackRange ?? tpl.attackRange ?? 2.4);
+        const isRangedStyle = e.combatStyle === 'RANGED' || effAttackRange >= 6.0;
+        if (isRangedStyle) {
           if (distToPlayer < 4.8) {
-            targetVx = -dirX * tpl.speed * 0.85;
-            targetVz = -dirZ * tpl.speed * 0.85;
-          } else if (distToPlayer > 8.6) {
-            targetVx = dirX * tpl.speed;
-            targetVz = dirZ * tpl.speed;
+            targetVx = -dirX * effSpeed * 0.85;
+            targetVz = -dirZ * effSpeed * 0.85;
+          } else if (distToPlayer > Math.max(6.5, effAttackRange * 0.95)) {
+            targetVx = dirX * effSpeed;
+            targetVz = dirZ * effSpeed;
           } else if (e.stateTimer >= 0.45) {
             e.state = 'TELEGRAPH';
             e.stateTimer = 0;
             e.attackDirX = dirX;
             e.attackDirZ = dirZ;
           }
-        } else if (e.kind === 'WOLF') {
-          if (distToPlayer <= tpl.attackRange) {
-            e.state = 'TELEGRAPH';
-            e.stateTimer = 0;
-            e.attackDirX = dirX;
-            e.attackDirZ = dirZ;
-            e.attackHitDone = false;
-          } else {
-            const strafe = Math.sin(tSec * 2.4 + e.x) * 0.28;
-            const mx = dirX - dirZ * strafe;
-            const mz = dirZ + dirX * strafe;
-            const mLen = Math.hypot(mx, mz) || 1;
-            targetVx = (mx / mLen) * tpl.speed;
-            targetVz = (mz / mLen) * tpl.speed;
-          }
+        } else if (distToPlayer <= effAttackRange) {
+          e.state = 'TELEGRAPH';
+          e.stateTimer = 0;
+          e.attackDirX = dirX;
+          e.attackDirZ = dirZ;
+          e.attackHitDone = false;
         } else {
-          if (distToPlayer <= tpl.attackRange) {
-            e.state = 'TELEGRAPH';
-            e.stateTimer = 0;
-            e.attackDirX = dirX;
-            e.attackDirZ = dirZ;
-            e.attackHitDone = false;
-          } else {
-            targetVx = dirX * tpl.speed;
-            targetVz = dirZ * tpl.speed;
-          }
+          targetVx = dirX * effSpeed;
+          targetVz = dirZ * effSpeed;
         }
         break;
       }
@@ -1561,18 +2111,45 @@ export class RoomSimulation {
         e.yaw = Math.atan2(dirX, dirZ);
         e.attackDirX = dirX;
         e.attackDirZ = dirZ;
-        const dur = e.kind === 'SLIME' ? 0.45 : e.kind === 'WISP' ? 0.6 : 0.35;
+        const dur = Number(e.telegraphDur ?? 0.42);
         if (e.stateTimer >= dur) {
           e.state = 'ATTACK';
           e.stateTimer = 0;
           e.attackHitDone = false;
 
-          if (e.kind === 'WISP') {
+          // Phase 5B: Data-driven weighted skill execution when skillsConfig is configured
+          const pickedSkill = selectWeightedEntitySkill(
+            e.skillsConfig,
+            this._skillsById,
+            e.skillCooldowns,
+            now
+          );
+          if (pickedSkill) {
+            if (e.skillCooldowns) {
+              e.skillCooldowns.set(pickedSkill.skillId, now + pickedSkill.cooldownMs);
+            }
+            const overrideDef =
+              pickedSkill.damageOverride !== null && pickedSkill.damageOverride !== undefined
+                ? { ...pickedSkill.skillDef, flatDamage: pickedSkill.damageOverride, damageMultiplier: 0 }
+                : pickedSkill.skillDef;
+            this.executeDataDrivenSkill(e.id, overrideDef, {
+              targetPos: nearest ? [nearest.x, 0, nearest.z] : [e.x + e.attackDirX * 3, 0, e.z + e.attackDirZ * 3],
+              dirX: e.attackDirX,
+              dirZ: e.attackDirZ,
+              nowMs: now,
+              immediateResolve: true,
+            });
+            e.state = 'COOLDOWN';
+            e.stateTimer = 0;
+            break;
+          }
+
+          if (e.combatStyle === 'RANGED' || Number(e.attackRange ?? tpl.attackRange ?? 2.4) >= 6.0) {
             const boltSpeed = 12.5;
             const nightMult = this.isNight ? 1.25 : 1.0;
             const bolt = {
               owner: 'ENEMY',
-              kind: 'WISP_BOLT',
+              kind: 'MOB_BOLT',
               position: [r2(e.x), 1.15, r2(e.z)],
               velocity: [r2(e.attackDirX * boltSpeed), 0, r2(e.attackDirZ * boltSpeed)],
               damage: Math.round(e.attack * nightMult),
@@ -1602,46 +2179,42 @@ export class RoomSimulation {
           break;
         }
         accelLambda = 24;
-        const isSlime = e.kind === 'SLIME';
-        const isWolf = e.kind === 'WOLF';
-        if (isSlime || isWolf) {
-          const lungeSpeed = tpl.speed * (isSlime ? 3.1 : 2.9);
-          targetVx = e.attackDirX * lungeSpeed;
-          targetVz = e.attackDirZ * lungeSpeed;
+        const lungeSpeed = Number(e.speed ?? tpl.speed ?? 3.2) * 3.0;
+        targetVx = e.attackDirX * lungeSpeed;
+        targetVz = e.attackDirZ * lungeSpeed;
 
-          const triggerDist = isSlime ? 1.95 : 2.15;
-          const aoeRadius = isSlime ? 2.45 : 2.75;
-          const attackDur = isSlime ? 0.28 : 0.32;
+        const triggerDist = 2.05;
+        const aoeRadius = 2.6;
+        const attackDur = 0.3;
 
-          if (!e.attackHitDone && distToPlayer < triggerDist && nearest) {
-            e.attackHitDone = true;
-            const nightMult = this.isNight ? 1.25 : 1.0;
-            this.cb.broadcastRoom(this.room, {
-              type: 'GAME_EVENT',
-              senderId: 'SERVER',
-              event: 'DAMAGE_PLAYER_AOE',
-              payload: {
-                x: r2(e.x),
-                z: r2(e.z),
-                radius: aoeRadius,
-                damage: Math.round(e.attack * nightMult),
-                targetPlayerId: nearest.id,
-                fromBossArena: Boolean(e.isMinion),
-                arenaId: e.isMinion ? e.arenaId || 'boss-1' : undefined,
-                sourceLabel: e.name,
-              },
-            });
-          }
-          if (e.stateTimer >= attackDur) {
-            e.state = 'COOLDOWN';
-            e.stateTimer = 0;
-          }
+        if (!e.attackHitDone && distToPlayer < triggerDist && nearest) {
+          e.attackHitDone = true;
+          const nightMult = this.isNight ? 1.25 : 1.0;
+          this.cb.broadcastRoom(this.room, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'DAMAGE_PLAYER_AOE',
+            payload: {
+              x: r2(e.x),
+              z: r2(e.z),
+              radius: aoeRadius,
+              damage: Math.round(e.attack * nightMult),
+              targetPlayerId: nearest.id,
+              fromBossArena: Boolean(e.isMinion),
+              arenaId: e.isMinion ? e.arenaId || undefined : undefined,
+              sourceLabel: e.name,
+            },
+          });
+        }
+        if (e.stateTimer >= attackDur) {
+          e.state = 'COOLDOWN';
+          e.stateTimer = 0;
         }
         break;
       }
 
       case 'COOLDOWN': {
-        const cd = e.kind === 'WISP' ? 1.35 : e.kind === 'WOLF' ? 0.9 : 1.05;
+        const cd = Number(e.attackCooldown ?? 1.05);
         if (e.stateTimer >= cd) {
           e.state = 'CHASE';
           e.stateTimer = 0;
@@ -2160,8 +2733,8 @@ export class RoomSimulation {
         });
       }
 
-      // Authoritative Loot Spawn
-      this.spawnLootAt(e.x, e.z, false);
+      // Authoritative Data-Driven Loot Spawn (Shared FFA; small mobs drop Mana Stones, never direct primary currency)
+      this.spawnEntityRewards(e, now);
     } else {
       this.cb.broadcastRoom(this.room, {
         type: 'GAME_EVENT',
@@ -2179,8 +2752,43 @@ export class RoomSimulation {
     const now = Date.now();
     b.hp = Math.max(0, b.hp - dmg);
     b.hurtUntil = now + 160;
-    if (b.hp <= b.maxHp * 0.5 && b.phase === 1) {
+
+    // Phase 5B: Data-driven Boss Phase Transition via `phases_config` / `phases_override`
+    const hpPct = b.maxHp > 0 ? (b.hp / b.maxHp) * 100 : 0;
+    if (Array.isArray(b.phasesConfig) && b.phasesConfig.length > 0) {
+      const transition = evaluateBossPhaseTransition(b, hpPct);
+      if (transition.transitioned) {
+        b.phase = transition.phase;
+        b.speedMult = Number(transition.speedMultiplier ?? b.speedMult ?? 1.0);
+        b.atkMult = Number((b.atkMult * Number(transition.damageMultiplier ?? 1.0)).toFixed(2));
+        if (Array.isArray(transition.skills) && transition.skills.length > 0) {
+          b.activeSkillsConfig = transition.skills;
+        }
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'BOSS_PHASE_CHANGE',
+          payload: {
+            bossId: b.id,
+            phase: b.phase,
+            animationClip: transition.animationClip || 'phase_shift',
+            hpPct: r2(hpPct),
+          },
+        });
+      }
+    } else if (b.hp <= b.maxHp * 0.5 && b.phase === 1) {
       b.phase = 2;
+      this.cb.broadcastRoom(this.room, {
+        type: 'GAME_EVENT',
+        senderId: 'SERVER',
+        event: 'BOSS_PHASE_CHANGE',
+        payload: {
+          bossId: b.id,
+          phase: 2,
+          animationClip: 'phase_shift',
+          hpPct: r2(hpPct),
+        },
+      });
     }
     if (Array.isArray(knockbackDir)) {
       b.kbX = (Number(knockbackDir[0]) || 0) * 2.2;
@@ -2210,6 +2818,30 @@ export class RoomSimulation {
       b.skill = 'NONE';
       b.vx = 0;
       b.vz = 0;
+      if (b.bossRespawnSec !== null && b.bossRespawnSec !== undefined && Number(b.bossRespawnSec) > 0) {
+        b.respawnAt = now + Number(b.bossRespawnSec) * 1000;
+      } else {
+        b.respawnAt = 0;
+      }
+
+      // Unlock `spawn_portal_id` permanently upon Boss defeat
+      if (b.spawnPortalId) {
+        this.unlockedPortals.add(String(b.spawnPortalId));
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'PORTAL_UNLOCKED',
+          payload: {
+            portalId: b.spawnPortalId,
+            bossId: b.id,
+            permanent: true,
+          },
+        });
+        if (typeof this.cb.onPortalUnlocked === 'function') {
+          this.cb.onPortalUnlocked(this.room, b.spawnPortalId, attackerId);
+        }
+      }
+
       const allCleared = this.bosses.every((entry) => entry.defeated);
       if (allCleared && this.mode !== 'PVP') {
         this.shrineLit = true;
@@ -2239,9 +2871,12 @@ export class RoomSimulation {
           bossId: b.id,
           embers: bonusEmbers,
           allCleared,
+          rewardMode: b.rewardMode,
+          spawnPortalId: b.spawnPortalId || null,
+          bossRespawnSec: b.bossRespawnSec,
         },
       });
-      this.spawnLootAt(b.x, b.z, true);
+      this.spawnEntityRewards(b, now);
 
       if (allCleared && this.mode === 'COOP') {
         this.cb.onCoopVictory(this.room);

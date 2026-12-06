@@ -434,3 +434,299 @@ SET is_special = TRUE,
     collider_type = 'SENSOR_TRIGGER',
     special_effects = '[{"effectType":"HEAL_REST","radius":2.0,"healPerTick":10,"staminaPerTick":15,"tickIntervalMs":1000}]'::jsonb
 WHERE id = 'asset_sanctuary_spring' AND (is_special = FALSE OR jsonb_array_length(special_effects) = 0);
+
+-- =============================================================================
+-- PHASE 5B STARTER SEED DATA (Idempotent — No new tables)
+-- =============================================================================
+
+-- Fix legacy placeholder refs in starter loot tables so worldValidator passes 100%
+UPDATE loot_tables
+SET entries = '[
+  {"rewardType":"CURRENCY","refId":"lumina_shard","minQty":5,"maxQty":12,"dropChance":1.0,"minMobLevel":1,"maxMobLevel":99},
+  {"rewardType":"ITEM","refId":"mana_stone_fragment","minQty":1,"maxQty":2,"dropChance":0.7,"minMobLevel":1,"maxMobLevel":99}
+]'::jsonb
+WHERE id = 'loot_crystal_harvest';
+
+-- Small mobs drop Mana Stones (zero direct primary currency Lumina Shard from small mobs)
+UPDATE loot_tables
+SET entries = '[
+  {"rewardType":"ITEM","refId":"mana_stone_fragment","minQty":1,"maxQty":2,"dropChance":1.0,"minMobLevel":1,"maxMobLevel":10}
+]'::jsonb
+WHERE id = 'loot_meadow_mob_basic';
+
+INSERT INTO loot_tables (id, name_i18n, entries)
+VALUES
+  (
+    'loot_woods_mob_verdant',
+    '{"vi":"Ma Thạch Rừng Xanh (Quái)","en":"Verdant Mana Stone Mob Drops"}'::jsonb,
+    '[
+      {"rewardType":"ITEM","refId":"mana_stone_verdant","minQty":1,"maxQty":2,"dropChance":1.0,"minMobLevel":3,"maxMobLevel":20},
+      {"rewardType":"ITEM","refId":"mana_stone_fragment","minQty":1,"maxQty":3,"dropChance":0.65,"minMobLevel":1,"maxMobLevel":20}
+    ]'::jsonb
+  ),
+  (
+    'loot_boss_meadow_guardian',
+    '{"vi":"Kho Báu Thủ Lĩnh Đồng Cỏ","en":"Meadow Guardian Boss Treasure"}'::jsonb,
+    '[
+      {"rewardType":"ITEM","refId":"mana_stone_ancient_essence","minQty":1,"maxQty":2,"dropChance":1.0,"minMobLevel":1,"maxMobLevel":99},
+      {"rewardType":"ITEM","refId":"mana_stone_cinder","minQty":2,"maxQty":3,"dropChance":0.9,"minMobLevel":1,"maxMobLevel":99},
+      {"rewardType":"CURRENCY","refId":"lumina_shard","minQty":45,"maxQty":80,"dropChance":1.0,"minMobLevel":1,"maxMobLevel":99}
+    ]'::jsonb
+  )
+ON CONFLICT (id) DO NOTHING;
+
+-- Starter Chest Definitions (Shared FFA world drops on open)
+INSERT INTO chest_definitions (
+  id, name_i18n, description_i18n, rarity, skin_id, idle_vfx_id, open_vfx_id, open_animation_clip, despawn_after_open_sec
+)
+VALUES
+  (
+    'chest_meadow_common',
+    '{"vi":"Rương Gỗ Thảo Nguyên","en":"Meadow Wooden Chest"}'::jsonb,
+    '{"vi":"Rương chiến lợi phẩm chung phát sáng nhẹ trên mặt cỏ.","en":"Shared loot chest softly glowing across the meadow."}'::jsonb,
+    'COMMON',
+    NULL,
+    'vfx_lumina_drop',
+    'vfx_lumina_drop',
+    'chest_open',
+    25
+  ),
+  (
+    'chest_boss_legendary',
+    '{"vi":"Rương Cổ Thần Rực Sáng","en":"Radiant Ancient Boss Chest"}'::jsonb,
+    '{"vi":"Xuất hiện sau khi hạ gục Thủ Lĩnh; mọi người chơi trong khu vực có thể tranh đoạt vật phẩm khi mở.","en":"Appears upon Boss defeat; spawns Shared FFA loot visible to all nearby players."}'::jsonb,
+    'LEGENDARY',
+    NULL,
+    'vfx_lumina_drop',
+    'vfx_lumina_drop',
+    'chest_open',
+    30
+  )
+ON CONFLICT (id) DO NOTHING;
+
+-- Starter Hybrid Portals (FIXED_DESTINATION + WAYPOINT_NETWORK)
+INSERT INTO portal_definitions (
+  id, name_i18n, description_i18n, lore_i18n, skin_id, idle_vfx_id, activate_vfx_id,
+  teleport_mode, dest_map_id, dest_x, dest_z, unlocked_by_default, zone_id, pos_x, pos_z
+)
+VALUES
+  (
+    'portal_sanctuary_hub',
+    '{"vi":"Cổng Thánh Đường Khởi Nguyên","en":"Sanctuary Waypoint Portal"}'::jsonb,
+    '{"vi":"Mạng lưới điểm dịch chuyển trung tâm nối liền các vùng đất đã mở khóa.","en":"Central waypoint network connecting all unlocked regions."}'::jsonb,
+    '{"vi":"Cổng đá đầu tiên được các Hiệp Sĩ thắp sáng.","en":"The first stone archway lit by the Wardens."}'::jsonb,
+    NULL, 'vfx_lumina_drop', 'vfx_lumina_drop',
+    'WAYPOINT_NETWORK', 'map_meadows_edge', 0, 12, TRUE, 'zone_sanctuary_glade', 0, 12
+  ),
+  (
+    'portal_woods_waypoint',
+    '{"vi":"Cổng Rừng Thông Thì Thầm","en":"Whispering Pinewoods Waypoint"}'::jsonb,
+    '{"vi":"Điểm dịch chuyển mở khóa sau khi hạ gục Thủ Lĩnh Rừng Thông.","en":"Waypoint unlocked permanently after defeating the Pinewoods Guardian."}'::jsonb,
+    '{"vi":"Ánh sáng xanh lam xua tan màn sương cổ thụ.","en":"Azure light parting the ancient pine mist."}'::jsonb,
+    NULL, 'vfx_lumina_drop', 'vfx_lumina_drop',
+    'WAYPOINT_NETWORK', 'map_meadows_edge', -68, -52, FALSE, 'zone_whispering_woods', -68, -52
+  ),
+  (
+    'portal_crystal_to_arena',
+    '{"vi":"Cổng Đấu Trường Ánh Sáng","en":"Sunlit Arena Rift Portal"}'::jsonb,
+    '{"vi":"Dịch chuyển cố định thẳng tới Đấu Trường Ánh Sáng.","en":"Fixed-destination rift straight to the Sunlit Arena."}'::jsonb,
+    '{"vi":"Cánh cổng nối liền đồng cỏ yên bình với sàn đấu rực lửa.","en":"A rift linking the quiet slope to the proving grounds."}'::jsonb,
+    NULL, 'vfx_lumina_drop', 'vfx_lumina_drop',
+    'FIXED_DESTINATION', 'map_sunlit_arena', 0, 18, TRUE, 'zone_crystal_meadow', 92, 36
+  ),
+  (
+    'portal_arena_return',
+    '{"vi":"Cổng Trở Về Đồng Cỏ","en":"Return to Meadow''s Edge"}'::jsonb,
+    '{"vi":"Dịch chuyển cố định quay lại Trảng Cỏ Thánh Đường.","en":"Fixed-destination portal back to Sanctuary Glade."}'::jsonb,
+    '{"vi":"Lối thoát khỏi sàn đấu trở về nơi nghỉ chân.","en":"The return gate from the proving ring to sanctuary."}'::jsonb,
+    NULL, 'vfx_lumina_drop', 'vfx_lumina_drop',
+    'FIXED_DESTINATION', 'map_meadows_edge', 0, 16, TRUE, 'zone_arena_center', 0, 26
+  )
+ON CONFLICT (id) DO NOTHING;
+
+-- Starter Mob Definitions
+INSERT INTO mob_definitions (
+  id, name_i18n, description_i18n, lore_i18n, default_skin_id,
+  base_hp, base_atk, base_def, move_speed, aggro_radius, leash_radius,
+  collider_config, default_behavior, available_skill_ids, exp_reward
+)
+VALUES
+  (
+    'mob_meadow_sprite',
+    '{"vi":"Tinh Linh Đồng Cỏ","en":"Meadow Sprite"}'::jsonb,
+    '{"vi":"Sinh vật năng lượng cơ bản thích nghi theo từng vùng đất.","en":"Elemental creature that adapts its traits to each zone."}'::jsonb,
+    '{"vi":"Kết tinh từ bụi ma thạch trôi nổi khắp thảo nguyên.","en":"Formed from drifting mana stone dust across the plains."}'::jsonb,
+    NULL,
+    60, 11, 2, 3.3, 9.5, 18.0,
+    '{"primitive":"cylinder","radius":0.55,"halfHeight":0.85}'::jsonb,
+    'AGGRESSIVE',
+    '["skill_sun_cleave","skill_hex_snare","skill_lumina_bolt"]'::jsonb,
+    28
+  ),
+  (
+    'mob_thorn_stalker',
+    '{"vi":"Sói Gai Hoang Dã","en":"Thorn Stalker"}'::jsonb,
+    '{"vi":"Thú săn mồi nhanh nhẹn chuyên lao chém tầm gần.","en":"Agile predator specializing in swift dash strikes."}'::jsonb,
+    '{"vi":"Thường tuần tra theo bầy quanh rìa rừng thông.","en":"Hunts in packs along the pinewood edges."}'::jsonb,
+    NULL,
+    85, 15, 3, 4.1, 11.0, 20.0,
+    '{"primitive":"cylinder","radius":0.62,"halfHeight":0.9}'::jsonb,
+    'AGGRESSIVE',
+    '["skill_gale_dash","skill_sun_cleave"]'::jsonb,
+    38
+  )
+ON CONFLICT (id) DO NOTHING;
+
+-- Starter Zone Mob Spawns (Same base mob `mob_meadow_sprite` overridden differently in 2 Zones!)
+INSERT INTO zone_mob_spawns (
+  id, zone_id, mob_id, skin_id,
+  override_name_i18n, override_description_i18n, override_lore_i18n,
+  level_min, level_max, hp, base_damage, spawn_count, respawn_sec,
+  spawn_area_polygon, skills_config, reward_mode, loot_table_id, chest_id
+)
+VALUES
+  (
+    'spawn_woods_sprite',
+    'zone_whispering_woods',
+    'mob_meadow_sprite',
+    NULL,
+    '{"vi":"Tinh Linh Rừng Thông","en":"Pinewood Sprite"}'::jsonb,
+    '{"vi":"Biến thể rừng thông có tốc độ ra đòn vừa phải và rớt Ma Thạch Vụn.","en":"Pinewood variant with balanced strikes dropping Mana Stone Fragments."}'::jsonb,
+    '{"vi":"Ẩn mình dưới tán lá thông và phóng ấn làm chậm.","en":"Lurks beneath pine boughs casting slowing hexes."}'::jsonb,
+    2, 5, 72, 13, 5, 25,
+    '[{"x":-125,"z":-105},{"x":-25,"z":-105},{"x":-25,"z":-15},{"x":-125,"z":-15}]'::jsonb,
+    '[
+      {"skillId":"skill_sun_cleave","weight":0.65,"damage":13,"cooldownOverrideMs":1800},
+      {"skillId":"skill_hex_snare","weight":0.35,"damage":10,"cooldownOverrideMs":4500}
+    ]'::jsonb,
+    'DIRECT_DROP',
+    'loot_meadow_mob_basic',
+    NULL
+  ),
+  (
+    'spawn_crystal_sprite',
+    'zone_crystal_meadow',
+    'mob_meadow_sprite',
+    NULL,
+    '{"vi":"Tinh Linh Quang Thạch","en":"Crystal Slope Sprite"}'::jsonb,
+    '{"vi":"Biến thể đồi tinh thể có máu cao, sát thương mạnh và rớt Ma Thạch Rừng Xanh.","en":"High-vitality crystal slope variant dropping Verdant Mana Stones."}'::jsonb,
+    '{"vi":"Hấp thụ năng lượng quang thạch khiến cơ thể phát sáng rực rỡ.","en":"Infused with crystal resonance along the eastern slope."}'::jsonb,
+    5, 8, 118, 22, 4, 30,
+    '[{"x":36,"z":-16},{"x":132,"z":-16},{"x":132,"z":80},{"x":36,"z":80}]'::jsonb,
+    '[
+      {"skillId":"skill_lumina_bolt","weight":0.7,"damage":22,"cooldownOverrideMs":2000},
+      {"skillId":"skill_sun_cleave","weight":0.3,"damage":18,"cooldownOverrideMs":1600}
+    ]'::jsonb,
+    'DIRECT_DROP',
+    'loot_woods_mob_verdant',
+    NULL
+  ),
+  (
+    'spawn_woods_stalker',
+    'zone_whispering_woods',
+    'mob_thorn_stalker',
+    NULL,
+    NULL, NULL, NULL,
+    3, 6, 95, 17, 3, 28,
+    '[{"x":-135,"z":-110},{"x":-35,"z":-110},{"x":-35,"z":-10},{"x":-135,"z":-10}]'::jsonb,
+    '[
+      {"skillId":"skill_gale_dash","weight":0.55,"damage":18,"cooldownOverrideMs":3200},
+      {"skillId":"skill_sun_cleave","weight":0.45,"damage":15,"cooldownOverrideMs":1500}
+    ]'::jsonb,
+    'DIRECT_DROP',
+    'loot_meadow_mob_basic',
+    NULL
+  )
+ON CONFLICT (id) DO NOTHING;
+
+-- Starter Boss Definition (with multi-phase phases_config)
+INSERT INTO boss_definitions (
+  id, name_i18n, description_i18n, lore_i18n, default_skin_id,
+  base_hp, base_atk, base_def, move_speed, aggro_radius, leash_radius,
+  collider_config, default_behavior, available_skill_ids, exp_reward, phases_config
+)
+VALUES
+  (
+    'boss_ancient_guardian',
+    '{"vi":"Cổ Vệ Thảo Nguyên","en":"Ancient Meadow Guardian"}'::jsonb,
+    '{"vi":"Thủ lĩnh cổ đại canh giữ cổng dịch chuyển với 2 giai đoạn chiến đấu.","en":"Ancient arena guardian protecting the portal across 2 combat phases."}'::jsonb,
+    '{"vi":"Được tạo ra từ lõi Ma Thạch Cổ Thần để thử thách mọi Hiệp Sĩ.","en":"Forged from Ancient Essence to test worthy Wardens."}'::jsonb,
+    NULL,
+    650, 28, 6, 3.4, 15.0, 20.0,
+    '{"primitive":"cylinder","radius":1.35,"halfHeight":2.1}'::jsonb,
+    'ARENA_GUARDIAN',
+    '["skill_seismic_ring","skill_blight_mire","skill_call_wisps"]'::jsonb,
+    300,
+    '[
+      {
+        "phase": 1,
+        "hpThresholdPct": 100,
+        "animationClip": "idle",
+        "speedMultiplier": 1.0,
+        "damageMultiplier": 1.0,
+        "skills": [
+          {"skillId": "skill_seismic_ring", "weight": 0.6, "damage": 28, "cooldownOverrideMs": 4200},
+          {"skillId": "skill_blight_mire", "weight": 0.4, "damage": 22, "cooldownOverrideMs": 5500}
+        ]
+      },
+      {
+        "phase": 2,
+        "hpThresholdPct": 50,
+        "animationClip": "phase_shift",
+        "speedMultiplier": 1.2,
+        "damageMultiplier": 1.25,
+        "skills": [
+          {"skillId": "skill_seismic_ring", "weight": 0.45, "damage": 36, "cooldownOverrideMs": 3200},
+          {"skillId": "skill_blight_mire", "weight": 0.35, "damage": 30, "cooldownOverrideMs": 4200},
+          {"skillId": "skill_call_wisps", "weight": 0.2, "damage": 0, "cooldownOverrideMs": 10000}
+        ]
+      }
+    ]'::jsonb
+  )
+ON CONFLICT (id) DO NOTHING;
+
+-- Starter Zone Boss Placements (inside their parent Zones)
+INSERT INTO zone_boss_placements (
+  id, zone_id, boss_id, skin_id, arena_x, arena_z, arena_radius,
+  override_name_i18n, override_description_i18n, override_lore_i18n,
+  hp, base_damage, skills_config, phases_override,
+  boss_respawn_sec, reward_mode, loot_table_id, chest_id, spawn_portal_id
+)
+VALUES
+  (
+    'placement_woods_guardian',
+    'zone_whispering_woods',
+    'boss_ancient_guardian',
+    NULL,
+    -72, -56, 16,
+    '{"vi":"Cổ Vệ Rừng Thông","en":"Pinewoods Ancient Guardian"}'::jsonb,
+    '{"vi":"Hạ gục để triệu hồi Rương Cổ Thần và mở khóa vĩnh viễn Cổng Rừng Thông.","en":"Defeat to spawn the Radiant Boss Chest and permanently unlock the Pinewoods Waypoint."}'::jsonb,
+    '{"vi":"Tái sinh sau 45 giây để các Hiệp Sĩ có thể thử thách lại.","en":"Respawns every 45 seconds so Wardens may challenge it again."}'::jsonb,
+    680, 30,
+    '[]'::jsonb,
+    '[]'::jsonb,
+    45,
+    'CHEST_SPAWN',
+    'loot_boss_meadow_guardian',
+    'chest_boss_legendary',
+    'portal_woods_waypoint'
+  ),
+  (
+    'placement_crystal_guardian',
+    'zone_crystal_meadow',
+    'boss_ancient_guardian',
+    NULL,
+    84, 32, 15,
+    '{"vi":"Cổ Vệ Tinh Thể","en":"Crystalline Slope Guardian"}'::jsonb,
+    '{"vi":"Thủ lĩnh chỉ hạ 1 lần mỗi bản lưu, rớt trực tiếp chiến lợi phẩm chung.","en":"One-time guardian per save dropping Shared FFA treasure directly."}'::jsonb,
+    '{"vi":"Canh giữ cánh cổng dẫn tới Đấu Trường Ánh Sáng.","en":"Guards the rift leading to the Sunlit Arena."}'::jsonb,
+    820, 36,
+    '[]'::jsonb,
+    '[]'::jsonb,
+    NULL,
+    'DIRECT_DROP',
+    'loot_boss_meadow_guardian',
+    NULL,
+    'portal_crystal_to_arena'
+  )
+ON CONFLICT (id) DO NOTHING;

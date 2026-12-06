@@ -57,6 +57,32 @@ import { MAX_GLB_BLOB_BYTES } from './blobStorage.mjs';
 import { SKIN_CATEGORIES } from './glbParser.mjs';
 import { generateGltfTemplate } from './gltfTemplateGenerator.mjs';
 import { RoomSimulation } from './roomSim.mjs';
+import {
+  createFogBitset,
+  encodeFogBitsetBase64,
+  getFogGridMetrics,
+  revealFogRadius,
+} from '../shared/fogOfWar.mjs';
+
+async function revealPortalFogForPlayer(playerId, mode, mapId, x, z, radiusM) {
+  if (!playerId || !mapId) return null;
+  try {
+    const metrics = getFogGridMetrics();
+    const bitset = createFogBitset();
+    const revealedCells = revealFogRadius(bitset, Number(x || 0), Number(z || 0), Math.max(8, Number(radiusM || 32)), metrics);
+    if (revealedCells <= 0) return null;
+    const b64 = encodeFogBitsetBase64(bitset);
+    return await worldMapStore.upsertPlayerFogOfWar(
+      String(playerId),
+      String(mode || 'coop').toLowerCase(),
+      String(mapId),
+      b64,
+      { merge: true }
+    );
+  } catch {
+    return null;
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1604,6 +1630,68 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    // Phase 5B: Hybrid Portals unlocked list & Solo/Authenticated portal activation + Fog of War reveal
+    if (pathname === '/api/portals/unlocked' && req.method === 'GET') {
+      const token = extractBearerToken(req);
+      const user = token ? await getUserBySessionToken(token) : null;
+      const manifest = releaseEngine.getActiveRelease()?.manifest || {};
+      const portals = Array.isArray(manifest.portals) ? manifest.portals : [];
+      const unlockedSet = new Set(
+        portals.filter((p) => p.unlockedByDefault).map((p) => String(p.id))
+      );
+      if (user) {
+        const unlocks = await characterItemsStore.listPlayerUnlocks(user.profileId || user.id);
+        for (const u of unlocks) {
+          if (u.unlockType === 'PORTAL' && u.refId) unlockedSet.add(String(u.refId));
+        }
+      }
+      sendHttpJson(res, 200, {
+        ok: true,
+        unlockedPortalIds: Array.from(unlockedSet),
+        portals: portals.map((p) => ({
+          ...p,
+          unlocked: unlockedSet.has(String(p.id)),
+        })),
+      });
+      return;
+    }
+
+    if (pathname === '/api/portals/activate' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const portalId = String(body.portalId || '').trim();
+        const mode = String(body.mode || 'solo').toLowerCase();
+        const manifest = releaseEngine.getActiveRelease()?.manifest || {};
+        const portals = Array.isArray(manifest.portals) ? manifest.portals : [];
+        const zones = Array.isArray(manifest.zones) ? manifest.zones : [];
+        const portal = portals.find((p) => String(p.id) === portalId);
+        if (!portal) {
+          sendHttpJson(res, 404, { ok: false, error: `Không tìm thấy cổng "${portalId}".` });
+          return;
+        }
+        const zone = portal.zoneId ? zones.find((z) => String(z.id) === String(portal.zoneId)) : null;
+        const mapId = zone?.mapId || portal.destMapId || 'map_meadows_edge';
+        const fogRevealRadius = Number(zone?.fogRevealRadius ?? 32);
+
+        const token = extractBearerToken(req);
+        const user = token ? await getUserBySessionToken(token) : null;
+        const playerId = user ? String(user.profileId || user.id) : String(body.playerId || '').trim();
+        if (playerId) {
+          await characterItemsStore.grantPlayerUnlock(playerId, 'PORTAL', portal.id, 'PORTAL_ACTIVATE');
+          await revealPortalFogForPlayer(playerId, mode, mapId, portal.posX, portal.posZ, fogRevealRadius);
+        }
+        sendHttpJson(res, 200, {
+          ok: true,
+          portal,
+          mapId,
+          fogRevealRadius,
+        });
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
     if (pathname === '/api/inventory/repair' && req.method === 'POST') {
       const token = extractBearerToken(req);
       const user = token ? await getUserBySessionToken(token) : null;
@@ -2122,12 +2210,71 @@ export function startMultiplayerServer(port = PORT) {
       sendHttpJson(res, result.ok ? 200 : 404, result);
       return;
     }
-    if (pathname === '/api/admin/loot-tables' && req.method === 'GET') {
-      const admin = await requireAdmin(req, res);
-      if (!admin) return;
-      const lootTables = await skillsStore.listLootTables();
-      sendHttpJson(res, 200, { ok: true, lootTables });
-      return;
+    // --- Phase 5B: Mobs, Zone Mob Spawns, Bosses, Zone Boss Placements, Chests, Loot Tables & Portals CRUD ---
+    const phase5bCrudSpecs = [
+      { base: '/api/admin/loot-tables', key: 'lootTables', list: () => skillsStore.listLootTables(), upsert: (b, o) => skillsStore.upsertLootTable(b, o), del: (id, o) => skillsStore.deleteLootTable(id, o) },
+      { base: '/api/admin/chests', key: 'chests', list: () => skillsStore.listChests(), upsert: (b, o) => skillsStore.upsertChest(b, o), del: (id, o) => skillsStore.deleteChest(id, o) },
+      { base: '/api/admin/portals', key: 'portals', list: () => skillsStore.listPortals(), upsert: (b, o) => skillsStore.upsertPortal(b, o), del: (id, o) => skillsStore.deletePortal(id, o) },
+      { base: '/api/admin/mobs', key: 'mobs', list: () => skillsStore.listMobs(), upsert: (b, o) => skillsStore.upsertMob(b, o), del: (id, o) => skillsStore.deleteMob(id, o) },
+      { base: '/api/admin/zone-mob-spawns', key: 'zoneMobSpawns', list: () => skillsStore.listZoneMobSpawns(), upsert: (b, o) => skillsStore.upsertZoneMobSpawn(b, o), del: (id, o) => skillsStore.deleteZoneMobSpawn(id, o) },
+      { base: '/api/admin/bosses', key: 'bosses', list: () => skillsStore.listBosses(), upsert: (b, o) => skillsStore.upsertBoss(b, o), del: (id, o) => skillsStore.deleteBoss(id, o) },
+      { base: '/api/admin/zone-boss-placements', key: 'zoneBossPlacements', list: () => skillsStore.listZoneBossPlacements(), upsert: (b, o) => skillsStore.upsertZoneBossPlacement(b, o), del: (id, o) => skillsStore.deleteZoneBossPlacement(id, o) },
+    ];
+    for (const spec of phase5bCrudSpecs) {
+      if (pathname === spec.base && req.method === 'GET') {
+        const admin = await requireAdmin(req, res);
+        if (!admin) return;
+        const rows = await spec.list();
+        sendHttpJson(res, 200, { ok: true, [spec.key]: rows });
+        return;
+      }
+      if (pathname === spec.base && req.method === 'POST') {
+        const admin = await requireAdmin(req, res);
+        if (!admin) return;
+        try {
+          const body = await readJsonBody(req);
+          const result = await spec.upsert(body, {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+          });
+          sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+        } catch (err) {
+          sendHttpJson(res, 400, { ok: false, error: err.message });
+        }
+        return;
+      }
+      if (pathname.startsWith(`${spec.base}/`)) {
+        const entityId = pathname.slice(spec.base.length + 1);
+        if (/^[a-zA-Z0-9_-]{1,64}$/.test(entityId)) {
+          if (req.method === 'PUT') {
+            const admin = await requireAdmin(req, res);
+            if (!admin) return;
+            try {
+              const body = await readJsonBody(req);
+              const result = await spec.upsert(
+                { ...body, id: entityId },
+                {
+                  adminId: admin.username || admin.displayName || 'admin',
+                  expectedUpdatedAt: body.expectedUpdatedAt ?? body.updatedAt ?? null,
+                }
+              );
+              sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+            } catch (err) {
+              sendHttpJson(res, 400, { ok: false, error: err.message });
+            }
+            return;
+          }
+          if (req.method === 'DELETE') {
+            const admin = await requireAdmin(req, res);
+            if (!admin) return;
+            const result = await spec.del(entityId, {
+              adminId: admin.username || admin.displayName || 'admin',
+            });
+            sendHttpJson(res, result.ok ? 200 : 404, result);
+            return;
+          }
+        }
+      }
     }
 
     if (pathname === '/api/admin/releases' && req.method === 'GET') {
@@ -3219,6 +3366,21 @@ export function startMultiplayerServer(port = PORT) {
                 victory: true,
               });
             },
+            onPortalUnlocked: (rm, portalId) => {
+              const portal = rm.sim?._portalsById?.get(String(portalId));
+              const zone = portal?.zoneId ? rm.sim?._zonesById?.get(String(portal.zoneId)) : null;
+              const mapId = zone?.mapId || portal?.destMapId || 'map_meadows_edge';
+              const fogR = Number(zone?.fogRevealRadius ?? 32);
+              for (const member of rm.players.values()) {
+                const pid = member.profileId || member.userId;
+                if (pid) {
+                  characterItemsStore.grantPlayerUnlock(String(pid), 'PORTAL', String(portalId), 'BOSS_DEFEAT').catch(() => {});
+                  if (portal) {
+                    revealPortalFogForPlayer(String(pid), rm.roomMode === 'PVP' ? 'pvp' : 'coop', mapId, portal.posX, portal.posZ, fogR).catch(() => {});
+                  }
+                }
+              }
+            },
           });
           const initialSim = room.sim.getInitialRosterPayload();
           room.sim.start();
@@ -3527,6 +3689,11 @@ export function startMultiplayerServer(port = PORT) {
             member.x = Number(msg.position[0]) || 0;
             member.z = Number(msg.position[2]) || 0;
           }
+          if (typeof msg.mapId === 'string' && msg.mapId.trim()) {
+            member.mapId = msg.mapId.trim();
+          } else if (!member.mapId) {
+            member.mapId = 'map_meadows_edge';
+          }
           if (Array.isArray(msg.velocity) && msg.velocity.length >= 2) {
             member.vx = Number(msg.velocity[0]) || 0;
             member.vz = Number(msg.velocity[1]) || 0;
@@ -3711,21 +3878,38 @@ export function startMultiplayerServer(port = PORT) {
               break;
             }
             if ((msg.event === 'LOOT_PICKUP' || msg.event === 'PICKUP_DROP') && p.itemId) {
-              const claimed = room.sim.claimLootItem(String(p.itemId));
-              if (!claimed) {
-                sendJson(ws, {
-                  type: 'GAME_EVENT',
-                  senderId: 'SERVER',
-                  event: 'LOOT_REMOVED',
-                  payload: { itemId: String(p.itemId) },
-                });
+              const claimRes = room.sim.claimLootItemAtomic(
+                client.id,
+                String(p.itemId),
+                p.inventorySnapshot || p.inventory || null
+              );
+              if (!claimRes.ok) {
+                if (claimRes.reason === 'INVENTORY_FULL') {
+                  sendJson(ws, {
+                    type: 'GAME_EVENT',
+                    senderId: 'SERVER',
+                    event: 'PICKUP_REJECTED',
+                    payload: {
+                      itemId: String(p.itemId),
+                      reason: 'INVENTORY_FULL',
+                      toast: claimRes.toast,
+                    },
+                  });
+                } else {
+                  sendJson(ws, {
+                    type: 'GAME_EVENT',
+                    senderId: 'SERVER',
+                    event: 'LOOT_REMOVED',
+                    payload: { itemId: String(p.itemId) },
+                  });
+                }
                 break;
               }
               sendJson(ws, {
                 type: 'GAME_EVENT',
                 senderId: 'SERVER',
                 event: 'PICKUP_GRANTED',
-                payload: { item: claimed },
+                payload: { item: claimRes.item },
               });
               broadcastRoom(
                 room,
@@ -3737,6 +3921,74 @@ export function startMultiplayerServer(port = PORT) {
                 },
                 client.id
               );
+              break;
+            }
+            if (msg.event === 'OPEN_CHEST' && p.chestInstanceId) {
+              const openRes = room.sim.openWorldChest(client.id, String(p.chestInstanceId), now);
+              sendJson(ws, {
+                type: 'GAME_EVENT',
+                senderId: 'SERVER',
+                event: 'CHEST_OPEN_RESULT',
+                payload: {
+                  ok: openRes.ok,
+                  reason: openRes.reason || null,
+                  chestInstanceId: String(p.chestInstanceId),
+                  dropCount: openRes.drops?.length || 0,
+                },
+              });
+              break;
+            }
+            if ((msg.event === 'ACTIVATE_PORTAL' || msg.event === 'TELEPORT_PORTAL') && p.portalId) {
+              const portalRes = room.sim.usePortal(client.id, String(p.portalId), {
+                targetPortalId: p.targetPortalId ? String(p.targetPortalId) : null,
+              });
+              if (portalRes.ok) {
+                const member = room.players.get(client.id);
+                const pid = member?.profileId || member?.userId || (p.playerId ? String(p.playerId) : null);
+                if (pid) {
+                  characterItemsStore.grantPlayerUnlock(String(pid), 'PORTAL', String(portalRes.portalId), 'PORTAL_ACTIVATE').catch(() => {});
+                  revealPortalFogForPlayer(
+                    String(pid),
+                    room.roomMode === 'PVP' ? 'pvp' : 'coop',
+                    portalRes.destMapId || portalRes.sourceMapId,
+                    portalRes.teleported || portalRes.mode === 'FIXED_DESTINATION' ? portalRes.destX : portalRes.sourceX,
+                    portalRes.teleported || portalRes.mode === 'FIXED_DESTINATION' ? portalRes.destZ : portalRes.sourceZ,
+                    portalRes.fogRevealRadius
+                  ).catch(() => {});
+                }
+              }
+              sendJson(ws, {
+                type: 'GAME_EVENT',
+                senderId: 'SERVER',
+                event: 'PORTAL_RESULT',
+                payload: portalRes,
+              });
+              break;
+            }
+            if (msg.event === 'QUERY_PLAYER_CONTEXT') {
+              const member = room.players.get(client.id);
+              const pMapId = member?.mapId || 'map_meadows_edge';
+              const mapDef = room.sim._mapsById?.get(String(pMapId)) || null;
+              const visibleBosses = room.sim.getVisibleBossesForPlayer(member).map((b) => ({
+                id: b.id,
+                name: b.name,
+                mapId: b.mapId,
+                hp: b.hp,
+                maxHp: b.maxHp,
+                phase: b.phase,
+              }));
+              sendJson(ws, {
+                type: 'GAME_EVENT',
+                senderId: 'SERVER',
+                event: 'PLAYER_CONTEXT',
+                payload: {
+                  playerId: client.id,
+                  mapId: pMapId,
+                  themeConfig: mapDef?.themeConfig || {},
+                  bgm: mapDef?.themeConfig?.bgm || mapDef?.slug || pMapId,
+                  visibleBosses,
+                },
+              });
               break;
             }
           }

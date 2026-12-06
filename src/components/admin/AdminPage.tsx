@@ -73,7 +73,11 @@ const AdminSkillsTab = lazy(() =>
   import('./AdminSkillsTab').then((m) => ({ default: m.AdminSkillsTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'SKILLS' | 'ROOMS';
+const AdminEntitiesLootPortalsTab = lazy(() =>
+  import('./AdminEntitiesLootPortalsTab').then((m) => ({ default: m.AdminEntitiesLootPortalsTab }))
+);
+
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -870,6 +874,19 @@ export function AdminPage() {
           >
             <Sparkles className="w-4 h-4" />
             Kỹ năng (Skills)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ENTITIES_LOOT')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'ENTITIES_LOOT'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            Quái, Boss, Loot & Cổng
           </button>
 
           <button
@@ -1965,6 +1982,19 @@ export function AdminPage() {
             }
           >
             <AdminSkillsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3E: MOBS, BOSSES, CHESTS, LOOT & PORTALS (PHASE 5B) ================= */}
+        {activeTab === 'ENTITIES_LOOT' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Quản lý Quái, Boss, Rương, Loot & Cổng...
+              </div>
+            }
+          >
+            <AdminEntitiesLootPortalsTab pushToast={pushToast} />
           </Suspense>
         )}
 

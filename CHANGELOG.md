@@ -2,6 +2,33 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.5.5] - 2026-12-06
+
+### Added
+- **Shared 100% Data-Driven Entity Spawner, Boss Phase Engine & Shared FFA Loot Resolver (`shared/worldEntities.mjs`, `shared/worldEntities.d.mts`):**
+  - Added `resolveZoneMobSpawns` supporting full per-Zone overrides (`skin_id`, `override_name_i18n`, `override_description_i18n`, `override_lore_i18n`, `level_min/max`, `hp`, `base_damage`, `spawn_count`, `respawn_sec`, `spawn_area_polygon`, `skills_config`, `reward_mode`, `loot_table_id`, `chest_id`).
+  - Added `resolveZoneBossPlacements` spawning Bosses at exact `(arena_x, arena_z)` with `arena_radius`, dynamic multi-phase transitions (`evaluateBossPhaseTransition` + `phase_shift` clip), `boss_respawn_sec` (`null` once per save vs `>0` farmable respawn keeping unlocked portals permanently active), `reward_mode` (`DIRECT_DROP | CHEST_SPAWN`), and `spawn_portal_id` unlock.
+  - Added `rollLootTableDrops` enforcing Section 8 Mana Stone drops from small mobs (zero direct primary currency *Quang Thạch* drops from small mobs) and `selectWeightedEntitySkill` for weighted skill execution.
+  - Added `isPlayerInsideBossArena` for Co-op Cross-Map Boss HP bar scoping.
+- **Atomic Shared FFA (`SHARED_FFA`) Drops, World Chests & Hybrid Portals (`server/roomSim.mjs`, `server/multiplayer.mjs`, `src/components/ui/PortalTravelModal.tsx`):**
+  - Implemented `claimLootItemAtomic` validating full-bag rules (`canAcquireInventoryItem`) BEFORE setting `claimed = true` so concurrent WS `PICKUP_DROP` events guarantee exactly 1 winner (zero duplication) and full-bag rejections emit bilingual `FULL_BAG_TOAST` without consuming/deleting the `WorldDrop`.
+  - Added `openWorldChest` (`OPEN_CHEST`) with `idle_vfx_id`, `open_animation_clip`, `open_vfx_id`, public `WorldDrop` spawning, and automatic despawn after `despawn_after_open_sec`.
+  - Added Hybrid Portals (`FIXED_DESTINATION` + `WAYPOINT_NETWORK`) via WS (`ACTIVATE_PORTAL`/`TELEPORT_PORTAL`) and REST (`/api/portals/unlocked`, `/api/portals/activate`), persisting `PORTAL` unlocks to `player_unlocks` and automatically revealing `zone.fog_reveal_radius` into `player_fog_of_war`.
+  - Added per-player `mapId` tracking (`PLAYER_STATE` + `QUERY_PLAYER_CONTEXT`) and map-aware Boss HP bar scoping in `src/components/ui/HUD.tsx` for Co-op Cross-Map Isolation.
+- **Admin CRUD APIs & Lazy-Loaded `/admin` UI (`server/skillsStore.mjs`, `server/multiplayer.mjs`, `src/components/admin/AdminEntitiesLootPortalsTab.tsx`):**
+  - Added full CRUD with Optimistic Locking (`409 Conflict`) for `mob_definitions`, `zone_mob_spawns`, `boss_definitions`, `zone_boss_placements`, `chest_definitions`, `loot_tables`, and `portal_definitions`.
+
+### Changed
+- Tightened `server/worldValidator.mjs` with `isPointInZone` (CIRCLE/RECT/POLYGON) and full referential/spatial validation across all 7 Phase 5B tables before compiling `world_releases.manifest_json`.
+- Expanded `src/data/worldManifest.ts` with typed definitions and getters for all Phase 5B manifest registries.
+
+### Fixed
+- Eliminated all remaining hardcoded mob/boss ID & kind checks (`boss-1`, `SLIME`, `WISP`, `WOLF`) across `server/roomSim.mjs`, `src/utils/enemyAi.ts`, `src/store/useGameStore.ts`, and `src/components/entities/Boss.tsx`.
+- Fixed starter loot table item/currency references in `0005_skills_mobs_bosses_portals.sql` to match seeded `lumina_shard` and Mana Stone IDs.
+
+### Database
+- No new SQL tables added; appended idempotent Phase 5B starter seed data (Mana Stone mob loot tables, Boss loot table, Chests, Hybrid Portals, Mobs, dual-Zone Mob Spawns with overrides, multi-phase Boss & Placements) to `server/migrations/0005_skills_mobs_bosses_portals.sql`.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added

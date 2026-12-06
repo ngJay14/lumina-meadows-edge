@@ -118,6 +118,28 @@ export function isPointInPolygon(point, rawPolygon) {
   return inside;
 }
 
+/**
+ * Checks whether a 2D point [x, z] lies inside a Zone (supporting CIRCLE, RECT, and POLYGON).
+ */
+export function isPointInZone(point, zone) {
+  const p = toPoint2D(point);
+  if (!p || !zone) return false;
+  const poly = zone.polygon ?? zone.polygonPoints ?? zone.polygon_points;
+  if (Array.isArray(poly) && poly.length >= 3) {
+    return isPointInPolygon(p, poly);
+  }
+  const cx = Number(zone.centerX ?? zone.center_x ?? 0);
+  const cz = Number(zone.centerZ ?? zone.center_z ?? 0);
+  const r = Number(zone.radius ?? 0);
+  if (!Number.isFinite(r) || r <= 0) return true;
+  if (zone.shape === 'RECT') {
+    return Math.abs(p[0] - cx) <= r + 1e-6 && Math.abs(p[1] - cz) <= r + 1e-6;
+  }
+  const dx = p[0] - cx;
+  const dz = p[1] - cz;
+  return dx * dx + dz * dz <= r * r + 1e-6;
+}
+
 function validateScaleDistribution(dist, contextPath, errors) {
   if (!Array.isArray(dist) || dist.length === 0) return;
   let sum = 0;
@@ -585,9 +607,17 @@ export function validateWorldDraft(draft) {
 
   for (let i = 0; i < chests.length; i++) {
     const ch = chests[i];
+    if (ch.name !== undefined && !isValidLocalizedText(ch.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `chests[${i}].name`,
+        message: `Chest "${ch.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
     checkRef(ch.skinId, skinIds, 'skinId', `chests[${i}].skinId`, errors);
     checkRef(ch.idleVfxId, vfxIds, 'vfxId', `chests[${i}].idleVfxId`, errors);
     checkRef(ch.openVfxId, vfxIds, 'vfxId', `chests[${i}].openVfxId`, errors);
+    checkNonNegativeNumber(ch.despawnAfterOpenSec, `chests[${i}].despawnAfterOpenSec`, 'despawnAfterOpenSec', errors, { min: 0 });
   }
 
   for (let i = 0; i < zoneMobSpawns.length; i++) {
@@ -605,6 +635,38 @@ export function validateWorldDraft(draft) {
     checkRef(sp.skinId, skinIds, 'skinId', `zoneMobSpawns[${i}].skinId`, errors);
     checkRef(sp.lootTableId, lootTableIds, 'lootTableId', `zoneMobSpawns[${i}].lootTableId`, errors);
     checkRef(sp.chestId, chestIds, 'chestId', `zoneMobSpawns[${i}].chestId`, errors);
+    checkNonNegativeNumber(sp.levelMin, `zoneMobSpawns[${i}].levelMin`, 'levelMin', errors, { min: 1 });
+    checkNonNegativeNumber(sp.levelMax, `zoneMobSpawns[${i}].levelMax`, 'levelMax', errors, { min: 1 });
+    if (Number(sp.levelMin ?? 1) > Number(sp.levelMax ?? 1)) {
+      errors.push({
+        code: 'INVALID_LEVEL_RANGE',
+        path: `zoneMobSpawns[${i}].levelMax`,
+        message: `ZoneMobSpawn "${sp.id}" có levelMin (${sp.levelMin}) > levelMax (${sp.levelMax}).`,
+      });
+    }
+    checkNonNegativeNumber(sp.hp, `zoneMobSpawns[${i}].hp`, 'hp', errors, { min: 1 });
+    checkNonNegativeNumber(sp.baseDamage, `zoneMobSpawns[${i}].baseDamage`, 'baseDamage', errors, { min: 0 });
+    checkNonNegativeNumber(sp.spawnCount, `zoneMobSpawns[${i}].spawnCount`, 'spawnCount', errors, { min: 0 });
+    checkNonNegativeNumber(sp.respawnSec, `zoneMobSpawns[${i}].respawnSec`, 'respawnSec', errors, { min: 0 });
+    const spawnPoly = sp.spawnAreaPolygon ?? sp.spawn_area_polygon;
+    if (Array.isArray(spawnPoly) && spawnPoly.length > 0 && hasPolygonSelfIntersection(spawnPoly)) {
+      errors.push({
+        code: 'POLYGON_SELF_INTERSECTION',
+        path: `zoneMobSpawns[${i}].spawnAreaPolygon`,
+        message: `ZoneMobSpawn "${sp.id}" có spawn_area_polygon bị tự cắt hoặc < 3 đỉnh.`,
+      });
+    }
+    if (Array.isArray(sp.skillsConfig)) {
+      for (let j = 0; j < sp.skillsConfig.length; j++) {
+        const sc = sp.skillsConfig[j];
+        if (sc?.skillId && skillIds.size > 0) {
+          checkRef(sc.skillId, skillIds, 'skillId', `zoneMobSpawns[${i}].skillsConfig[${j}].skillId`, errors);
+        }
+        checkNonNegativeNumber(sc?.weight, `zoneMobSpawns[${i}].skillsConfig[${j}].weight`, 'weight', errors, { min: 0 });
+        checkNonNegativeNumber(sc?.damage, `zoneMobSpawns[${i}].skillsConfig[${j}].damage`, 'damage', errors, { min: 0 });
+        checkNonNegativeNumber(sc?.cooldownOverrideMs, `zoneMobSpawns[${i}].skillsConfig[${j}].cooldownOverrideMs`, 'cooldownOverrideMs', errors, { min: 0 });
+      }
+    }
   }
 
   for (let i = 0; i < zoneBossPlacements.length; i++) {
@@ -617,14 +679,12 @@ export function validateWorldDraft(draft) {
           path: `zoneBossPlacements[${i}].zoneId`,
           message: `ZoneBossPlacement "${bp.id}" tham chiếu zoneId="${bp.zoneId}" không tồn tại.`,
         });
-      } else if (Array.isArray(parentZone.polygon) && parentZone.polygon.length >= 3) {
-        if (!isPointInPolygon([bp.arenaX, bp.arenaZ], parentZone.polygon)) {
-          errors.push({
-            code: 'BOSS_ARENA_OUTSIDE_ZONE',
-            path: `zoneBossPlacements[${i}].arenaX`,
-            message: `Đấu trường Boss "${bp.id}" nằm ngoài biên Zone cha "${bp.zoneId}".`,
-          });
-        }
+      } else if (!isPointInZone([bp.arenaX, bp.arenaZ], parentZone)) {
+        errors.push({
+          code: 'BOSS_ARENA_OUTSIDE_ZONE',
+          path: `zoneBossPlacements[${i}].arenaX`,
+          message: `Đấu trường Boss "${bp.id}" (${bp.arenaX}, ${bp.arenaZ}) nằm ngoài biên Zone cha "${bp.zoneId}".`,
+        });
       }
     }
     if (bp.bossId && bossIds.size > 0) {
@@ -634,31 +694,83 @@ export function validateWorldDraft(draft) {
     checkRef(bp.lootTableId, lootTableIds, 'lootTableId', `zoneBossPlacements[${i}].lootTableId`, errors);
     checkRef(bp.chestId, chestIds, 'chestId', `zoneBossPlacements[${i}].chestId`, errors);
     checkRef(bp.spawnPortalId, portalIds, 'portalId', `zoneBossPlacements[${i}].spawnPortalId`, errors);
+    checkNonNegativeNumber(bp.arenaRadius, `zoneBossPlacements[${i}].arenaRadius`, 'arenaRadius', errors, { min: 2 });
+    checkNonNegativeNumber(bp.hp, `zoneBossPlacements[${i}].hp`, 'hp', errors, { min: 1 });
+    checkNonNegativeNumber(bp.baseDamage, `zoneBossPlacements[${i}].baseDamage`, 'baseDamage', errors, { min: 0 });
+    checkNonNegativeNumber(bp.bossRespawnSec, `zoneBossPlacements[${i}].bossRespawnSec`, 'bossRespawnSec', errors, { min: 0 });
+    if (Array.isArray(bp.skillsConfig)) {
+      for (let j = 0; j < bp.skillsConfig.length; j++) {
+        const sc = bp.skillsConfig[j];
+        if (sc?.skillId && skillIds.size > 0) {
+          checkRef(sc.skillId, skillIds, 'skillId', `zoneBossPlacements[${i}].skillsConfig[${j}].skillId`, errors);
+        }
+      }
+    }
+    if (Array.isArray(bp.phasesOverride)) {
+      for (let pIdx = 0; pIdx < bp.phasesOverride.length; pIdx++) {
+        const ph = bp.phasesOverride[pIdx];
+        if (Array.isArray(ph?.skills)) {
+          for (let j = 0; j < ph.skills.length; j++) {
+            const sc = ph.skills[j];
+            if (sc?.skillId && skillIds.size > 0) {
+              checkRef(sc.skillId, skillIds, 'skillId', `zoneBossPlacements[${i}].phasesOverride[${pIdx}].skills[${j}].skillId`, errors);
+            }
+          }
+        }
+      }
+    }
   }
 
   // 6. Validate Mobs, Bosses (arena inside parent Zone) & Static NPCs (inside parent Zone)
   for (let i = 0; i < mobs.length; i++) {
     const mob = mobs[i];
-    checkRef(mob.skinId, skinIds, 'skinId', `mobs[${i}].skinId`, errors);
+    if (mob.name !== undefined && !isValidLocalizedText(mob.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `mobs[${i}].name`,
+        message: `Mob "${mob.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(mob.defaultSkinId ?? mob.skinId, skinIds, 'skinId', `mobs[${i}].defaultSkinId`, errors);
     checkRef(mob.lootTableId, lootTableIds, 'lootTableId', `mobs[${i}].lootTableId`, errors);
-    checkNonNegativeNumber(mob.maxHp, `mobs[${i}].maxHp`, 'maxHp', errors, { min: 1 });
-    checkNonNegativeNumber(mob.attack, `mobs[${i}].attack`, 'attack', errors, { min: 0 });
-    if (Array.isArray(mob.skillIds)) {
-      for (let j = 0; j < mob.skillIds.length; j++) {
-        checkRef(mob.skillIds[j], skillIds, 'skillId', `mobs[${i}].skillIds[${j}]`, errors);
-      }
+    checkNonNegativeNumber(mob.baseHp ?? mob.maxHp, `mobs[${i}].baseHp`, 'baseHp', errors, { min: 1 });
+    checkNonNegativeNumber(mob.baseAtk ?? mob.attack, `mobs[${i}].baseAtk`, 'baseAtk', errors, { min: 0 });
+    checkNonNegativeNumber(mob.baseDef, `mobs[${i}].baseDef`, 'baseDef', errors, { min: 0 });
+    checkNonNegativeNumber(mob.moveSpeed, `mobs[${i}].moveSpeed`, 'moveSpeed', errors, { min: 0 });
+    const mobSkills = Array.isArray(mob.availableSkillIds) ? mob.availableSkillIds : Array.isArray(mob.skillIds) ? mob.skillIds : [];
+    for (let j = 0; j < mobSkills.length; j++) {
+      checkRef(mobSkills[j], skillIds, 'skillId', `mobs[${i}].availableSkillIds[${j}]`, errors);
     }
   }
 
   for (let i = 0; i < bosses.length; i++) {
     const boss = bosses[i];
-    checkRef(boss.skinId, skinIds, 'skinId', `bosses[${i}].skinId`, errors);
+    if (boss.name !== undefined && !isValidLocalizedText(boss.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `bosses[${i}].name`,
+        message: `Boss "${boss.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    checkRef(boss.defaultSkinId ?? boss.skinId, skinIds, 'skinId', `bosses[${i}].defaultSkinId`, errors);
     checkRef(boss.lootTableId, lootTableIds, 'lootTableId', `bosses[${i}].lootTableId`, errors);
-    checkNonNegativeNumber(boss.maxHp, `bosses[${i}].maxHp`, 'maxHp', errors, { min: 1 });
-    checkNonNegativeNumber(boss.attack, `bosses[${i}].attack`, 'attack', errors, { min: 0 });
-    if (Array.isArray(boss.skillIds)) {
-      for (let j = 0; j < boss.skillIds.length; j++) {
-        checkRef(boss.skillIds[j], skillIds, 'skillId', `bosses[${i}].skillIds[${j}]`, errors);
+    checkNonNegativeNumber(boss.baseHp ?? boss.maxHp, `bosses[${i}].baseHp`, 'baseHp', errors, { min: 1 });
+    checkNonNegativeNumber(boss.baseAtk ?? boss.attack, `bosses[${i}].baseAtk`, 'baseAtk', errors, { min: 0 });
+    const bossSkills = Array.isArray(boss.availableSkillIds) ? boss.availableSkillIds : Array.isArray(boss.skillIds) ? boss.skillIds : [];
+    for (let j = 0; j < bossSkills.length; j++) {
+      checkRef(bossSkills[j], skillIds, 'skillId', `bosses[${i}].availableSkillIds[${j}]`, errors);
+    }
+    if (Array.isArray(boss.phasesConfig)) {
+      for (let pIdx = 0; pIdx < boss.phasesConfig.length; pIdx++) {
+        const ph = boss.phasesConfig[pIdx];
+        if (Array.isArray(ph?.skills)) {
+          for (let j = 0; j < ph.skills.length; j++) {
+            const sc = ph.skills[j];
+            if (sc?.skillId && skillIds.size > 0) {
+              checkRef(sc.skillId, skillIds, 'skillId', `bosses[${i}].phasesConfig[${pIdx}].skills[${j}].skillId`, errors);
+            }
+          }
+        }
       }
     }
     if (boss.zoneId) {
@@ -669,13 +781,9 @@ export function validateWorldDraft(draft) {
           path: `bosses[${i}].zoneId`,
           message: `Boss "${boss.id}" tham chiếu zoneId="${boss.zoneId}" không tồn tại.`,
         });
-      } else if (
-        Array.isArray(parentZone.polygon) &&
-        parentZone.polygon.length >= 3 &&
-        (boss.arenaCenter || boss.position)
-      ) {
+      } else if (boss.arenaCenter || boss.position) {
         const pt = boss.arenaCenter ?? boss.position;
-        if (!isPointInPolygon(pt, parentZone.polygon)) {
+        if (!isPointInZone(pt, parentZone)) {
           errors.push({
             code: 'BOSS_ARENA_OUTSIDE_ZONE',
             path: `bosses[${i}].arenaCenter`,
@@ -697,24 +805,36 @@ export function validateWorldDraft(draft) {
           path: `npcs[${i}].zoneId`,
           message: `NPC "${npc.id}" tham chiếu zoneId="${npc.zoneId}" không tồn tại.`,
         });
-      } else if (Array.isArray(parentZone.polygon) && parentZone.polygon.length >= 3 && npc.position) {
-        if (!isPointInPolygon(npc.position, parentZone.polygon)) {
-          errors.push({
-            code: 'NPC_OUTSIDE_ZONE',
-            path: `npcs[${i}].position`,
-            message: `NPC tĩnh "${npc.id}" nằm ngoài biên Zone cha "${npc.zoneId}".`,
-          });
-        }
+      } else if (npc.position && !isPointInZone(npc.position, parentZone)) {
+        errors.push({
+          code: 'NPC_OUTSIDE_ZONE',
+          path: `npcs[${i}].position`,
+          message: `NPC tĩnh "${npc.id}" nằm ngoài biên Zone cha "${npc.zoneId}".`,
+        });
       }
     }
   }
 
-  // 7. Validate Portals (FIXED_DESTINATION targets must exist)
+  // 7. Validate Portals (FIXED_DESTINATION targets must exist + zoneId ref)
   for (let i = 0; i < portals.length; i++) {
     const portal = portals[i];
+    if (portal.name !== undefined && !isValidLocalizedText(portal.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `portals[${i}].name`,
+        message: `Portal "${portal.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
     checkRef(portal.skinId, skinIds, 'skinId', `portals[${i}].skinId`, errors);
     checkRef(portal.idleVfxId, vfxIds, 'vfxId', `portals[${i}].idleVfxId`, errors);
     checkRef(portal.activateVfxId, vfxIds, 'vfxId', `portals[${i}].activateVfxId`, errors);
+    if (portal.zoneId && zoneMap.size > 0 && !zoneMap.has(String(portal.zoneId))) {
+      errors.push({
+        code: 'BROKEN_REFERENCE',
+        path: `portals[${i}].zoneId`,
+        message: `Portal "${portal.id}" tham chiếu zoneId="${portal.zoneId}" không tồn tại.`,
+      });
+    }
     const mode = portal.teleportMode ?? portal.mode;
     if (mode === 'FIXED_DESTINATION') {
       const targetMapId = portal.destMapId ?? portal.targetMapId ?? portal.destination?.mapId;

@@ -138,7 +138,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     if (existingPos) existingPos.copy(posRef.current);
     else gameRefs.bossPositions.set(bossId, posRef.current.clone());
     gameRefs.bossYaws.set(bossId, 0);
-    if (bossId === 'boss-1') {
+    if (useGameStore.getState().bosses[0]?.id === bossId) {
       gameRefs.bossPosition.copy(posRef.current);
       gameRefs.bossYaw = 0;
     }
@@ -173,7 +173,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
         mapPos.copy(pos);
       }
       gameRefs.bossYaws.set(bossId, yawRef.current);
-      if (bossId === 'boss-1') {
+      if (store.bosses[0]?.id === bossId) {
         gameRefs.bossPosition.copy(pos);
         gameRefs.bossYaw = yawRef.current;
       }
@@ -281,7 +281,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
         pos.z += kb.z * dt;
         kb.x = THREE.MathUtils.damp(kb.x, 0, 8, dt);
         kb.z = THREE.MathUtils.damp(kb.z, 0, 8, dt);
-        if (bossId === 'boss-1') gameRefs.bossKnockback.copy(kb);
+        if (store.bosses[0]?.id === bossId) gameRefs.bossKnockback.copy(kb);
       }
 
       const nearest = getNearestLivingPlayer(pos.x, pos.z, store.gameOver || store.isSpectating, {

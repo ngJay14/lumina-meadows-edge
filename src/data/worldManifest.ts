@@ -231,6 +231,123 @@ export interface LootTableDefinition {
   updatedAt?: string;
 }
 
+export interface ChestDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  rarity: 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
+  skinId: string | null;
+  idleVfxId: string | null;
+  openVfxId: string | null;
+  openAnimationClip: string;
+  despawnAfterOpenSec: number;
+  updatedAt?: string;
+}
+
+export interface PortalDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  skinId: string | null;
+  idleVfxId: string | null;
+  activateVfxId: string | null;
+  teleportMode: 'FIXED_DESTINATION' | 'WAYPOINT_NETWORK';
+  destMapId: string | null;
+  destX: number;
+  destZ: number;
+  unlockedByDefault: boolean;
+  zoneId: string | null;
+  posX: number;
+  posZ: number;
+  updatedAt?: string;
+}
+
+export interface EntitySkillConfigEntry {
+  skillId: string;
+  overrideDescI18n?: LocalizedText;
+  weight?: number;
+  damage?: number;
+  cooldownOverrideMs?: number;
+}
+
+export interface MobDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  lore: LocalizedText;
+  defaultSkinId: string | null;
+  baseHp: number;
+  baseAtk: number;
+  baseDef: number;
+  moveSpeed: number;
+  aggroRadius: number;
+  leashRadius: number;
+  colliderConfig: Record<string, unknown>;
+  defaultBehavior: string;
+  availableSkillIds: string[];
+  expReward: number;
+  updatedAt?: string;
+}
+
+export interface ZoneMobSpawnDefinition {
+  id: string;
+  zoneId: string;
+  mobId: string;
+  skinId: string | null;
+  overrideName: LocalizedText | null;
+  overrideDescription: LocalizedText | null;
+  overrideLore: LocalizedText | null;
+  levelMin: number;
+  levelMax: number;
+  hp: number | null;
+  baseDamage: number | null;
+  spawnCount: number;
+  respawnSec: number;
+  spawnAreaPolygon: PolygonPoint2D[];
+  skillsConfig: EntitySkillConfigEntry[];
+  rewardMode: 'DIRECT_DROP' | 'CHEST_SPAWN';
+  lootTableId: string | null;
+  chestId: string | null;
+  updatedAt?: string;
+}
+
+export interface BossPhaseConfig {
+  phase: number;
+  hpThresholdPct: number;
+  animationClip?: string;
+  speedMultiplier?: number;
+  damageMultiplier?: number;
+  skills?: EntitySkillConfigEntry[];
+}
+
+export interface BossDefinition extends MobDefinition {
+  phasesConfig: BossPhaseConfig[];
+}
+
+export interface ZoneBossPlacementDefinition {
+  id: string;
+  zoneId: string;
+  bossId: string;
+  skinId: string | null;
+  arenaX: number;
+  arenaZ: number;
+  arenaRadius: number;
+  overrideName: LocalizedText | null;
+  overrideDescription: LocalizedText | null;
+  overrideLore: LocalizedText | null;
+  hp: number | null;
+  baseDamage: number | null;
+  skillsConfig: EntitySkillConfigEntry[];
+  phasesOverride: BossPhaseConfig[];
+  bossRespawnSec: number | null;
+  rewardMode: 'DIRECT_DROP' | 'CHEST_SPAWN';
+  lootTableId: string | null;
+  chestId: string | null;
+  spawnPortalId: string | null;
+  updatedAt?: string;
+}
+
 export interface CompiledWorldManifest {
   schemaVersion: number;
   releaseId: number | null;
@@ -250,14 +367,14 @@ export interface CompiledWorldManifest {
   repairRules?: ItemRepairRule[];
   skills: SkillDefinition[];
   lootTables: LootTableDefinition[];
-  chests?: unknown[];
+  chests?: ChestDefinition[];
   currencies: CurrencyDefinition[];
-  mobs: unknown[];
-  zoneMobSpawns?: unknown[];
-  bosses: unknown[];
-  zoneBossPlacements?: unknown[];
+  mobs: MobDefinition[];
+  zoneMobSpawns?: ZoneMobSpawnDefinition[];
+  bosses: BossDefinition[];
+  zoneBossPlacements?: ZoneBossPlacementDefinition[];
   npcs: unknown[];
-  portals: unknown[];
+  portals: PortalDefinition[];
   propSpawns: ZoneAssetSpawnDefinition[];
 }
 
@@ -363,6 +480,38 @@ export function getManifestZoneAssetSpawns(): ZoneAssetSpawnDefinition[] {
     return currentState.manifest!.zoneAssetSpawns!;
   }
   return Array.isArray(currentState.manifest?.propSpawns) ? currentState.manifest!.propSpawns : [];
+}
+
+export function getManifestSkills(): SkillDefinition[] {
+  return Array.isArray(currentState.manifest?.skills) ? currentState.manifest!.skills : [];
+}
+
+export function getManifestLootTables(): LootTableDefinition[] {
+  return Array.isArray(currentState.manifest?.lootTables) ? currentState.manifest!.lootTables : [];
+}
+
+export function getManifestChests(): ChestDefinition[] {
+  return Array.isArray(currentState.manifest?.chests) ? currentState.manifest!.chests! : [];
+}
+
+export function getManifestPortals(): PortalDefinition[] {
+  return Array.isArray(currentState.manifest?.portals) ? currentState.manifest!.portals : [];
+}
+
+export function getManifestMobs(): MobDefinition[] {
+  return Array.isArray(currentState.manifest?.mobs) ? currentState.manifest!.mobs : [];
+}
+
+export function getManifestZoneMobSpawns(): ZoneMobSpawnDefinition[] {
+  return Array.isArray(currentState.manifest?.zoneMobSpawns) ? currentState.manifest!.zoneMobSpawns! : [];
+}
+
+export function getManifestBosses(): BossDefinition[] {
+  return Array.isArray(currentState.manifest?.bosses) ? currentState.manifest!.bosses : [];
+}
+
+export function getManifestZoneBossPlacements(): ZoneBossPlacementDefinition[] {
+  return Array.isArray(currentState.manifest?.zoneBossPlacements) ? currentState.manifest!.zoneBossPlacements! : [];
 }
 
 export function subscribeWorldManifest(

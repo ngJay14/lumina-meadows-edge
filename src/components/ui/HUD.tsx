@@ -84,7 +84,8 @@ import {
   ZONE_LABELS_I18N,
 } from '../../i18n/translations';
 import { toggleFullscreen, useMobileEnv } from '../../utils/mobile';
-import { isFogCellRevealed } from '../../../shared/index.mjs';
+import { isFogCellRevealed, isPlayerInsideBossArena, prepareBiomeMaps, sampleBiomeAt } from '../../../shared/index.mjs';
+import { getManifestMaps } from '../../data/worldManifest';
 import { getFogOfWarState } from '../../store/useFogOfWarStore';
 
 const PVP_MINIMAP_VISION_RANGE_DAY = 26;
@@ -2433,30 +2434,23 @@ export function HUD() {
     ? 100
     : Math.max(0, Math.min(100, (player.exp / player.expToNextLevel) * 100));
 
-  // Contextual Boss HP Bar: show ONLY the awakened Boss whose arena the player is inside,
-  // or otherwise the nearest awakened undefeated Boss within 18m.
+  // Contextual Boss HP Bar (Phase 5B Co-op Cross-Map Isolation):
+  // Show ONLY the awakened Boss whose Arena (same Map + within arenaRadius) the local observer is inside.
   const obsPos =
     isSpectating && gameRefs.spectatingPlayerId
       ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)?.currentPos ?? gameRefs.playerPosition
       : gameRefs.playerPosition;
-  let contextualBoss = bosses.find(
-    (b) => b.active && !b.defeated && isPointInSpecificBossArena(obsPos.x, obsPos.z, b.arenaCenter)
-  );
-  if (!contextualBoss) {
-    let bestDist = 18;
-    for (let i = 0; i < bosses.length; i++) {
-      const b = bosses[i];
-      if (!b.active || b.defeated) continue;
-      const bp = gameRefs.bossPositions.get(b.id);
-      const bx = bp ? bp.x : b.position[0];
-      const bz = bp ? bp.z : b.position[2];
-      const d = Math.hypot(obsPos.x - bx, obsPos.z - bz);
-      if (d <= bestDist) {
-        bestDist = d;
-        contextualBoss = b;
-      }
+  const manifestMaps = getManifestMaps();
+  const localBiome = manifestMaps.length > 0 ? sampleBiomeAt(obsPos.x, obsPos.z, prepareBiomeMaps(manifestMaps as unknown as Record<string, unknown>[])) : null;
+  const localMapId = localBiome?.primaryMapId ?? 'map_meadows_edge';
+  const contextualBoss = bosses.find((b) => {
+    if (!b.active || b.defeated) return false;
+    const bMeta = b as typeof b & { mapId?: string; arenaRadius?: number };
+    if (bMeta.mapId || bMeta.arenaRadius) {
+      return isPlayerInsideBossArena(obsPos.x, obsPos.z, localMapId, bMeta, 2.5);
     }
-  }
+    return isPointInSpecificBossArena(obsPos.x, obsPos.z, b.arenaCenter);
+  });
   const bossHpPct = contextualBoss
     ? Math.max(0, Math.min(100, (contextualBoss.hp / Math.max(1, contextualBoss.maxHp)) * 100))
     : 0;

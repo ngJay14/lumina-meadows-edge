@@ -62,7 +62,7 @@ export function stepHostEnemyAi(
   enemy: EnemyEntity,
   dt: number,
   now: number,
-  t: number,
+  _t: number,
   store: GameStoreState
 ): EnemyAiRuntime {
   const rt = getOrCreateEnemyRuntime(enemy);
@@ -245,11 +245,12 @@ export function stepHostEnemyAi(
       }
       rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
 
-      if (enemy.kind === 'WISP') {
+      const isRanged = tpl.attackRange >= 6.0;
+      if (isRanged) {
         if (distToPlayer < 4.8) {
           targetVx = -dirToPlayerX * tpl.speed * 0.85;
           targetVz = -dirToPlayerZ * tpl.speed * 0.85;
-        } else if (distToPlayer > 8.6) {
+        } else if (distToPlayer > Math.max(6.5, tpl.attackRange * 0.95)) {
           targetVx = dirToPlayerX * tpl.speed;
           targetVz = dirToPlayerZ * tpl.speed;
         } else if (rt.stateTimer >= 0.45) {
@@ -257,30 +258,14 @@ export function stepHostEnemyAi(
           rt.stateTimer = 0;
           rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
         }
-      } else if (enemy.kind === 'WOLF') {
-        if (distToPlayer <= tpl.attackRange) {
-          rt.aiState = 'TELEGRAPH';
-          rt.stateTimer = 0;
-          rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
-          rt.attackHitDone = false;
-        } else {
-          const strafe = Math.sin(t * 2.4 + pos.x) * 0.28;
-          const mx = dirToPlayerX - dirToPlayerZ * strafe;
-          const mz = dirToPlayerZ + dirToPlayerX * strafe;
-          const mLen = Math.hypot(mx, mz) || 1;
-          targetVx = (mx / mLen) * tpl.speed;
-          targetVz = (mz / mLen) * tpl.speed;
-        }
+      } else if (distToPlayer <= tpl.attackRange) {
+        rt.aiState = 'TELEGRAPH';
+        rt.stateTimer = 0;
+        rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
+        rt.attackHitDone = false;
       } else {
-        if (distToPlayer <= tpl.attackRange) {
-          rt.aiState = 'TELEGRAPH';
-          rt.stateTimer = 0;
-          rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
-          rt.attackHitDone = false;
-        } else {
-          targetVx = dirToPlayerX * tpl.speed;
-          targetVz = dirToPlayerZ * tpl.speed;
-        }
+        targetVx = dirToPlayerX * tpl.speed;
+        targetVz = dirToPlayerZ * tpl.speed;
       }
       break;
     }
@@ -302,13 +287,14 @@ export function stepHostEnemyAi(
       rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
       rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
 
-      const telegraphDur = enemy.kind === 'SLIME' ? 0.45 : enemy.kind === 'WISP' ? 0.6 : 0.35;
+      const isRanged = tpl.attackRange >= 6.0;
+      const telegraphDur = isRanged ? 0.58 : 0.42;
       if (rt.stateTimer >= telegraphDur) {
         rt.aiState = 'ATTACK';
         rt.stateTimer = 0;
         rt.attackHitDone = false;
 
-        if (enemy.kind === 'WISP') {
+        if (isRanged) {
           const boltSpeed = 12.5;
           const nightDmgMult = gameRefs.isNight ? 1.25 : 1.0;
           const bolt = {
@@ -345,18 +331,15 @@ export function stepHostEnemyAi(
         break;
       }
       accelLambda = 24;
-      const isSlime = enemy.kind === 'SLIME';
-      const isWolf = enemy.kind === 'WOLF';
-      if (isSlime || isWolf) {
-        const lungeMult = isSlime ? 3.1 : 2.9;
-        const lungeSpeed = tpl.speed * lungeMult;
+      const isRanged = tpl.attackRange >= 6.0;
+      if (!isRanged) {
+        const lungeSpeed = tpl.speed * 3.0;
         targetVx = rt.attackDir.x * lungeSpeed;
         targetVz = rt.attackDir.z * lungeSpeed;
 
-        // Generous lunge hit check so dashing mobs reliably connect with both Host & Guests
-        const triggerDist = isSlime ? 1.85 : 2.05;
-        const aoeRadius = isSlime ? 2.2 : 2.45;
-        const attackDur = isSlime ? 0.28 : 0.32;
+        const triggerDist = 1.95;
+        const aoeRadius = 2.35;
+        const attackDur = 0.3;
 
         if (!rt.attackHitDone && distToPlayer < triggerDist) {
           rt.attackHitDone = true;
@@ -388,7 +371,7 @@ export function stepHostEnemyAi(
                 damage: effectiveDamage,
                 targetPlayerId: nearest.playerId !== 'LOCAL' ? nearest.playerId : undefined,
                 fromBossArena: Boolean(enemy.isMinion),
-                arenaId: enemy.isMinion ? enemy.arenaId ?? 'boss-1' : undefined,
+                arenaId: enemy.isMinion ? enemy.arenaId : undefined,
                 sourceLabel: enemy.name,
               },
               'OTHERS'
@@ -404,7 +387,7 @@ export function stepHostEnemyAi(
     }
 
     case 'COOLDOWN': {
-      const cd = enemy.kind === 'WISP' ? 1.35 : enemy.kind === 'WOLF' ? 0.9 : 1.05;
+      const cd = tpl.attackRange >= 6.0 ? 1.3 : 1.0;
       if (rt.stateTimer >= cd) {
         rt.aiState = 'CHASE';
         rt.stateTimer = 0;
