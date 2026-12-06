@@ -4,11 +4,13 @@ import { BallCollider, CuboidCollider, CylinderCollider, RigidBody } from '@reac
 import * as THREE from 'three';
 import {
   CHUNK_SIZE,
+  SpecialAssetRuntime,
   collectChunksForTier,
   getChunkTierRadius,
   spawnWorldAssetsDeterministic,
   type SpawnedAssetInstance,
 } from '../../../shared/index.mjs';
+import { spawnPooledRing } from '../../store/vfxPool';
 import {
   getWorldManifestState,
   subscribeWorldManifest,
@@ -505,6 +507,9 @@ export function ManifestChunkStreamer({
   }, [manifestState.manifest]);
 
   // Deterministic placement computed once per manifest/map/seed change
+  const specialRuntimeRef = useRef<SpecialAssetRuntime | null>(null);
+  const lastSpecialEvalRef = useRef<number>(0);
+
   const spawnedByChunk = useMemo(() => {
     const manifest = manifestState.manifest;
     if (!manifest) return new Map<string, SpawnedAssetInstance[]>();
@@ -514,7 +519,7 @@ export function ManifestChunkStreamer({
     if (zones.length === 0 || zoneAssetSpawns.length === 0) {
       return new Map<string, SpawnedAssetInstance[]>();
     }
-    const { byChunk } = spawnWorldAssetsDeterministic({
+    const { allInstances, byChunk } = spawnWorldAssetsDeterministic({
       worldSeed,
       mapId: activeMapId,
       zones,
@@ -523,8 +528,49 @@ export function ManifestChunkStreamer({
       chunkSize: CHUNK_SIZE,
       biomeMaps: (manifest.maps ?? []) as unknown as Array<Record<string, unknown>>,
     });
+    if (!specialRuntimeRef.current) {
+      specialRuntimeRef.current = new SpecialAssetRuntime(CHUNK_SIZE);
+    }
+    specialRuntimeRef.current.loadInstances(
+      allInstances as unknown as Array<Record<string, unknown>>,
+      assetDefinitions
+    );
     return byChunk;
   }, [manifestState.manifest, activeMapId, worldSeed]);
+
+  // Press F to harvest nearby RESOURCE_NODE (Solo / Client feedback + POOLED_TRIGGER animation)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'f') return;
+      const runtime = specialRuntimeRef.current;
+      if (!runtime) return;
+      const px = gameRefs.playerPosition.x;
+      const pz = gameRefs.playerPosition.z;
+      const evalRes = runtime.evaluatePlayerAt({ id: 'local', x: px, z: pz }, Date.now());
+      if (!evalRes.nearbyResourceNode) return;
+      const node = evalRes.nearbyResourceNode;
+      const lootTables = (manifestState.manifest?.lootTables ?? []) as unknown as Array<{
+        id: string;
+        entries?: Array<Record<string, unknown>>;
+      }>;
+      const harvest = runtime.harvestResourceNode(
+        { id: 'local', x: px, z: pz },
+        node.instanceId,
+        { lootTables, nowMs: Date.now() }
+      );
+      if (harvest.ok) {
+        triggerPooledAssetInstance(node.instanceId);
+        spawnPooledRing({
+          position: [px, 0.2, pz],
+          maxRadius: Math.max(1.2, node.scaledRadius),
+          color: '#facc15',
+          durationMs: 420,
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [manifestState.manifest]);
 
   // Active 64x64m chunk ring tracking & Fog of War movement reveal (zero allocations in useFrame)
   const lastCxRef = useRef<number>(Number.NaN);
@@ -556,6 +602,44 @@ export function ManifestChunkStreamer({
       lastFowXRef.current = px;
       lastFowZRef.current = pz;
       revealFogAtWorldPos(px, pz);
+    }
+
+    // Phase 5A: Evaluate Special Interactive Assets at ~10Hz (zero-alloc) & fire POOLED_TRIGGER + VFX
+    const nowMs = performance.now();
+    if (specialRuntimeRef.current && nowMs - lastSpecialEvalRef.current >= 100) {
+      lastSpecialEvalRef.current = nowMs;
+      const saRes = specialRuntimeRef.current.evaluatePlayerAt(
+        { id: 'local', x: px, z: pz },
+        Date.now()
+      );
+      for (let i = 0; i < saRes.triggeredEvents.length; i++) {
+        const ev = saRes.triggeredEvents[i];
+        const instId = String(ev.instanceId || '');
+        if (instId) triggerPooledAssetInstance(instId);
+        if (
+          ev.triggerVfxId ||
+          ev.effectType === 'BOUNCE_PAD' ||
+          ev.effectType === 'HEAL_REST' ||
+          ev.effectType === 'PERIODIC_HAZARD'
+        ) {
+          const color =
+            ev.effectType === 'HEAL_REST'
+              ? '#34d399'
+              : ev.effectType === 'SPEED_BOOST'
+                ? '#38bdf8'
+                : ev.effectType === 'BOUNCE_PAD'
+                  ? '#f472b6'
+                  : ev.effectType === 'PUZZLE_TRIGGER'
+                    ? '#facc15'
+                    : '#ef4444';
+          spawnPooledRing({
+            position: [px, 0.18, pz],
+            maxRadius: Number(ev.scaledRadius || 1.6),
+            color,
+            durationMs: 380,
+          });
+        }
+      }
     }
 
     const cx = Math.floor(px / CHUNK_SIZE);

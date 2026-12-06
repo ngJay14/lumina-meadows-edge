@@ -6,3 +6,5 @@ export * from './inventory.mjs';
 export * from './assetSpawner.mjs';
 export * from './biomeSampler.mjs';
 export * from './fogOfWar.mjs';
+export * from './skillExecutor.mjs';
+export * from './specialAssets.mjs';

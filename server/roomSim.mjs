@@ -17,6 +17,15 @@ import {
   STAMINA_RECONCILE_DRIFT_THRESHOLD,
 } from '../shared/stamina.mjs';
 import { deductDurability } from '../shared/inventory.mjs';
+import {
+  CHUNK_SIZE,
+  SpatialGridHash,
+  computeUnionAoiChunks,
+  worldToChunkKey,
+} from '../shared/spatialGrid.mjs';
+import { SkillExecutor } from '../shared/skillExecutor.mjs';
+import { SpecialAssetRuntime } from '../shared/specialAssets.mjs';
+import { spawnWorldAssetsDeterministic } from '../shared/assetSpawner.mjs';
 
 const SIM_TICK_MS = 50; // 20 Hz fixed simulation tick
 const SHRINE_RADIUS = 12.0;
@@ -378,6 +387,279 @@ export class RoomSimulation {
     this.lastSyncedEnemyState = new Map();
     this.lastSyncedBossState = new Map();
     this.rosterDirty = true;
+
+    // Phase 5A: Active-Chunk Hibernation (64x64m) & O(1) Spatial Grid Hash (zero-alloc scratch buffers)
+    this.aoiChunkRadius = Number.isInteger(room.aoiChunkRadius) ? Math.max(0, room.aoiChunkRadius) : 1;
+    this.enemyGrid = new SpatialGridHash(CHUNK_SIZE);
+    this.bossGrid = new SpatialGridHash(CHUNK_SIZE);
+    this.playerGrid = new SpatialGridHash(CHUNK_SIZE);
+    this._enemyById = new Map();
+    this._bossById = new Map();
+    this._activeChunks = new Set();
+    this._activeEnemyIds = [];
+    this._activeBossIds = [];
+    this._eTuplesScratch = [];
+    this._bTuplesScratch = [];
+    this._filteredEnemiesScratch = [];
+    this._queryIdsScratch = [];
+    this.hibernationMetrics = {
+      aiTicksByChunk: new Map(),
+      broadcastBytesByChunk: new Map(),
+      totalActiveAiTicks: 0,
+      totalHibernatedSkipped: 0,
+      lastActiveChunkCount: 0,
+    };
+    this.rebuildSpatialGrids();
+
+    // Phase 5A: Data-driven SkillExecutor & Special Interactive Assets runtime
+    this.skillExecutor = new SkillExecutor();
+    this.specialAssets = new SpecialAssetRuntime(CHUNK_SIZE);
+    this.loadSpecialAssetsFromManifest(room?.pinnedManifest || null);
+  }
+
+  loadSpecialAssetsFromManifest(manifest) {
+    if (!manifest || !Array.isArray(manifest.assetDefinitions) || !Array.isArray(manifest.zoneAssetSpawns)) {
+      return;
+    }
+    const { allInstances } = spawnWorldAssetsDeterministic({
+      worldSeed: manifest?.globalBalance?.worldSeed || 'lumina-meadows-edge-v1',
+      zones: Array.isArray(manifest.zones) ? manifest.zones : [],
+      assetDefinitions: manifest.assetDefinitions,
+      zoneAssetSpawns: manifest.zoneAssetSpawns,
+      chunkSize: CHUNK_SIZE,
+      biomeMaps: Array.isArray(manifest.maps) && manifest.maps.length >= 2 ? manifest.maps : null,
+    });
+    this.specialAssets.loadInstances(allInstances, manifest.assetDefinitions);
+  }
+
+  notifyPlayerAttackAction(playerId, nowMs = Date.now()) {
+    const p = this.room.players.get(playerId);
+    const revealSec = Number(p?.stealthRevealSec || 2.5);
+    const until = this.specialAssets.notifyPlayerAttack(playerId, nowMs, revealSec);
+    if (p) {
+      p.inStealth = false;
+      p.stealthRevealedUntil = until;
+    }
+    return until;
+  }
+
+  harvestSpecialResourceNode(playerId, instanceId, nowMs = Date.now()) {
+    const p = this.room.players.get(playerId);
+    if (!p || p.alive === false) return { ok: false, reason: 'PLAYER_NOT_ALIVE' };
+    const lootTables = Array.isArray(this.room?.pinnedManifest?.lootTables)
+      ? this.room.pinnedManifest.lootTables
+      : [];
+    const res = this.specialAssets.harvestResourceNode(
+      { id: p.id, x: p.x || 0, z: p.z || 0, level: p.level || 1 },
+      instanceId,
+      { lootTables, nowMs }
+    );
+    if (res.ok && Array.isArray(res.rewards)) {
+      // Spawn Shared FFA world drops for harvested rewards
+      for (let i = 0; i < res.rewards.length; i++) {
+        const rw = res.rewards[i];
+        this.spawnPlayerDrop(playerId, {
+          x: res.position[0],
+          z: res.position[1],
+          type: rw.rewardType === 'CURRENCY' ? 'EMBER' : 'ITEM',
+          itemId: rw.refId,
+          qty: rw.qty,
+        });
+      }
+      this.cb.broadcastRoom(this.room, {
+        type: 'GAME_EVENT',
+        senderId: 'SERVER',
+        event: 'SPECIAL_ASSET_TRIGGERED',
+        payload: {
+          effectType: 'RESOURCE_NODE',
+          instanceId: res.instanceId,
+          playerId,
+          remainingCharges: res.remainingCharges,
+          triggerVfxId: res.triggerVfxId,
+        },
+      });
+    }
+    return res;
+  }
+
+  executeDataDrivenSkill(casterId, skillIdOrDef, { targetPos = null, dirX = 0, dirZ = 1, casterScale = null, nowMs = Date.now(), immediateResolve = false } = {}) {
+    let skillDef = typeof skillIdOrDef === 'object' && skillIdOrDef ? skillIdOrDef : null;
+    if (!skillDef && typeof skillIdOrDef === 'string') {
+      const manifestSkills = Array.isArray(this.room?.pinnedManifest?.skills) ? this.room.pinnedManifest.skills : [];
+      skillDef = manifestSkills.find((s) => String(s.id) === skillIdOrDef) || null;
+    }
+    if (!skillDef) return { ok: false, reason: 'SKILL_NOT_FOUND' };
+
+    const playerCaster = this.room.players.get(casterId);
+    const enemyCaster = !playerCaster ? this._enemyById.get(casterId) : null;
+    const bossCaster = !playerCaster && !enemyCaster ? this._bossById.get(casterId) : null;
+    const rawCaster = playerCaster || enemyCaster || bossCaster;
+    if (!rawCaster) return { ok: false, reason: 'CASTER_NOT_FOUND' };
+
+    const caster = {
+      id: rawCaster.id,
+      x: Number(rawCaster.x || 0),
+      z: Number(rawCaster.z || 0),
+      scale: Number(casterScale ?? rawCaster.scale ?? 1),
+      attack: Number(rawCaster.attack ?? rawCaster.baseAtk ?? 15),
+      team: playerCaster ? (this.mode === 'PVP' ? `p:${playerCaster.id}` : 'PLAYERS') : 'HOSTILE',
+      alive: rawCaster.alive !== false && rawCaster.state !== 'DEAD',
+    };
+
+    const queryR = Math.max(4, (Number(skillDef.rangeM ?? skillDef.range_m ?? 4) + Number(skillDef.areaRadiusM ?? skillDef.area_radius_m ?? 4)) * Math.max(1, caster.scale));
+    const candidates = this._collectSkillCandidates(caster.x, caster.z, queryR);
+    const staminaEntry = playerCaster ? this.playerStamina.get(casterId) : null;
+
+    const result = this.skillExecutor.beginCast({
+      skill: skillDef,
+      caster,
+      targetPos,
+      dirX,
+      dirZ,
+      candidates,
+      staminaState: staminaEntry?.state || null,
+      nowMs,
+      immediateResolve,
+    });
+
+    if (result.ok) {
+      if (playerCaster) {
+        this.notifyPlayerAttackAction(casterId, nowMs);
+      }
+      if (result.phase === 'CASTING') {
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'SKILL_TELEGRAPH',
+          payload: {
+            casterId,
+            skillId: result.skillId,
+            deliveryType: result.deliveryType,
+            telegraph: result.telegraph,
+            vfx: result.vfx,
+            animationSlotKey: result.animationSlotKey,
+          },
+        });
+      } else {
+        this._applySkillResolution(caster, result);
+      }
+    }
+    return result;
+  }
+
+  _collectSkillCandidates(cx, cz, radius) {
+    const out = [];
+    this.enemyGrid.queryRadius(cx, cz, radius, this._queryIdsScratch);
+    for (let i = 0; i < this._queryIdsScratch.length; i++) {
+      const e = this._enemyById.get(this._queryIdsScratch[i]);
+      if (e && e.state !== 'DEAD') {
+        out.push({ id: e.id, x: e.x, z: e.z, radius: 0.65 * (e.scale || 1), team: 'HOSTILE', alive: true });
+      }
+    }
+    this.bossGrid.queryRadius(cx, cz, radius, this._queryIdsScratch);
+    for (let i = 0; i < this._queryIdsScratch.length; i++) {
+      const b = this._bossById.get(this._queryIdsScratch[i]);
+      if (b && b.active && !b.defeated) {
+        out.push({ id: b.id, x: b.x, z: b.z, radius: 1.5 * (b.scale || 1), team: 'HOSTILE', alive: true });
+      }
+    }
+    this.playerGrid.queryRadius(cx, cz, radius, this._queryIdsScratch);
+    for (let i = 0; i < this._queryIdsScratch.length; i++) {
+      const p = this.room.players.get(this._queryIdsScratch[i]);
+      if (p && p.alive !== false && p.hp > 0) {
+        out.push({
+          id: p.id,
+          x: Number(p.x || 0),
+          z: Number(p.z || 0),
+          radius: 0.55,
+          team: this.mode === 'PVP' ? `p:${p.id}` : 'PLAYERS',
+          alive: true,
+        });
+      }
+    }
+    return out;
+  }
+
+  _applySkillResolution(caster, result) {
+    if (!result || !result.ok) return;
+    if (Array.isArray(result.hits)) {
+      for (let i = 0; i < result.hits.length; i++) {
+        const hit = result.hits[i];
+        if (hit.damage > 0) {
+          if (this._enemyById.has(hit.targetId)) {
+            this.applyEnemyDamage(hit.targetId, hit.damage, false, null, 0, caster.id);
+          } else if (this._bossById.has(hit.targetId)) {
+            this.applyBossDamage(hit.targetId, hit.damage, false, null, caster.id);
+          }
+        }
+      }
+    }
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'SKILL_RESOLVED',
+      payload: {
+        casterId: caster.id,
+        skillId: result.skillId,
+        deliveryType: result.deliveryType,
+        effectiveAreaRadiusM: result.effectiveAreaRadiusM,
+        effectiveRangeM: result.effectiveRangeM,
+        scaleFactor: result.scaleFactor,
+        origin: result.origin,
+        targetPos: result.targetPos,
+        dir: result.dir,
+        vfx: result.vfx,
+        animationSlotKey: result.animationSlotKey,
+        hitCount: result.hits?.length || 0,
+      },
+    });
+  }
+
+  rebuildSpatialGrids() {
+    this.enemyGrid.clear();
+    this.bossGrid.clear();
+    this._enemyById.clear();
+    this._bossById.clear();
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e) continue;
+      this._enemyById.set(e.id, e);
+      this.enemyGrid.upsert(e.id, e.x, e.z);
+    }
+    for (let i = 0; i < this.bosses.length; i++) {
+      const b = this.bosses[i];
+      if (!b) continue;
+      this._bossById.set(b.id, b);
+      this.bossGrid.upsert(b.id, b.x, b.z);
+    }
+  }
+
+  registerEnemy(enemy) {
+    if (!enemy || !enemy.id) return;
+    if (!this._enemyById.has(enemy.id)) {
+      this.enemies.push(enemy);
+    }
+    this._enemyById.set(enemy.id, enemy);
+    this.enemyGrid.upsert(enemy.id, enemy.x, enemy.z);
+  }
+
+  resetHibernationMetrics() {
+    this.hibernationMetrics.aiTicksByChunk.clear();
+    this.hibernationMetrics.broadcastBytesByChunk.clear();
+    this.hibernationMetrics.totalActiveAiTicks = 0;
+    this.hibernationMetrics.totalHibernatedSkipped = 0;
+    this.hibernationMetrics.lastActiveChunkCount = 0;
+  }
+
+  getHibernationMetrics() {
+    return {
+      aiTicksByChunk: Object.fromEntries(this.hibernationMetrics.aiTicksByChunk.entries()),
+      broadcastBytesByChunk: Object.fromEntries(this.hibernationMetrics.broadcastBytesByChunk.entries()),
+      totalActiveAiTicks: this.hibernationMetrics.totalActiveAiTicks,
+      totalHibernatedSkipped: this.hibernationMetrics.totalHibernatedSkipped,
+      lastActiveChunkCount: this.hibernationMetrics.lastActiveChunkCount,
+      activeChunks: Array.from(this._activeChunks),
+    };
   }
 
   getWorldDropDespawnSec() {
@@ -881,6 +1163,49 @@ export class RoomSimulation {
           isStunnedOrKnockedBack: stunned,
         });
       }
+
+      // Phase 5A: Evaluate Special Interactive Assets around living players
+      if (p.alive !== false && p.hp > 0 && this.specialAssets.instances.size > 0) {
+        const saRes = this.specialAssets.evaluatePlayerAt(
+          { id: p.id, x: typeof p.x === 'number' ? p.x : 0, z: typeof p.z === 'number' ? p.z : 29, level: p.level || 1 },
+          now
+        );
+        p.inStealth = saRes.inStealth;
+        p.stealthRevealSec = saRes.stealthRevealSec;
+        p.specialSpeedMult = saRes.speedMultiplier;
+        for (let ei = 0; ei < saRes.triggeredEvents.length; ei++) {
+          const ev = saRes.triggeredEvents[ei];
+          if (ev.effectType === 'HEAL_REST' && stEntry && ev.staminaAmount > 0) {
+            stEntry.state.current = Math.min(stEntry.state.max, stEntry.state.current + ev.staminaAmount);
+          }
+          this.cb.sendToPlayer(this.room, p.id, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'SPECIAL_ASSET_EFFECT',
+            payload: ev,
+          });
+        }
+      }
+    }
+
+    // 0a. Advance data-driven SkillExecutor pending telegraph casts & active AOE_ZONEs
+    if (this.skillExecutor.pendingCasts.size > 0 || this.skillExecutor.activeZones.size > 0) {
+      const skillTick = this.skillExecutor.tick(now, {
+        getCaster: (cid) => {
+          const pl = this.room.players.get(cid);
+          if (pl) return { id: pl.id, x: pl.x || 0, z: pl.z || 0, scale: pl.scale || 1, attack: 15, team: this.mode === 'PVP' ? `p:${pl.id}` : 'PLAYERS', alive: pl.alive !== false };
+          const en = this._enemyById.get(cid);
+          if (en) return { id: en.id, x: en.x, z: en.z, scale: en.scale || 1, attack: en.attack, team: 'HOSTILE', alive: en.state !== 'DEAD' };
+          const bo = this._bossById.get(cid);
+          if (bo) return { id: bo.id, x: bo.x, z: bo.z, scale: bo.scale || 1, attack: Math.round(24 * bo.atkMult), team: 'HOSTILE', alive: bo.active && !bo.defeated };
+          return null;
+        },
+        getCandidates: (origin, sk) => this._collectSkillCandidates(origin.x, origin.z, Math.max(8, Number(sk?.rangeM || 6) + Number(sk?.areaRadiusM || 4))),
+      });
+      for (let i = 0; i < skillTick.resolvedCasts.length; i++) {
+        const rc = skillTick.resolvedCasts[i];
+        this._applySkillResolution({ id: rc.result.casterId || 'SERVER' }, rc.result);
+      }
     }
 
     // 0b. Despawn expired ground drops (world_drop_despawn_sec)
@@ -978,19 +1303,55 @@ export class RoomSimulation {
       }
     }
 
-    // 3. Step All Monsters (20Hz authoritative)
+    // 3. Phase 5A: Active-Chunk Hibernation — compute union(AOI(alivePlayers)) in O(P) zero-alloc
+    this.playerGrid.clear();
+    for (const p of this.room.players.values()) {
+      if (p && p.alive !== false && p.hp > 0 && p.playerState !== 'DEAD') {
+        this.playerGrid.upsert(p.id, typeof p.x === 'number' ? p.x : 0, typeof p.z === 'number' ? p.z : 29);
+      }
+    }
+    computeUnionAoiChunks(this.room.players.values(), this.aoiChunkRadius, CHUNK_SIZE, this._activeChunks);
+    this.hibernationMetrics.lastActiveChunkCount = this._activeChunks.size;
+
+    // Query ONLY entities located inside activeChunks (dormant chunks use 0 AI ticks & 0 CPU!)
+    this.enemyGrid.queryInChunks(this._activeChunks, this._activeEnemyIds);
+    this.bossGrid.queryInChunks(this._activeChunks, this._activeBossIds);
+
+    const skippedEnemies = Math.max(0, this.enemies.length - this._activeEnemyIds.length);
+    const skippedBosses = Math.max(0, this.bosses.length - this._activeBossIds.length);
+    this.hibernationMetrics.totalHibernatedSkipped += skippedEnemies + skippedBosses;
+
+    // Step ONLY Active-Chunk Monsters (20Hz authoritative)
     const anyBossActive = this.bosses.some((b) => b.active && !b.defeated);
     const tSec = now / 1000;
-    for (let i = 0; i < this.enemies.length; i++) {
-      this.stepEnemy(this.enemies[i], dt, now, tSec, anyBossActive);
+    for (let i = 0; i < this._activeEnemyIds.length; i++) {
+      const e = this._enemyById.get(this._activeEnemyIds[i]);
+      if (!e) continue;
+      const chunkKeyBefore = worldToChunkKey(e.x, e.z, CHUNK_SIZE);
+      this.stepEnemy(e, dt, now, tSec, anyBossActive);
+      this.enemyGrid.upsert(e.id, e.x, e.z);
+      this.hibernationMetrics.totalActiveAiTicks += 1;
+      this.hibernationMetrics.aiTicksByChunk.set(
+        chunkKeyBefore,
+        (this.hibernationMetrics.aiTicksByChunk.get(chunkKeyBefore) || 0) + 1
+      );
     }
 
-    // 4. Step All Bosses (20Hz authoritative)
-    for (let i = 0; i < this.bosses.length; i++) {
-      this.stepBoss(this.bosses[i], dt, now);
+    // 4. Step ONLY Active-Chunk Bosses (20Hz authoritative)
+    for (let i = 0; i < this._activeBossIds.length; i++) {
+      const b = this._bossById.get(this._activeBossIds[i]);
+      if (!b) continue;
+      const chunkKeyBefore = worldToChunkKey(b.x, b.z, CHUNK_SIZE);
+      this.stepBoss(b, dt, now);
+      this.bossGrid.upsert(b.id, b.x, b.z);
+      this.hibernationMetrics.totalActiveAiTicks += 1;
+      this.hibernationMetrics.aiTicksByChunk.set(
+        chunkKeyBefore,
+        (this.hibernationMetrics.aiTicksByChunk.get(chunkKeyBefore) || 0) + 1
+      );
     }
 
-    // 5. Broadcast ultra-compact 20Hz SIM_TICK packet!
+    // 5. Broadcast ultra-compact 20Hz SIM_TICK packet (active chunks only; 0 bytes for dormant chunks)
     this.broadcastSimTick(now);
   }
 
@@ -1655,7 +2016,7 @@ export class RoomSimulation {
       const kind = kinds[i];
       const tpl = ENEMY_TEMPLATES[kind];
       const scaled = computeScaledEnemyStats(kind, totalLv, this.diff);
-      this.enemies.push({
+      const minion = {
         id: uid('minion'),
         kind,
         name: tpl.name,
@@ -1690,7 +2051,8 @@ export class RoomSimulation {
         lastBurnTickAt: 0,
         isMinion: true,
         arenaId: b.id,
-      });
+      };
+      this.registerEnemy(minion);
     }
     // Force full keyframe next tick so all clients spawn the new minions immediately
     this.tickCount = 0;
@@ -2020,10 +2382,13 @@ export class RoomSimulation {
     const includeRoster = this.tickCount === 1 || this.rosterDirty;
     if (includeRoster) this.rosterDirty = false;
 
-    // Ultra-compact enemy tuples: [id, x, z, vx, vz, yaw, stateIdx, hp, maxHp, level, isHurt]
-    const eTuples = [];
-    for (let i = 0; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
+    // Phase 5A: Only inspect entities in activeChunks — dormant chunks emit 0 tuples & 0 bytes!
+    // Zero-allocation reuse of scratch arrays inside the 20Hz loop.
+    const eTuples = this._eTuplesScratch;
+    eTuples.length = 0;
+    for (let i = 0; i < this._activeEnemyIds.length; i++) {
+      const e = this._enemyById.get(this._activeEnemyIds[i]);
+      if (!e) continue;
       const stIdx = ENEMY_STATES.indexOf(e.state);
       const hurt = now < e.hurtUntil ? 1 : 0;
       const x = r2(e.x);
@@ -2037,13 +2402,22 @@ export class RoomSimulation {
         continue;
       }
       this.lastSyncedEnemyState.set(e.id, sig);
-      eTuples.push([e.id, x, z, vx, vz, yaw, stIdx >= 0 ? stIdx : 1, e.hp, e.maxHp, e.level, hurt]);
+      const tuple = [e.id, x, z, vx, vz, yaw, stIdx >= 0 ? stIdx : 1, e.hp, e.maxHp, e.level, hurt];
+      eTuples.push(tuple);
+      const ck = worldToChunkKey(e.x, e.z, CHUNK_SIZE);
+      const approxBytes = JSON.stringify(tuple).length;
+      this.hibernationMetrics.broadcastBytesByChunk.set(
+        ck,
+        (this.hibernationMetrics.broadcastBytesByChunk.get(ck) || 0) + approxBytes
+      );
     }
 
-    // Delta-compressed boss tuples: only stream bosses whose state/pos/HP/skill actually changed!
-    const bTuples = [];
-    for (let i = 0; i < this.bosses.length; i++) {
-      const b = this.bosses[i];
+    // Delta-compressed boss tuples (active chunks only)
+    const bTuples = this._bTuplesScratch;
+    bTuples.length = 0;
+    for (let i = 0; i < this._activeBossIds.length; i++) {
+      const b = this._bossById.get(this._activeBossIds[i]);
+      if (!b) continue;
       const bx = r2(b.x);
       const bz = r2(b.z);
       const bvx = r2(b.vx);
@@ -2058,7 +2432,7 @@ export class RoomSimulation {
         continue;
       }
       this.lastSyncedBossState.set(b.id, bSig);
-      bTuples.push([
+      const bTuple = [
         b.id,
         bx,
         bz,
@@ -2076,7 +2450,14 @@ export class RoomSimulation {
         r2(b.telegraphRadius),
         bHurt,
         b.mireTargets.length > 0 ? b.mireTargets : null,
-      ]);
+      ];
+      bTuples.push(bTuple);
+      const ck = worldToChunkKey(b.x, b.z, CHUNK_SIZE);
+      const approxBytes = JSON.stringify(bTuple).length;
+      this.hibernationMetrics.broadcastBytesByChunk.set(
+        ck,
+        (this.hibernationMetrics.broadcastBytesByChunk.get(ck) || 0) + approxBytes
+      );
     }
 
     const pkt = {
@@ -2120,12 +2501,13 @@ export class RoomSimulation {
     // Area of Interest (AOI, Spec A.5): on non-keyframe ticks, stream only monsters within 46m of each player!
     // Cuts 20Hz WebSocket bandwidth & client JSON parsing by 60-75% on large multiplayer maps.
     const AOI_RADIUS_SQ = 46 * 46;
+    const filteredEnemies = this._filteredEnemiesScratch;
     for (const p of this.room.players.values()) {
       const px = typeof p.x === 'number' ? p.x : 0;
       const pz = typeof p.z === 'number' ? p.z : 29;
-      let filteredEnemies = eTuples;
+      let streamEnemies = eTuples;
       if (p.alive !== false && eTuples.length > 0) {
-        filteredEnemies = [];
+        filteredEnemies.length = 0;
         for (let i = 0; i < eTuples.length; i++) {
           const row = eTuples[i];
           const dx = row[1] - px;
@@ -2134,9 +2516,10 @@ export class RoomSimulation {
             filteredEnemies.push(row);
           }
         }
+        streamEnemies = filteredEnemies;
       }
       // Skip sending empty non-keyframe packet if nothing in AOI/boss/clock/fog changed
-      if (filteredEnemies.length === 0 && bTuples.length === 0 && !pkt.dn && !pkt.fog) {
+      if (streamEnemies.length === 0 && bTuples.length === 0 && !pkt.dn && !pkt.fog) {
         continue;
       }
       this.cb.sendToPlayer(
@@ -2146,7 +2529,7 @@ export class RoomSimulation {
           type: 'SIM_TICK',
           t: now,
           kf: 0,
-          e: filteredEnemies,
+          e: streamEnemies,
           b: bTuples,
           ...(pkt.dn ? { dn: pkt.dn } : {}),
           ...(pkt.fog ? { fog: pkt.fog } : {}),

@@ -182,6 +182,55 @@ export interface ZoneAssetSpawnDefinition {
   updatedAt?: string;
 }
 
+export interface SkillDefinition {
+  id: string;
+  name: LocalizedText;
+  description: LocalizedText;
+  ownerScope: 'UNIVERSAL' | 'CHARACTER' | 'MOB' | 'BOSS' | 'WEAPON' | 'ITEM' | 'ASSET';
+  deliveryType:
+    | 'MELEE_ARC'
+    | 'PROJECTILE'
+    | 'AOE_RING'
+    | 'AOE_ZONE'
+    | 'DASH_STRIKE'
+    | 'BEAM'
+    | 'SUMMON'
+    | 'BUFF_SELF'
+    | 'DEBUFF_TARGET';
+  cooldownMs: number;
+  castTimeMs: number;
+  rangeM: number;
+  areaRadiusM: number;
+  arcDeg: number;
+  scaleWithEntity: boolean;
+  damageMultiplier: number;
+  flatDamage: number;
+  statusEffects: Array<Record<string, unknown>>;
+  staminaCostFlat: number;
+  staminaCostPerSec: number;
+  animationSlotKey: string;
+  castVfxId: string | null;
+  projectileVfxId: string | null;
+  impactVfxId: string | null;
+  telegraphConfig: Record<string, unknown>;
+  updatedAt?: string;
+}
+
+export interface LootTableDefinition {
+  id: string;
+  name: LocalizedText;
+  entries: Array<{
+    rewardType: 'ITEM' | 'CURRENCY' | 'SKIN';
+    refId: string;
+    minQty: number;
+    maxQty: number;
+    dropChance: number;
+    minMobLevel?: number;
+    maxMobLevel?: number;
+  }>;
+  updatedAt?: string;
+}
+
 export interface CompiledWorldManifest {
   schemaVersion: number;
   releaseId: number | null;
@@ -199,11 +248,14 @@ export interface CompiledWorldManifest {
   characters: CharacterDefinition[];
   items: ItemDefinition[];
   repairRules?: ItemRepairRule[];
-  skills: unknown[];
-  lootTables: unknown[];
+  skills: SkillDefinition[];
+  lootTables: LootTableDefinition[];
+  chests?: unknown[];
   currencies: CurrencyDefinition[];
   mobs: unknown[];
+  zoneMobSpawns?: unknown[];
   bosses: unknown[];
+  zoneBossPlacements?: unknown[];
   npcs: unknown[];
   portals: unknown[];
   propSpawns: ZoneAssetSpawnDefinition[];

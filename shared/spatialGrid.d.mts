@@ -45,5 +45,7 @@ export class SpatialGridHash {
   remove(id: string): boolean;
   clear(): void;
   getCell(key: string): Set<string> | undefined;
+  getEntry(id: string): { id: string; x: number; z: number; cellKey: string } | null;
+  queryInChunks(chunkKeySet: Set<string>, outIds?: string[]): string[];
   queryRadius(x: number, z: number, radius: number, outIds?: string[]): string[];
 }

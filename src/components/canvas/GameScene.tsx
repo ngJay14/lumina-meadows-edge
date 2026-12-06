@@ -6,6 +6,7 @@ import { CameraRig } from './CameraRig';
 import { WorldEnvironment } from './WorldEnvironment';
 import { ManifestChunkStreamer } from './ManifestChunkStreamer';
 import { VfxLayer } from './VfxLayer';
+import { SkillTelegraphLayer } from './SkillTelegraphLayer';
 import { NetworkSync } from './NetworkSync';
 import { ToxicFogZone } from './ToxicFogZone';
 import { Player } from '../entities/Player';
@@ -149,6 +150,7 @@ export function GameScene() {
           <LootManager />
           <ToxicFogZone />
           <VfxLayer />
+          <SkillTelegraphLayer />
           <AimTelegraph />
           <TutorialBeacon />
         </Suspense>

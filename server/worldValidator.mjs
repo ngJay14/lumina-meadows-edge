@@ -280,10 +280,13 @@ export function validateWorldDraft(draft) {
   const items = Array.isArray(draft.items) ? draft.items : [];
   const repairRules = Array.isArray(draft.repairRules) ? draft.repairRules : [];
   const lootTables = Array.isArray(draft.lootTables) ? draft.lootTables : [];
+  const chests = Array.isArray(draft.chests) ? draft.chests : [];
   const currencies = Array.isArray(draft.currencies) ? draft.currencies : [];
   const characters = Array.isArray(draft.characters) ? draft.characters : [];
   const mobs = Array.isArray(draft.mobs) ? draft.mobs : [];
+  const zoneMobSpawns = Array.isArray(draft.zoneMobSpawns) ? draft.zoneMobSpawns : [];
   const bosses = Array.isArray(draft.bosses) ? draft.bosses : [];
+  const zoneBossPlacements = Array.isArray(draft.zoneBossPlacements) ? draft.zoneBossPlacements : [];
   const npcs = Array.isArray(draft.npcs) ? draft.npcs : [];
   const portals = Array.isArray(draft.portals) ? draft.portals : [];
 
@@ -295,6 +298,10 @@ export function validateWorldDraft(draft) {
   const skillIds = new Set(skills.map((s) => String(s.id)));
   const itemIds = new Set(items.map((i) => String(i.id)));
   const lootTableIds = new Set(lootTables.map((l) => String(l.id)));
+  const chestIds = new Set(chests.map((c) => String(c.id)));
+  const mobIds = new Set(mobs.map((m) => String(m.id)));
+  const bossIds = new Set(bosses.map((b) => String(b.id)));
+  const portalIds = new Set(portals.map((p) => String(p.id)));
   const currencyIds = new Set(currencies.map((c) => String(c.id)));
 
   // 3. Validate Maps & Zones (polygons + bilingual names)
@@ -374,6 +381,9 @@ export function validateWorldDraft(draft) {
     checkRef(a.defaultSkinId, skinIds, 'skinId', `assetDefinitions[${i}].defaultSkinId`, errors);
     checkRef(a.idleVfxId, vfxIds, 'vfxId', `assetDefinitions[${i}].idleVfxId`, errors);
     checkRef(a.triggerVfxId, vfxIds, 'vfxId', `assetDefinitions[${i}].triggerVfxId`, errors);
+    if (lootTableIds.size > 0) {
+      checkRef(a.harvestLootTableId, lootTableIds, 'lootTableId', `assetDefinitions[${i}].harvestLootTableId`, errors);
+    }
   }
 
   for (let i = 0; i < zoneAssetSpawns.length; i++) {
@@ -504,23 +514,126 @@ export function validateWorldDraft(draft) {
     checkNonNegativeNumber(rr.currencyFeeAmount, `repairRules[${i}].currencyFeeAmount`, 'currencyFeeAmount', errors, { min: 0 });
   }
 
+  const validDeliveryTypes = new Set([
+    'MELEE_ARC',
+    'PROJECTILE',
+    'AOE_RING',
+    'AOE_ZONE',
+    'DASH_STRIKE',
+    'BEAM',
+    'SUMMON',
+    'BUFF_SELF',
+    'DEBUFF_TARGET',
+  ]);
+
   for (let i = 0; i < skills.length; i++) {
     const sk = skills[i];
+    if (sk.name !== undefined && !isValidLocalizedText(sk.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `skills[${i}].name`,
+        message: `Skill "${sk.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
+    const delivery = String(sk.deliveryType ?? sk.delivery_type ?? '').toUpperCase();
+    if (delivery && !validDeliveryTypes.has(delivery)) {
+      errors.push({
+        code: 'INVALID_SKILL_DELIVERY_TYPE',
+        path: `skills[${i}].deliveryType`,
+        message: `Skill "${sk.id}" có deliveryType="${delivery}" không hợp lệ.`,
+      });
+    }
     checkRef(sk.vfxId, vfxIds, 'vfxId', `skills[${i}].vfxId`, errors);
-    checkNonNegativeNumber(sk.cooldownMs, `skills[${i}].cooldownMs`, 'cooldownMs', errors, { min: 0 });
-    checkNonNegativeNumber(sk.staminaCost, `skills[${i}].staminaCost`, 'staminaCost', errors, { min: 0 });
-    checkNonNegativeNumber(sk.damageMultiplier, `skills[${i}].damageMultiplier`, 'damageMultiplier', errors, { min: 0 });
+    checkRef(sk.castVfxId ?? sk.cast_vfx_id, vfxIds, 'vfxId', `skills[${i}].castVfxId`, errors);
+    checkRef(sk.projectileVfxId ?? sk.projectile_vfx_id, vfxIds, 'vfxId', `skills[${i}].projectileVfxId`, errors);
+    checkRef(sk.impactVfxId ?? sk.impact_vfx_id, vfxIds, 'vfxId', `skills[${i}].impactVfxId`, errors);
+    checkNonNegativeNumber(sk.cooldownMs ?? sk.cooldown_ms, `skills[${i}].cooldownMs`, 'cooldownMs', errors, { min: 0 });
+    checkNonNegativeNumber(sk.castTimeMs ?? sk.cast_time_ms, `skills[${i}].castTimeMs`, 'castTimeMs', errors, { min: 0 });
+    checkNonNegativeNumber(sk.rangeM ?? sk.range_m, `skills[${i}].rangeM`, 'rangeM', errors, { min: 0 });
+    checkNonNegativeNumber(sk.areaRadiusM ?? sk.area_radius_m, `skills[${i}].areaRadiusM`, 'areaRadiusM', errors, { min: 0 });
+    checkNonNegativeNumber(sk.staminaCost ?? sk.staminaCostFlat ?? sk.stamina_cost_flat, `skills[${i}].staminaCostFlat`, 'staminaCostFlat', errors, { min: 0 });
+    checkNonNegativeNumber(sk.staminaCostPerSec ?? sk.stamina_cost_per_sec, `skills[${i}].staminaCostPerSec`, 'staminaCostPerSec', errors, { min: 0 });
+    checkNonNegativeNumber(sk.damageMultiplier ?? sk.damage_multiplier, `skills[${i}].damageMultiplier`, 'damageMultiplier', errors, { min: 0 });
+    checkNonNegativeNumber(sk.flatDamage ?? sk.flat_damage, `skills[${i}].flatDamage`, 'flatDamage', errors, { min: 0 });
   }
 
   for (let i = 0; i < lootTables.length; i++) {
     const lt = lootTables[i];
+    if (lt.name !== undefined && !isValidLocalizedText(lt.name)) {
+      errors.push({
+        code: 'INVALID_LOCALIZED_TEXT',
+        path: `lootTables[${i}].name`,
+        message: `LootTable "${lt.id}" thiếu LocalizedText song ngữ { vi, en }.`,
+      });
+    }
     const entries = Array.isArray(lt.entries) ? lt.entries : [];
     for (let j = 0; j < entries.length; j++) {
       const e = entries[j];
+      if (e.rewardType === 'ITEM' && e.refId && itemIds.size > 0) {
+        checkRef(e.refId, itemIds, 'itemId', `lootTables[${i}].entries[${j}].refId`, errors);
+      } else if (e.rewardType === 'CURRENCY' && e.refId && currencyIds.size > 0) {
+        checkRef(e.refId, currencyIds, 'currencyId', `lootTables[${i}].entries[${j}].refId`, errors);
+      } else if (e.rewardType === 'SKIN' && e.refId && skinIds.size > 0) {
+        checkRef(e.refId, skinIds, 'skinId', `lootTables[${i}].entries[${j}].refId`, errors);
+      }
       checkRef(e.itemId, itemIds, 'itemId', `lootTables[${i}].entries[${j}].itemId`, errors);
       checkRef(e.currencyId, currencyIds, 'currencyId', `lootTables[${i}].entries[${j}].currencyId`, errors);
       checkNonNegativeNumber(e.weight, `lootTables[${i}].entries[${j}].weight`, 'weight', errors, { min: 0 });
+      checkNonNegativeNumber(e.dropChance, `lootTables[${i}].entries[${j}].dropChance`, 'dropChance', errors, { min: 0 });
     }
+  }
+
+  for (let i = 0; i < chests.length; i++) {
+    const ch = chests[i];
+    checkRef(ch.skinId, skinIds, 'skinId', `chests[${i}].skinId`, errors);
+    checkRef(ch.idleVfxId, vfxIds, 'vfxId', `chests[${i}].idleVfxId`, errors);
+    checkRef(ch.openVfxId, vfxIds, 'vfxId', `chests[${i}].openVfxId`, errors);
+  }
+
+  for (let i = 0; i < zoneMobSpawns.length; i++) {
+    const sp = zoneMobSpawns[i];
+    if (sp.zoneId && zoneMap.size > 0 && !zoneMap.has(String(sp.zoneId))) {
+      errors.push({
+        code: 'BROKEN_REFERENCE',
+        path: `zoneMobSpawns[${i}].zoneId`,
+        message: `ZoneMobSpawn "${sp.id}" tham chiếu zoneId="${sp.zoneId}" không tồn tại.`,
+      });
+    }
+    if (sp.mobId && mobIds.size > 0) {
+      checkRef(sp.mobId, mobIds, 'mobId', `zoneMobSpawns[${i}].mobId`, errors);
+    }
+    checkRef(sp.skinId, skinIds, 'skinId', `zoneMobSpawns[${i}].skinId`, errors);
+    checkRef(sp.lootTableId, lootTableIds, 'lootTableId', `zoneMobSpawns[${i}].lootTableId`, errors);
+    checkRef(sp.chestId, chestIds, 'chestId', `zoneMobSpawns[${i}].chestId`, errors);
+  }
+
+  for (let i = 0; i < zoneBossPlacements.length; i++) {
+    const bp = zoneBossPlacements[i];
+    if (bp.zoneId && zoneMap.size > 0) {
+      const parentZone = zoneMap.get(String(bp.zoneId));
+      if (!parentZone) {
+        errors.push({
+          code: 'BROKEN_REFERENCE',
+          path: `zoneBossPlacements[${i}].zoneId`,
+          message: `ZoneBossPlacement "${bp.id}" tham chiếu zoneId="${bp.zoneId}" không tồn tại.`,
+        });
+      } else if (Array.isArray(parentZone.polygon) && parentZone.polygon.length >= 3) {
+        if (!isPointInPolygon([bp.arenaX, bp.arenaZ], parentZone.polygon)) {
+          errors.push({
+            code: 'BOSS_ARENA_OUTSIDE_ZONE',
+            path: `zoneBossPlacements[${i}].arenaX`,
+            message: `Đấu trường Boss "${bp.id}" nằm ngoài biên Zone cha "${bp.zoneId}".`,
+          });
+        }
+      }
+    }
+    if (bp.bossId && bossIds.size > 0) {
+      checkRef(bp.bossId, bossIds, 'bossId', `zoneBossPlacements[${i}].bossId`, errors);
+    }
+    checkRef(bp.skinId, skinIds, 'skinId', `zoneBossPlacements[${i}].skinId`, errors);
+    checkRef(bp.lootTableId, lootTableIds, 'lootTableId', `zoneBossPlacements[${i}].lootTableId`, errors);
+    checkRef(bp.chestId, chestIds, 'chestId', `zoneBossPlacements[${i}].chestId`, errors);
+    checkRef(bp.spawnPortalId, portalIds, 'portalId', `zoneBossPlacements[${i}].spawnPortalId`, errors);
   }
 
   // 6. Validate Mobs, Bosses (arena inside parent Zone) & Static NPCs (inside parent Zone)
@@ -600,12 +713,15 @@ export function validateWorldDraft(draft) {
   for (let i = 0; i < portals.length; i++) {
     const portal = portals[i];
     checkRef(portal.skinId, skinIds, 'skinId', `portals[${i}].skinId`, errors);
-    if (portal.mode === 'FIXED_DESTINATION') {
-      const targetMapId = portal.targetMapId ?? portal.destination?.mapId;
+    checkRef(portal.idleVfxId, vfxIds, 'vfxId', `portals[${i}].idleVfxId`, errors);
+    checkRef(portal.activateVfxId, vfxIds, 'vfxId', `portals[${i}].activateVfxId`, errors);
+    const mode = portal.teleportMode ?? portal.mode;
+    if (mode === 'FIXED_DESTINATION') {
+      const targetMapId = portal.destMapId ?? portal.targetMapId ?? portal.destination?.mapId;
       if (!targetMapId || !mapIds.has(String(targetMapId))) {
         errors.push({
           code: 'INVALID_PORTAL_DESTINATION',
-          path: `portals[${i}].targetMapId`,
+          path: `portals[${i}].destMapId`,
           message: `Cổng dịch chuyển "${portal.id}" kiểu FIXED_DESTINATION trỏ tới mapId="${targetMapId || ''}" không tồn tại.`,
         });
       }

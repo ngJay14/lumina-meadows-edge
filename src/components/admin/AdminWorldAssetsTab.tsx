@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type {
   AssetDefinition,
+  LootTableDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
   ZoneAssetSpawnDefinition,
@@ -12,13 +13,16 @@ import {
   deleteAdminZone,
   deleteAdminZoneSpawn,
   fetchAdminAssetDefinitions,
+  fetchAdminLootTables,
   fetchAdminMaps,
+  fetchAdminVfxList,
   fetchAdminZones,
   fetchAdminZoneSpawns,
   saveAdminAssetDefinition,
   saveAdminMap,
   saveAdminZone,
   saveAdminZoneSpawn,
+  type VfxDefinitionRecord,
 } from '../../net/adminClient';
 
 interface Props {
@@ -47,6 +51,8 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
   const [zones, setZones] = useState<WorldZoneDefinition[]>([]);
   const [assets, setAssets] = useState<AssetDefinition[]>([]);
   const [spawns, setSpawns] = useState<ZoneAssetSpawnDefinition[]>([]);
+  const [vfxList, setVfxList] = useState<VfxDefinitionRecord[]>([]);
+  const [lootTables, setLootTables] = useState<LootTableDefinition[]>([]);
 
   // Active editor states (track `isExisting` + `expectedUpdatedAt` for Optimistic Locking)
   const [editMap, setEditMap] = useState<WorldMapDefinition | null>(null);
@@ -60,6 +66,7 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
   const [editAsset, setEditAsset] = useState<AssetDefinition | null>(null);
   const [assetIsExisting, setAssetIsExisting] = useState(false);
   const [assetColliderText, setAssetColliderText] = useState('{}');
+  const [assetSpecialEffectsText, setAssetSpecialEffectsText] = useState('[]');
 
   const [editSpawn, setEditSpawn] = useState<ZoneAssetSpawnDefinition | null>(null);
   const [spawnIsExisting, setSpawnIsExisting] = useState(false);
@@ -69,16 +76,20 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
   const reloadAll = async () => {
     setLoading(true);
     setConflictMsg(null);
-    const [m, z, a, s] = await Promise.all([
+    const [m, z, a, s, vfxRes, lt] = await Promise.all([
       fetchAdminMaps(),
       fetchAdminZones(),
       fetchAdminAssetDefinitions(),
       fetchAdminZoneSpawns(),
+      fetchAdminVfxList(),
+      fetchAdminLootTables(),
     ]);
     setMaps(m);
     setZones(z);
     setAssets(a);
     setSpawns(s);
+    setVfxList(vfxRes?.vfx ?? []);
+    setLootTables(lt);
     setLoading(false);
   };
 
@@ -172,11 +183,17 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
       pushToast('err', `Collider Config JSON lỗi: ${colCfg.error || 'Phải là JSON object'}`);
       return;
     }
+    const specEffects = parseJsonSafe<Array<Record<string, unknown>>>(assetSpecialEffectsText, []);
+    if (!specEffects.ok || !Array.isArray(specEffects.value)) {
+      pushToast('err', `special_effects JSON lỗi: ${specEffects.error || 'Phải là mảng JSON'}`);
+      return;
+    }
     setConflictMsg(null);
     const res = await saveAdminAssetDefinition(
       {
         ...editAsset,
         colliderConfig: colCfg.value,
+        specialEffects: specEffects.value,
         expectedUpdatedAt: assetIsExisting ? editAsset.updatedAt ?? null : null,
       },
       assetIsExisting
@@ -196,6 +213,7 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
       setEditAsset(res.data);
       setAssetIsExisting(true);
       setAssetColliderText(JSON.stringify(res.data.colliderConfig ?? {}, null, 2));
+      setAssetSpecialEffectsText(JSON.stringify(res.data.specialEffects ?? [], null, 2));
     }
     void reloadAll();
   };
@@ -756,6 +774,7 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
                   setAssetColliderText(
                     JSON.stringify({ primitive: 'cylinder', radius: 0.5, halfHeight: 1.5, offsetY: 1.5 }, null, 2)
                   );
+                  setAssetSpecialEffectsText('[]');
                 }}
                 className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
               >
@@ -770,6 +789,7 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
                     setEditAsset({ ...a });
                     setAssetIsExisting(true);
                     setAssetColliderText(JSON.stringify(a.colliderConfig ?? {}, null, 2));
+                    setAssetSpecialEffectsText(JSON.stringify(a.specialEffects ?? [], null, 2));
                     setConflictMsg(null);
                   }}
                   className={`p-2.5 rounded-xl border cursor-pointer flex items-center justify-between gap-2 ${
@@ -900,10 +920,103 @@ export function AdminWorldAssetsTab({ pushToast }: Props) {
                     </select>
                   </label>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-stone-400">idle_vfx_id</span>
+                    <select
+                      value={editAsset.idleVfxId ?? ''}
+                      onChange={(e) =>
+                        setEditAsset({ ...editAsset, idleVfxId: e.target.value || null })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-stone-100"
+                    >
+                      <option value="">— Không —</option>
+                      {vfxList.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.nameI18n?.vi || v.id} ({v.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-stone-400">trigger_vfx_id</span>
+                    <select
+                      value={editAsset.triggerVfxId ?? ''}
+                      onChange={(e) =>
+                        setEditAsset({ ...editAsset, triggerVfxId: e.target.value || null })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-stone-100"
+                    >
+                      <option value="">— Không —</option>
+                      {vfxList.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.nameI18n?.vi || v.id} ({v.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-stone-400">harvest_loot_table_id</span>
+                    <select
+                      value={editAsset.harvestLootTableId ?? ''}
+                      onChange={(e) =>
+                        setEditAsset({ ...editAsset, harvestLootTableId: e.target.value || null })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-stone-100"
+                    >
+                      <option value="">— Không —</option>
+                      {lootTables.map((lt) => (
+                        <option key={lt.id} value={lt.id}>
+                          {lt.name?.vi || lt.id} ({lt.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-stone-400">special_effects JSON (9 loại tương tác)</span>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        ['STEALTH', { effectType: 'STEALTH', radius: 1.4, revealOnAttackSec: 2.5 }],
+                        ['SLOW', { effectType: 'SLOW', radius: 1.8, slowMultiplier: 0.55, durationMs: 1500 }],
+                        ['DAMAGE_HAZARD', { effectType: 'DAMAGE_HAZARD', radius: 1.4, damagePerTick: 8, tickIntervalMs: 800 }],
+                        ['SPEED_BOOST', { effectType: 'SPEED_BOOST', radius: 1.5, speedMultiplier: 1.45, durationMs: 4000 }],
+                        ['HEAL_REST', { effectType: 'HEAL_REST', radius: 2.0, healPerTick: 10, staminaPerTick: 15, tickIntervalMs: 1000 }],
+                        ['BOUNCE_PAD', { effectType: 'BOUNCE_PAD', radius: 1.2, impulseY: 11.5, impulseForward: 6.0, cooldownMs: 900 }],
+                        ['RESOURCE_NODE', { effectType: 'RESOURCE_NODE', radius: 1.8, charges: 3, respawnSec: 45 }],
+                        ['PUZZLE_TRIGGER', { effectType: 'PUZZLE_TRIGGER', radius: 1.4, puzzleGroup: 'meadow_ruins' }],
+                        ['PERIODIC_HAZARD', { effectType: 'PERIODIC_HAZARD', radius: 1.6, damage: 18, cycleMs: 4000, activeMs: 1500, warningMs: 700 }],
+                      ].map(([label, preset]) => (
+                        <button
+                          key={label as string}
+                          type="button"
+                          onClick={() => {
+                            const cur = parseJsonSafe<Array<Record<string, unknown>>>(assetSpecialEffectsText, []);
+                            const next = [...(Array.isArray(cur.value) ? cur.value : []), preset as Record<string, unknown>];
+                            setAssetSpecialEffectsText(JSON.stringify(next, null, 2));
+                            setEditAsset({ ...editAsset, isSpecial: true });
+                          }}
+                          className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-amber-200"
+                        >
+                          +{label as string}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={assetSpecialEffectsText}
+                    onChange={(e) => setAssetSpecialEffectsText(e.target.value)}
+                    className="w-full font-mono text-[11px] px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-amber-200"
+                  />
+                </div>
+
                 <label className="block space-y-1 text-xs">
                   <span className="text-stone-400">collider_config JSON</span>
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={assetColliderText}
                     onChange={(e) => setAssetColliderText(e.target.value)}
                     className="w-full font-mono text-[11px] px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-emerald-200"

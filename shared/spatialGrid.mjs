@@ -174,11 +174,36 @@ export class SpatialGridHash {
   }
 
   /**
+   * O(1) lookup of an entity's stored coordinates & cellKey.
+   */
+  getEntry(id) {
+    return this.entries.get(id) || null;
+  }
+
+  /**
+   * Appends all entity IDs located in any chunk key within `chunkKeySet` into `outIds` (cleared first).
+   * Reuses `outIds` for zero allocations in 20Hz simulation ticks.
+   */
+  queryInChunks(chunkKeySet, outIds = []) {
+    outIds.length = 0;
+    if (!chunkKeySet || chunkKeySet.size === 0) return outIds;
+    for (const key of chunkKeySet) {
+      const bucket = this.cells.get(key);
+      if (!bucket) continue;
+      for (const id of bucket) {
+        outIds.push(id);
+      }
+    }
+    return outIds;
+  }
+
+  /**
    * Appends entity IDs within circular `radius` of `(x, z)` into `outIds` (cleared first).
+   * Handles arbitrary chunk boundaries (positive & negative coordinates) in O(k) where k = cells touched.
    */
   queryRadius(x, z, radius, outIds = []) {
     outIds.length = 0;
-    const r = Math.max(0, radius);
+    const r = Math.max(0, Number(radius) || 0);
     const rSq = r * r;
     const minCx = Math.floor((x - r) / this.cellSize);
     const maxCx = Math.floor((x + r) / this.cellSize);

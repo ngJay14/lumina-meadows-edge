@@ -69,7 +69,11 @@ const AdminWorldAssetsTab = lazy(() =>
   import('./AdminWorldAssetsTab').then((m) => ({ default: m.AdminWorldAssetsTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'ROOMS';
+const AdminSkillsTab = lazy(() =>
+  import('./AdminSkillsTab').then((m) => ({ default: m.AdminSkillsTab }))
+);
+
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_ASSETS' | 'SKILLS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -853,6 +857,19 @@ export function AdminPage() {
           >
             <Layers className="w-4 h-4" />
             Bản đồ, Zones & Assets
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('SKILLS')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'SKILLS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            Kỹ năng (Skills)
           </button>
 
           <button
@@ -1935,6 +1952,19 @@ export function AdminPage() {
             }
           >
             <AdminWorldAssetsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3D: DATA-DRIVEN SKILLS (PHASE 5A) ================= */}
+        {activeTab === 'SKILLS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Quản lý Kỹ năng (SkillExecutor)...
+              </div>
+            }
+          >
+            <AdminSkillsTab pushToast={pushToast} />
           </Suspense>
         )}
 

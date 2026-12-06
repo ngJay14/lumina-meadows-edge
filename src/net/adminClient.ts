@@ -747,6 +747,8 @@ import type {
   CurrencyDefinition,
   ItemDefinition,
   ItemRepairRule,
+  LootTableDefinition,
+  SkillDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
   ZoneAssetSpawnDefinition,
@@ -1087,5 +1089,64 @@ export async function deleteAdminZoneSpawn(id: string): Promise<{ ok: boolean; e
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể xóa Zone Asset Spawn.' };
+  }
+}
+
+export async function fetchAdminSkills(): Promise<SkillDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/skills', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.skills) ? data.skills : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAdminSkill(
+  payload: Partial<SkillDefinition> & { expectedUpdatedAt?: string | null },
+  isUpdate = false
+): Promise<AdminMutationResult<SkillDefinition>> {
+  try {
+    const url =
+      isUpdate && payload.id
+        ? `/api/admin/skills/${encodeURIComponent(payload.id)}`
+        : '/api/admin/skills';
+    const res = await fetch(url, {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    return { ...json, status: res.status, data: json.skill };
+  } catch {
+    return { ok: false, error: 'Không thể lưu Kỹ năng.' };
+  }
+}
+
+export async function deleteAdminSkill(id: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/admin/skills/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Kỹ năng.' };
+  }
+}
+
+export async function fetchAdminLootTables(): Promise<LootTableDefinition[]> {
+  try {
+    const res = await fetch('/api/admin/loot-tables', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    return data.ok && Array.isArray(data.lootTables) ? data.lootTables : [];
+  } catch {
+    return [];
   }
 }

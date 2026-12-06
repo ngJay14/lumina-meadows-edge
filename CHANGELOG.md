@@ -2,6 +2,33 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.5.0] - 2026-12-06
+
+### Added
+- **Server Active-Chunk Hibernation & `O(1)` Spatial Grid Hash (`shared/spatialGrid.mjs`, `server/roomSim.mjs`):**
+  - Extended `SpatialGridHash` with `getEntry` and zero-allocation `queryInChunks(chunkKeySet, outIds)` for exact `O(1)` chunk and cross-boundary radius lookups.
+  - Partitioned server enemies, bosses, and living players into `64×64m` chunks in `server/roomSim.mjs`. Each 20Hz tick computes `activeChunks = union(AOI(alivePlayers))` using pre-allocated scratch buffers (zero per-tick allocations). Dormant chunks outside AOI receive `0` AI ticks and emit `0 bytes` over WebSocket, while active-chunk stationary entities retain delta-sync (`0 bytes`).
+- **100% Data-Driven `SkillExecutor` & Client Telegraphs (`shared/skillExecutor.mjs`, `shared/skillExecutor.d.mts`, `src/components/canvas/SkillTelegraphLayer.tsx`):**
+  - Implemented all 9 canonical `delivery_type`s (`MELEE_ARC`, `PROJECTILE`, `AOE_RING`, `AOE_ZONE`, `DASH_STRIKE`, `BEAM`, `SUMMON`, `BUFF_SELF`, `DEBUFF_TARGET`) with zero hardcoded skill ID/name checks.
+  - Full support for `cooldown_ms`, `cast_time_ms` + `telegraph_config`, `status_effects`, `stamina_cost_flat`/`stamina_cost_per_sec`, `animation_slot_key`, 3 VFX slots (`cast_vfx_id`, `projectile_vfx_id`, `impact_vfx_id`), and `scale_with_entity` (e.g., `2.0×` entity scale doubles effective hitbox/AOE radius).
+  - Added zero-allocation pooled 3D `SkillTelegraphLayer` mounted in `GameScene.tsx`.
+- **Special Interactive Assets Runtime (`shared/specialAssets.mjs`, `shared/specialAssets.d.mts`, `server/roomSim.mjs`, `src/components/canvas/ManifestChunkStreamer.tsx`):**
+  - Connected Deterministic Spawner & `POOLED_TRIGGER` to all 9 `effectType`s (`STEALTH` with `revealOnAttackSec` while mobs keep patrolling, `SLOW`, `DAMAGE_HAZARD`, `SPEED_BOOST`, `HEAL_REST`, `BOUNCE_PAD`, `RESOURCE_NODE` with `F` harvest via `harvest_loot_table_id` -> Shared FFA drops, `PUZZLE_TRIGGER`, `PERIODIC_HAZARD`).
+  - Automatically scales sensor radius by each instance's rolled `scale` on both Server and Client Rapier sensors, emitting `idle_vfx_id` / `trigger_vfx_id`.
+- **Skills Store & Minimal `/admin` CRUD (`server/skillsStore.mjs`, `src/components/admin/AdminSkillsTab.tsx`, `src/components/admin/AdminWorldAssetsTab.tsx`):**
+  - Added lazy-loaded responsive `/admin` Skills CRUD tab (`AdminSkillsTab.tsx`) with Optimistic Locking (`updated_at`), all 9 `delivery_type`s, 3 VFX pickers, `scale_with_entity`, `telegraph_config`, `status_effects`, and bilingual `{ vi, en }`.
+  - Upgraded `asset_definitions` form in `AdminWorldAssetsTab.tsx` to configure `special_effects` (with 9 quick presets), `idle_vfx_id`, `trigger_vfx_id`, and `harvest_loot_table_id`.
+
+### Changed
+- Integrated `skills`, `lootTables`, `chests`, `portals`, `mobs`, `zoneMobSpawns`, `bosses`, and `zoneBossPlacements` into `server/worldValidator.mjs` and `server/releaseEngine.mjs` (`world_releases.manifest_json` compilation).
+- Added `/api/admin/skills` (`GET`, `POST`, `PUT`, `DELETE`) and `/api/admin/loot-tables` (`GET`) endpoints in `server/multiplayer.mjs`.
+
+### Fixed
+- Eliminated per-tick array allocations inside `RoomSimulation.broadcastSimTick()` by reusing pre-allocated scratch buffers.
+
+### Database
+- Added strictly idempotent migration `server/migrations/0005_skills_mobs_bosses_portals.sql` creating all 8 Phase 5 tables (`skill_definitions`, `loot_tables`, `chest_definitions`, `portal_definitions`, `mob_definitions`, `zone_mob_spawns`, `boss_definitions`, `zone_boss_placements`), bilingual `{ vi, en }`, `updated_at` Optimistic Locking, foreign keys to `maps`, `zones`, `model_skins`, `vfx_definitions`, `asset_definitions.harvest_loot_table_id`, and starter seed data for all 9 skill delivery types and 9 special interactive asset types.
+
 ## [1.4.5] - 2026-12-06
 
 ### Added

@@ -84,9 +84,12 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     repairRules: Array.isArray(draft.repairRules) ? draft.repairRules : [],
     skills: Array.isArray(draft.skills) ? draft.skills : [],
     lootTables: Array.isArray(draft.lootTables) ? draft.lootTables : [],
+    chests: Array.isArray(draft.chests) ? draft.chests : [],
     currencies: Array.isArray(draft.currencies) ? draft.currencies : [],
     mobs: Array.isArray(draft.mobs) ? draft.mobs : [],
+    zoneMobSpawns: Array.isArray(draft.zoneMobSpawns) ? draft.zoneMobSpawns : [],
     bosses: Array.isArray(draft.bosses) ? draft.bosses : [],
+    zoneBossPlacements: Array.isArray(draft.zoneBossPlacements) ? draft.zoneBossPlacements : [],
     npcs: Array.isArray(draft.npcs) ? draft.npcs : [],
     portals: Array.isArray(draft.portals) ? draft.portals : [],
     propSpawns: Array.isArray(draft.zoneAssetSpawns)
@@ -112,9 +115,12 @@ export function compileManifestArtifact(draft, { versionNumber = 0, releaseId = 
     repairRules: manifest.repairRules,
     skills: manifest.skills,
     lootTables: manifest.lootTables,
+    chests: manifest.chests,
     currencies: manifest.currencies,
     mobs: manifest.mobs,
+    zoneMobSpawns: manifest.zoneMobSpawns,
     bosses: manifest.bosses,
+    zoneBossPlacements: manifest.zoneBossPlacements,
     npcs: manifest.npcs,
     portals: manifest.portals,
     propSpawns: manifest.propSpawns,
@@ -155,6 +161,14 @@ export class WorldReleaseEngine {
       getZones = async () => [],
       getAssetDefinitions = async () => [],
       getZoneAssetSpawns = async () => [],
+      getSkills = async () => [],
+      getLootTables = async () => [],
+      getChests = async () => [],
+      getPortals = async () => [],
+      getMobs = async () => [],
+      getZoneMobSpawns = async () => [],
+      getBosses = async () => [],
+      getZoneBossPlacements = async () => [],
     } = {}
   ) {
     this._getPool = typeof getPoolFn === 'function' ? getPoolFn : () => null;
@@ -169,6 +183,14 @@ export class WorldReleaseEngine {
     this._getZones = getZones;
     this._getAssetDefinitions = getAssetDefinitions;
     this._getZoneAssetSpawns = getZoneAssetSpawns;
+    this._getSkills = getSkills;
+    this._getLootTables = getLootTables;
+    this._getChests = getChests;
+    this._getPortals = getPortals;
+    this._getMobs = getMobs;
+    this._getZoneMobSpawns = getZoneMobSpawns;
+    this._getBosses = getBosses;
+    this._getZoneBossPlacements = getZoneBossPlacements;
 
     // In-memory active compiled release cache (read by Runtime & Room Pinning)
     this._activeRelease = null;
@@ -436,6 +458,14 @@ export class WorldReleaseEngine {
       zones,
       assetDefinitions,
       zoneAssetSpawns,
+      skills,
+      lootTables,
+      chests,
+      portals,
+      mobs,
+      zoneMobSpawns,
+      bosses,
+      zoneBossPlacements,
     ] = await Promise.all([
       this.getGlobalBalanceDraft(),
       Promise.resolve(this._getSkins()).catch(() => []),
@@ -448,6 +478,14 @@ export class WorldReleaseEngine {
       Promise.resolve(this._getZones()).catch(() => []),
       Promise.resolve(this._getAssetDefinitions()).catch(() => []),
       Promise.resolve(this._getZoneAssetSpawns()).catch(() => []),
+      Promise.resolve(this._getSkills()).catch(() => []),
+      Promise.resolve(this._getLootTables()).catch(() => []),
+      Promise.resolve(this._getChests()).catch(() => []),
+      Promise.resolve(this._getPortals()).catch(() => []),
+      Promise.resolve(this._getMobs()).catch(() => []),
+      Promise.resolve(this._getZoneMobSpawns()).catch(() => []),
+      Promise.resolve(this._getBosses()).catch(() => []),
+      Promise.resolve(this._getZoneBossPlacements()).catch(() => []),
     ]);
     const spawnsList = Array.isArray(zoneAssetSpawns) ? zoneAssetSpawns : [];
     return {
@@ -469,13 +507,16 @@ export class WorldReleaseEngine {
       characters: Array.isArray(characters) ? characters : [],
       items: Array.isArray(items) ? items : [],
       repairRules: Array.isArray(repairRules) ? repairRules : [],
-      skills: [],
-      lootTables: [],
+      skills: Array.isArray(skills) ? skills : [],
+      lootTables: Array.isArray(lootTables) ? lootTables : [],
+      chests: Array.isArray(chests) ? chests : [],
       currencies: Array.isArray(currencies) ? currencies : [],
-      mobs: [],
-      bosses: [],
+      mobs: Array.isArray(mobs) ? mobs : [],
+      zoneMobSpawns: Array.isArray(zoneMobSpawns) ? zoneMobSpawns : [],
+      bosses: Array.isArray(bosses) ? bosses : [],
+      zoneBossPlacements: Array.isArray(zoneBossPlacements) ? zoneBossPlacements : [],
       npcs: [],
-      portals: [],
+      portals: Array.isArray(portals) ? portals : [],
       propSpawns: spawnsList,
       ...(draftOverrides && typeof draftOverrides === 'object' ? draftOverrides : {}),
     };

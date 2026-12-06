@@ -29,6 +29,7 @@ import {
   getPlayerOpenWorldSaves,
   characterItemsStore,
   worldMapStore,
+  skillsStore,
   getPlayerProfile,
   getRecentMatches,
   getUserBySessionToken,
@@ -2067,6 +2068,65 @@ export function startMultiplayerServer(port = PORT) {
         adminId: admin.username || admin.displayName || 'admin',
       });
       sendHttpJson(res, result.ok ? 200 : result.status || 404, result);
+      return;
+    }
+
+    // --- Phase 5A: Skills & Loot Tables Admin CRUD ---
+    if (pathname === '/api/admin/skills' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const skills = await skillsStore.listSkills();
+      sendHttpJson(res, 200, { ok: true, skills });
+      return;
+    }
+    if (pathname === '/api/admin/skills' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await skillsStore.upsertSkill(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+          expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    const skillIdMatch = pathname.match(/^\/api\/admin\/skills\/([a-zA-Z0-9_-]{1,64})$/);
+    if (skillIdMatch && req.method === 'PUT') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await skillsStore.upsertSkill(
+          { ...body, id: skillIdMatch[1] },
+          {
+            adminId: admin.username || admin.displayName || 'admin',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? body.updatedAt ?? null,
+          }
+        );
+        sendHttpJson(res, result.ok ? 200 : result.code === 'OPTIMISTIC_LOCK_CONFLICT' ? 409 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+    if (skillIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await skillsStore.deleteSkill(skillIdMatch[1], {
+        adminId: admin.username || admin.displayName || 'admin',
+      });
+      sendHttpJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+    if (pathname === '/api/admin/loot-tables' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const lootTables = await skillsStore.listLootTables();
+      sendHttpJson(res, 200, { ok: true, lootTables });
       return;
     }
 
