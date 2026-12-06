@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Phase3HudWidgets } from './Phase3HudWidgets';
+import { KEYBINDS, getKeybindLabel, getKeybindName, matchesKeybind } from '../../data/keybinds';
 import {
   AlertTriangle,
   Backpack,
@@ -1001,7 +1002,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyM') {
+      if (matchesKeybind('WORLD_MAP', e.code)) {
         setExpanded((v) => {
           const next = !v;
           if (!next) setSelectedPoi(null);
@@ -1124,7 +1125,11 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
               setExpanded(true);
               setSelectedPoi(null);
             }}
-            title={tr(language, 'Nhấn để mở bản đồ lớn [M]', 'Click to expand map [M]')}
+            title={tr(
+              language,
+              `Nhấn để mở bản đồ lớn [${KEYBINDS.WORLD_MAP.label}]`,
+              `Click to expand map [${KEYBINDS.WORLD_MAP.label}]`
+            )}
             className="block cursor-pointer"
           />
           <div className="absolute top-1 right-1 text-[8px] font-extrabold text-amber-200/80 bg-stone-950/60 px-1 rounded pointer-events-none">
@@ -1174,11 +1179,16 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
               setExpanded(true);
               setSelectedPoi(null);
             }}
-            title={tr(language, 'Mở rộng bản đồ [M]', 'Expand World Map [M]')}
+            title={tr(
+              language,
+              `Mở rộng bản đồ [${KEYBINDS.WORLD_MAP.label}]`,
+              `Expand World Map [${KEYBINDS.WORLD_MAP.label}]`
+            )}
+            data-keybind="WORLD_MAP"
             className="h-5 px-1.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 flex items-center gap-0.5 text-[9px] font-bold text-amber-200 transition"
           >
             <Maximize2 className="w-2.5 h-2.5" />
-            {!compact && <span>M</span>}
+            {!compact && <span>{KEYBINDS.WORLD_MAP.label}</span>}
           </button>
         </div>
       </div>
@@ -1193,7 +1203,8 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
           }}
         >
           <div
-            className="w-full max-w-xl rounded-2xl bg-stone-950/95 border-2 border-amber-500/55 shadow-[0_0_50px_rgba(245,158,11,0.22)] p-3.5 sm:p-4 text-stone-100 flex flex-col gap-3 max-h-[92dvh]"
+            data-testid="worldmap-modal"
+            className="w-full max-w-xl rounded-2xl fantasy-modal p-3.5 sm:p-4 text-stone-100 flex flex-col gap-3 max-h-[92dvh]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -2992,8 +3003,8 @@ export function HUD() {
               type="button"
               onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
               title={tr(language, 'Đổi ngôn ngữ (VI / EN)', 'Switch Language (VI / EN)')}
-              className={`pointer-events-auto flex items-center gap-1 rounded-xl bg-stone-950/90 hover:bg-stone-800/90 border border-amber-500/45 text-amber-200 text-[10px] lg:text-[11px] font-extrabold transition shadow-lg active:scale-95 ${
-                isCompactLandscape ? 'px-2 py-2' : 'px-2 py-1.5 xl:px-2.5 xl:py-2'
+              className={`pointer-events-auto flex items-center justify-center gap-1 rounded-xl bg-stone-950/90 hover:bg-stone-800/90 border border-amber-500/45 text-amber-200 text-[10px] lg:text-[11px] font-extrabold transition shadow-lg active:scale-95 ${
+                isCompactLandscape ? 'touch-target-44 px-2.5' : 'px-2 py-1.5 xl:px-2.5 xl:py-2'
               }`}
             >
               <Globe className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -3007,8 +3018,8 @@ export function HUD() {
                 `Chế độ đồ họa: ${qualityConfig.label} (Bấm để đổi)`,
                 `Graphics preset: ${qualityConfig.label} (Click to cycle)`
               )}
-              className={`pointer-events-auto flex items-center gap-1 rounded-xl border text-[10px] lg:text-[11px] font-bold transition shadow-lg active:scale-95 ${
-                isCompactLandscape ? 'px-2 py-2' : 'px-2 py-1.5 xl:px-2.5 xl:py-2'
+              className={`pointer-events-auto flex items-center justify-center gap-1 rounded-xl border text-[10px] lg:text-[11px] font-bold transition shadow-lg active:scale-95 ${
+                isCompactLandscape ? 'touch-target-44 px-2' : 'px-2 py-1.5 xl:px-2.5 xl:py-2'
               } ${
                 graphicsQuality === 'ECO'
                   ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
@@ -3037,7 +3048,7 @@ export function HUD() {
                       ? tr(language, 'PvP: Lại gần Bàn Rèn Cổ để mở', 'PvP: Approach a Forge Altar to open')
                       : tr(language, 'Bàn Rèn & Cửa hàng Tàn Lửa', 'Forge & Embers Shop')
                   }
-                  className={`pointer-events-auto relative p-2 rounded-xl bg-stone-950/88 active:scale-95 border text-amber-200 transition shadow-lg ${
+                  className={`pointer-events-auto relative touch-target-44 flex items-center justify-center p-2 rounded-xl bg-stone-950/88 active:scale-95 border text-amber-200 transition shadow-lg ${
                     isPvp && !nearbyForge
                       ? 'border-stone-600 opacity-50'
                       : isPvp && nearbyForge
@@ -3053,8 +3064,8 @@ export function HUD() {
                 <button
                   type="button"
                   onClick={() => toggleInventory()}
-                  title="Túi đồ"
-                  className="pointer-events-auto relative p-2 rounded-xl bg-stone-950/80 active:scale-95 border border-amber-500/50 text-amber-200 transition shadow-lg"
+                  title={tr(language, 'Túi đồ', 'Inventory')}
+                  className="pointer-events-auto relative touch-target-44 flex items-center justify-center p-2 rounded-xl bg-stone-950/80 active:scale-95 border border-amber-500/50 text-amber-200 transition shadow-lg"
                 >
                   <Backpack className="w-4 h-4" />
                   <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-stone-950 text-[9px] font-extrabold flex items-center justify-center">
@@ -3070,13 +3081,17 @@ export function HUD() {
                   const res = await toggleFullscreen();
                   if (res === 'IOS_GUIDE') {
                     setAudioToast(
-                      'Trên iPhone Safari: bấm nút Chia sẻ (⬆️) → "Thêm vào Màn hình chính", rồi mở từ icon ngoài màn hình để mất hẳn thanh địa chỉ!'
+                      tr(
+                        language,
+                        'Trên iPhone Safari: bấm nút Chia sẻ (⬆️) → "Thêm vào Màn hình chính", rồi mở từ icon ngoài màn hình để mất hẳn thanh địa chỉ!',
+                        'On iPhone Safari: tap Share (⬆️) → "Add to Home Screen", then open from the home icon for true fullscreen!'
+                      )
                     );
                     setTimeout(() => setAudioToast(null), 7000);
                   }
                 }}
-                title="Toàn màn hình"
-                className="pointer-events-auto p-2 rounded-xl bg-stone-950/80 active:scale-95 border border-amber-500/35 text-amber-200 transition shadow-lg"
+                title={tr(language, 'Toàn màn hình', 'Fullscreen')}
+                className="pointer-events-auto touch-target-44 flex items-center justify-center p-2 rounded-xl bg-stone-950/80 active:scale-95 border border-amber-500/35 text-amber-200 transition shadow-lg"
               >
                 <Maximize2 className="w-4 h-4" />
               </button>
@@ -3085,18 +3100,22 @@ export function HUD() {
               <button
                 type="button"
                 onClick={handleTestAudio}
-                title="Kiểm tra âm thanh"
+                title={tr(language, 'Kiểm tra âm thanh', 'Test Sound')}
                 className="hidden xl:inline-flex pointer-events-auto px-2.5 py-2 rounded-xl bg-stone-950/85 hover:bg-stone-800/90 border border-amber-500/35 text-amber-200 text-[11px] font-bold transition shadow-lg"
               >
-                Test 🔊
+                {tr(language, 'Thử 🔊', 'Test 🔊')}
               </button>
             )}
             <button
               type="button"
               onClick={toggleMute}
-              title={muted ? 'Unmute Sound' : 'Mute Sound'}
-              className={`pointer-events-auto rounded-xl bg-stone-950/85 hover:bg-stone-800/90 border border-amber-500/35 text-amber-200 transition shadow-lg ${
-                isCompactLandscape ? 'p-2' : 'p-1.5 xl:p-2'
+              title={tr(
+                language,
+                muted ? 'Bật âm thanh' : 'Tắt âm thanh',
+                muted ? 'Unmute Sound' : 'Mute Sound'
+              )}
+              className={`pointer-events-auto flex items-center justify-center rounded-xl bg-stone-950/85 hover:bg-stone-800/90 border border-amber-500/35 text-amber-200 transition shadow-lg ${
+                isCompactLandscape ? 'touch-target-44 p-2' : 'p-1.5 xl:p-2'
               }`}
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -3104,10 +3123,14 @@ export function HUD() {
             <button
               type="button"
               onClick={() => togglePause(true)}
-              title={tr(language, 'Tạm dừng (ESC)', 'Pause (ESC)')}
+              title={tr(
+                language,
+                `Tạm dừng (${KEYBINDS.PAUSE.label})`,
+                `Pause (${KEYBINDS.PAUSE.label})`
+              )}
               aria-label={tr(language, 'Tạm dừng', 'Pause')}
-              className={`pointer-events-auto flex items-center gap-1 rounded-xl bg-gradient-to-b from-[#3d2918] to-[#24160c] hover:brightness-115 active:scale-95 border-2 border-amber-500/70 text-amber-200 font-display font-extrabold text-[11px] transition shadow-lg ${
-                isCompactLandscape ? 'p-2' : 'p-1.5 xl:px-2.5 xl:py-1.5'
+              className={`pointer-events-auto flex items-center justify-center gap-1 rounded-xl bg-gradient-to-b from-[#3d2918] to-[#24160c] hover:brightness-115 active:scale-95 border-2 border-amber-500/70 text-amber-200 font-display font-extrabold text-[11px] transition shadow-lg ${
+                isCompactLandscape ? 'touch-target-44 p-2' : 'p-1.5 xl:px-2.5 xl:py-1.5'
               }`}
             >
               <Pause className="w-4 h-4 text-amber-300 shrink-0" />
@@ -3555,8 +3578,11 @@ export function HUD() {
                     style={{ width: `${arrowRegenPct}%` }}
                   />
                 </div>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
-                  RMB
+                <span
+                  data-keybind="BOW"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10"
+                >
+                  {KEYBINDS.BOW.label}
                 </span>
               </div>
 
@@ -3594,8 +3620,11 @@ export function HUD() {
                     ? WEAPON_ART_TEXT_I18N[language][activeWeaponArt.art.kind].name.split(' ')[0]
                     : 'Rare+'}
                 </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300 z-10">
-                  R
+                <span
+                  data-keybind="WEAPON_ART"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300 z-10"
+                >
+                  {KEYBINDS.WEAPON_ART.label}
                 </span>
               </div>
 
@@ -3629,8 +3658,11 @@ export function HUD() {
                       : TACTICAL_ITEM_META[nextTactical].shortName
                     : tr(language, 'Trống', 'Empty')}
                 </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  G
+                <span
+                  data-keybind="TACTICAL"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300"
+                >
+                  {KEYBINDS.TACTICAL.label}
                 </span>
                 <span className="absolute -top-1.5 -right-1.5 px-1.5 rounded-full bg-sky-500 text-stone-950 text-[9px] font-extrabold">
                   {player.tacticalItems.length}/2
@@ -3670,8 +3702,11 @@ export function HUD() {
                 <span className="text-[9px] xl:text-[10px] font-mono font-bold text-amber-200 mt-0.5 relative z-10">
                   {torchActive ? `${(torchRemMs / 1000).toFixed(1)}s` : `x${player.torches}`}
                 </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300 z-10">
-                  T
+                <span
+                  data-keybind="TORCH"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300 z-10"
+                >
+                  {KEYBINDS.TORCH.label}
                 </span>
                 {torchActive && player.torches > 0 && (
                   <span className="absolute top-0.5 right-1 text-[8px] font-mono font-bold text-orange-300 z-10">
@@ -3691,8 +3726,11 @@ export function HUD() {
                 <span className="text-[10px] xl:text-xs font-mono font-bold text-emerald-300 mt-0.5">
                   x{player.potions}
                 </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  Q
+                <span
+                  data-keybind="POTION"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300"
+                >
+                  {KEYBINDS.POTION.label}
                 </span>
               </button>
 
@@ -3722,8 +3760,11 @@ export function HUD() {
                 <span className="text-[9px] xl:text-[10px] font-semibold text-amber-200 mt-0.5">
                   {tr(language, 'Rèn', 'Forge')}
                 </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  {isPvp ? 'F' : 'B'}
+                <span
+                  data-keybind="FORGE"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300"
+                >
+                  {getKeybindLabel('FORGE', { isPvp })}
                 </span>
               </button>
 
@@ -3739,8 +3780,11 @@ export function HUD() {
                 <span className="text-[9px] xl:text-[10px] font-semibold text-amber-200 mt-0.5">
                   {tr(language, 'Túi', 'Bag')}
                 </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  I
+                <span
+                  data-keybind="INVENTORY"
+                  className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300"
+                >
+                  {KEYBINDS.INVENTORY.label}
                 </span>
                 <span className="absolute -top-1.5 -right-1.5 w-4 h-4 xl:w-5 xl:h-5 rounded-full bg-amber-500 text-stone-950 text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center">
                   {player.inventory.length}
@@ -3754,11 +3798,14 @@ export function HUD() {
             <RoomChatBox compact={false} inline />
             <div
               data-tour="skill-dodge"
-              className="hidden md:flex items-center gap-2.5 xl:gap-3 bg-stone-950/90 border border-stone-700/70 rounded-xl px-3 py-1.5 xl:px-3.5 xl:py-2 text-[11px] xl:text-xs text-stone-300 shadow-lg whitespace-nowrap"
+              data-hints-bar="true"
+              className="hidden md:flex items-center gap-2.5 xl:gap-3 fantasy-panel rounded-xl px-3 py-1.5 xl:px-3.5 xl:py-2 text-[11px] xl:text-xs text-stone-200 whitespace-nowrap"
             >
               <div className="flex flex-col gap-1 min-w-[96px] xl:min-w-[110px]">
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-semibold text-stone-100">Space</span>
+                  <span data-hint-key="DODGE" className="font-semibold text-amber-200">
+                    {KEYBINDS.DODGE.label}
+                  </span>
                   <span
                     className={dodgeReady ? 'text-sky-300 font-semibold' : 'font-mono text-amber-300'}
                   >
@@ -3774,20 +3821,26 @@ export function HUD() {
                   />
                 </div>
               </div>
-              <span className="hidden xl:inline text-stone-600">|</span>
+              <span className="hidden xl:inline text-amber-500/40">|</span>
               <div className="hidden xl:block">
-                <span className="font-semibold text-stone-100">WASD</span>{' '}
-                {tr(language, 'Di chuyển', 'Move')}
+                <span data-hint-key="MOVE" className="font-semibold text-amber-200">
+                  {KEYBINDS.MOVE.label}
+                </span>{' '}
+                {getKeybindName('MOVE', language)}
               </div>
-              <span className="hidden xl:inline text-stone-600">|</span>
+              <span className="hidden xl:inline text-amber-500/40">|</span>
               <div className="hidden xl:block">
-                <span className="font-semibold text-stone-100">F</span>{' '}
-                {tr(language, 'Nhặt / Mở', 'Loot / Open')}
+                <span data-hint-key="INTERACT" className="font-semibold text-amber-200">
+                  {KEYBINDS.INTERACT.label}
+                </span>{' '}
+                {getKeybindName('INTERACT', language)}
               </div>
-              <span className="hidden xl:inline text-stone-600">|</span>
+              <span className="hidden xl:inline text-amber-500/40">|</span>
               <div className="hidden xl:block">
-                <span className="font-semibold text-stone-100">E</span>{' '}
-                {tr(language, 'Cung', 'Bow')}
+                <span data-hint-key="BOW" className="font-semibold text-amber-200">
+                  {KEYBINDS.BOW.label}
+                </span>{' '}
+                {getKeybindName('BOW', language)}
               </div>
             </div>
           </div>

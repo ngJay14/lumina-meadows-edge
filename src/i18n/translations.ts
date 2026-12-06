@@ -1,4 +1,5 @@
 import { PerkId, Rarity, TacticalItemKind, WeaponArtKind, ZoneId } from '../types/game';
+import { KEYBINDS } from '../data/keybinds';
 
 export type Language = 'vi' | 'en';
 
@@ -280,8 +281,8 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'Movement & Minimap',
     },
     body: {
-      vi: 'Dùng phím W / A / S / D (hoặc các phím mũi tên) để di chuyển khắp đồng cỏ. Quan sát bản đồ thu nhỏ ở góc trên phải để biết vị trí Bàn Rèn, Cột Gió, Vũng Lầy, Quái và Đền Boss.',
-      en: 'Use W / A / S / D (or Arrow keys) to explore the meadow. Watch the top-right minimap to locate Forges, Wind Shrines, Mud Puddles, Mobs, and the Boss Shrine.',
+      vi: `Dùng phím ${KEYBINDS.MOVE.label} (hoặc các phím mũi tên) để di chuyển khắp đồng cỏ. Nhấn [${KEYBINDS.WORLD_MAP.label}] để mở Bản đồ Thế giới, và quan sát bản đồ thu nhỏ ở góc trên phải để định vị Bàn Rèn, Cột Gió, Vũng Lầy, Quái và Đền Thủ Lĩnh.`,
+      en: `Use ${KEYBINDS.MOVE.label} (or Arrow keys) to explore the meadow. Press [${KEYBINDS.WORLD_MAP.label}] to open the World Map, and watch the top-right minimap to locate Forges, Wind Shrines, Mud Puddles, Mobs, and the Boss Shrine.`,
     },
     bodyMobile: {
       vi: 'Dùng cần Joystick bên trái màn hình để di chuyển mượt 360° theo mọi hướng. Quan sát bản đồ thu nhỏ ở góc trên phải để định vị mục tiêu.',
@@ -326,15 +327,15 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'Bow Shot & Dodge Roll (Quick Dash)',
     },
     body: {
-      vi: 'Nhấn giữ Chuột Phải hoặc phím [E] để hiện đường đạn & tầm bắn cung, thả ra để bắn! Nhấn [Space] để Lộn Né tăng tốc né khỏi vùng đánh (lưu ý: bạn vẫn nhận sát thương nếu trúng đòn khi đang lộn)!',
-      en: 'Hold Right-click or [E] to preview arrow trajectory & range, then release to shoot! Press [Space] to Dodge Roll out of danger (note: you can still take damage if hit mid-roll)!',
+      vi: `Nhấn giữ Chuột Phải hoặc phím [${KEYBINDS.BOW.label}] để hiện đường đạn & tầm bắn cung, thả ra để bắn! Nhấn [${KEYBINDS.DODGE.label}] để Lộn Né tăng tốc né khỏi vùng đánh!`,
+      en: `Hold Right-click or [${KEYBINDS.BOW.label}] to preview arrow trajectory & range, then release to shoot! Press [${KEYBINDS.DODGE.label}] to Dodge Roll out of danger!`,
     },
     bodyMobile: {
       vi: 'Nhấn giữ & kéo nút CUNG để hiện đường tên và ngắm hướng bắn, thả ra để bắn! Nhấn nút NÉ (xanh dương) để lộn né nhanh khỏi vùng đòn đánh.',
       en: 'Hold & drag the BOW button to aim your trajectory line, then release to fire! Tap ROLL (blue) to dash quickly out of attacks.',
     },
     tip: {
-      vi: 'Bắn cung rất hiệu quả để kích nổ Bình Blight từ xa an toàn.',
+      vi: 'Bắn cung rất hiệu quả để kích nổ Bình Độc Bào Tử từ xa an toàn.',
       en: 'Arrows are ideal for triggering Explosive Blight Pods safely from afar.',
     },
   },
@@ -345,20 +346,20 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     uiTargetMobile: 'mobile-skill',
     shape: 'circle',
     title: {
-      vi: 'Vũ Khí, Độ Hiếm & Tuyệt Kỹ [R]',
-      en: 'Weapons, Rarity & Weapon Arts [R]',
+      vi: `Vũ Khí, Độ Hiếm & Tuyệt Kỹ [${KEYBINDS.WEAPON_ART.label}]`,
+      en: `Weapons, Rarity & Weapon Arts [${KEYBINDS.WEAPON_ART.label}]`,
     },
     body: {
-      vi: 'Vũ khí chia 4 bậc: Thường → Hiếm → Sử Thi → Huyền Thoại. Vũ khí từ bậc Hiếm trở lên mở khóa Tuyệt Kỹ [R] riêng biệt (Lướt Chém Gió, Xoáy Lửa, Sóng Quang Minh, Mưa Tên). Bấm [I] để mở Túi Đồ đổi vũ khí!',
-      en: 'Weapons come in 4 tiers: Common → Rare → Epic → Legendary. Rare+ weapons unlock unique Weapon Arts [R] (Dash Slash, Solar Whirlwind, Radiant Wave, Starlight Volley). Press [I] to open your Arsenal!',
+      vi: `Vũ khí chia 4 bậc: Thường → Hiếm → Sử Thi → Huyền Thoại. Vũ khí từ bậc Hiếm trở lên mở khóa Tuyệt Kỹ [${KEYBINDS.WEAPON_ART.label}] riêng biệt (Lướt Chém Gió, Xoáy Lửa, Sóng Quang Minh, Mưa Tên). Bấm [${KEYBINDS.INVENTORY.label}] để mở Túi Đồ đổi vũ khí!`,
+      en: `Weapons come in 4 tiers: Common → Rare → Epic → Legendary. Rare+ weapons unlock unique Weapon Arts [${KEYBINDS.WEAPON_ART.label}] (Dash Slash, Solar Whirlwind, Radiant Wave, Starlight Volley). Press [${KEYBINDS.INVENTORY.label}] to open your Arsenal!`,
     },
     bodyMobile: {
-      vi: 'Vũ khí bậc Hiếm trở lên mở khóa nút SKILL đặc biệt! Bạn đã được trang bị sẵn vũ khí Hiếm — hãy thử bấm nút SKILL ngay!',
+      vi: 'Vũ khí bậc Hiếm trở lên mở khóa nút Tuyệt Kỹ đặc biệt! Bạn đã được trang bị sẵn vũ khí Hiếm — hãy thử bấm nút Tuyệt Kỹ ngay!',
       en: 'Rare+ weapons unlock the special SKILL button! You already have a Rare weapon equipped — tap SKILL to test it!',
     },
     tip: {
-      vi: 'Mở Rương khởi đầu [F] bên phải để nhặt thêm trang bị và bình máu.',
-      en: 'Open the Starter Chest [F] nearby for bonus gear and healing.',
+      vi: `Mở Rương khởi đầu [${KEYBINDS.INTERACT.label}] bên phải để nhặt thêm trang bị và bình máu.`,
+      en: `Open the Starter Chest [${KEYBINDS.INTERACT.label}] nearby for bonus gear and healing.`,
     },
   },
   {
@@ -367,11 +368,11 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     worldPos: TUTORIAL_LANDMARKS.SLIME,
     cameraFocusPos: [0.4, 0.8, 7.6],
     title: {
-      vi: 'Quái vật trên Map & Thẻ Kỹ Năng (Perks)',
+      vi: 'Quái Vật Trên Bản Đồ & Thẻ Kỹ Năng',
       en: 'Map Monsters & Level-Up Perks',
     },
     body: {
-      vi: 'Trên bản đồ có 3 loại quái thường: Slime Bóng Tối (nhảy vồ), Tinh Linh Đá (bắn cầu phép) và Sói Hắc Ám (áp sát nhanh). Hạ quái nhận XP, Tàn Lửa và có cơ hội rơi vũ khí xịn. Tại LV.3 / 6 / 9 / 12, bạn được chọn 1 trong 3 thẻ Perk Roguelike!',
+      vi: 'Trên bản đồ có 3 loại quái thường: Quái Nhầy Bóng Tối (nhảy vồ), Tinh Linh Đá (bắn cầu phép) và Sói Hắc Ám (áp sát nhanh). Hạ quái nhận Kinh nghiệm, Tàn Lửa và có cơ hội rơi vũ khí hiếm. Tại cấp 3 / 6 / 9 / 12, bạn được chọn 1 trong 3 thẻ Kỹ Năng!',
       en: 'Three mob types roam the wilds: Slime (leaping melee), Wisp (ranged bolts), and Wolf (fast hunter). Slaying mobs yields XP, Embers, and weapon drops. At LV.3 / 6 / 9 / 12, pick 1 of 3 Roguelike Perks!',
     },
     tip: {
@@ -385,7 +386,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     worldPos: TUTORIAL_LANDMARKS.BUSH,
     cameraFocusPos: TUTORIAL_LANDMARKS.BUSH,
     title: {
-      vi: 'Bụi Rậm Ẩn Thân (Stealth Bush)',
+      vi: 'Bụi Rậm Ẩn Thân',
       en: 'Stealth Bush (Invisibility)',
     },
     body: {
@@ -403,15 +404,15 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     worldPos: TUTORIAL_LANDMARKS.MUD,
     cameraFocusPos: TUTORIAL_LANDMARKS.MUD,
     title: {
-      vi: 'Vũng Lầy Đầm Bùn (Mud Puddle)',
+      vi: 'Vũng Lầy Đầm Bùn',
       en: 'Swamp Mud Puddle (Slow Zone)',
     },
     body: {
-      vi: 'Bước vào Vũng Lầy sẽ bị giảm -45% tốc độ di chuyển (biểu tượng bùn hiện trên HUD). Vũng bùn tím do Boss phun ra còn gây thêm sát thương độc theo thời gian — hãy Lộn Né [Space] để thoát nhanh!',
-      en: 'Stepping into Mud Puddles slows movement by -45%. Purple toxic mire spat by the Boss also deals damage over time — Dodge Roll [Space] to escape fast!',
+      vi: `Bước vào Vũng Lầy sẽ bị giảm -45% tốc độ di chuyển (biểu tượng bùn hiện trên màn hình). Vũng bùn tím do Thủ Lĩnh phun ra còn gây thêm sát thương độc theo thời gian — hãy Lộn Né [${KEYBINDS.DODGE.label}] để thoát nhanh!`,
+      en: `Stepping into Mud Puddles slows movement by -45%. Purple toxic mire spat by the Boss also deals damage over time — Dodge Roll [${KEYBINDS.DODGE.label}] to escape fast!`,
     },
     tip: {
-      vi: 'Vũng lầy có nhiều kích cỡ lớn nhỏ khác nhau và hiển thị đốm nâu trên Minimap.',
+      vi: 'Vũng lầy có nhiều kích cỡ lớn nhỏ khác nhau và hiển thị đốm nâu trên Bản đồ thu nhỏ.',
       en: 'Puddles vary in size and appear as brown patches on your Minimap.',
     },
   },
@@ -421,7 +422,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     worldPos: TUTORIAL_LANDMARKS.EXPLOSIVE_POD,
     cameraFocusPos: [7.4, 0.9, 11.0],
     title: {
-      vi: 'Bình Blight Nổ Dây Chuyền (Explosive Pod)',
+      vi: 'Bình Độc Nổ Dây Chuyền',
       en: 'Chain Explosive Blight Pods',
     },
     body: {
@@ -429,7 +430,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'These glowing purple pods detonate 0.6s after being struck by a sword or arrow, dealing 70 AoE damage and chain-detonating nearby pods!',
     },
     tip: {
-      vi: 'Hãy dụ quái lại gần rồi bắn cung vào Bình Blight để dọn sạch cả đàn!',
+      vi: 'Hãy dụ quái lại gần rồi bắn cung vào Bình Độc để dọn sạch cả đàn!',
       en: 'Lure enemies close and shoot the pod with your bow for a massive blast!',
     },
   },
@@ -439,7 +440,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     worldPos: TUTORIAL_LANDMARKS.WIND_SHRINE,
     cameraFocusPos: TUTORIAL_LANDMARKS.WIND_SHRINE,
     title: {
-      vi: 'Cột Gió Tăng Tốc (Wind Shrine)',
+      vi: 'Cột Gió Tăng Tốc',
       en: 'Wind Shrine (+35% Speed Boost)',
     },
     body: {
@@ -464,12 +465,12 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       en: 'Forge Altar, Shop & Tactical Gadgets',
     },
     body: {
-      vi: 'Nhấn [B] bất cứ lúc nào (hoặc [F] gần Bàn Rèn) để dùng Tàn Lửa cường hóa vũ khí +1 → +3, mua Bình Máu [Q], Mũi Tên, Đuốc [T] và 2 vật phẩm chiến thuật dùng bằng phím [G]: Bom Khói (tàng hình) & Bẫy Gấu (trói chân 2s)!',
-      en: 'Press [B] anytime (or [F] near a Forge Altar) to spend Embers on +1 → +3 weapon upgrades, Potions [Q], Arrows, Torches [T], and tactical gadgets [G]: Smoke Bomb (stealth) & Bear Trap (2s root)!',
+      vi: `Nhấn [${KEYBINDS.FORGE.label}] bất cứ lúc nào (hoặc [${KEYBINDS.INTERACT.label}] gần Bàn Rèn) để dùng Tàn Lửa cường hóa vũ khí +1 → +3, mua Bình Máu [${KEYBINDS.POTION.label}], Mũi Tên, Đuốc [${KEYBINDS.TORCH.label}] và 2 vật phẩm chiến thuật dùng bằng phím [${KEYBINDS.TACTICAL.label}]: Bom Khói (tàng hình) & Bẫy Gấu (trói chân 2s)!`,
+      en: `Press [${KEYBINDS.FORGE.label}] anytime (or [${KEYBINDS.INTERACT.label}] near a Forge Altar) to spend Embers on +1 → +3 weapon upgrades, Potions [${KEYBINDS.POTION.label}], Arrows, Torches [${KEYBINDS.TORCH.label}], and tactical gadgets [${KEYBINDS.TACTICAL.label}]: Smoke Bomb (stealth) & Bear Trap (2s root)!`,
     },
     tip: {
-      vi: 'Bạn đã được cấp sẵn 150 Tàn Lửa & Bom Khói — hãy thử bấm [B] hoặc [G]!',
-      en: 'You start with 150 Embers & a Smoke Bomb — try pressing [B] or [G]!',
+      vi: `Bạn đã được cấp sẵn 150 Tàn Lửa & Bom Khói — hãy thử bấm [${KEYBINDS.FORGE.label}] hoặc [${KEYBINDS.TACTICAL.label}]!`,
+      en: `You start with 150 Embers & a Smoke Bomb — try pressing [${KEYBINDS.FORGE.label}] or [${KEYBINDS.TACTICAL.label}]!`,
     },
   },
   {
@@ -480,12 +481,12 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     shape: 'circle',
     forceNight: true,
     title: {
-      vi: 'Ban Đêm Nguy Hiểm & Đuốc Soi Sáng [T]',
-      en: 'Nightfall Danger & Lit Torch [T]',
+      vi: `Ban Đêm Nguy Hiểm & Đuốc Soi Sáng [${KEYBINDS.TORCH.label}]`,
+      en: `Nightfall Danger & Lit Torch [${KEYBINDS.TORCH.label}]`,
     },
     body: {
-      vi: 'Màn đêm buông xuống định kỳ (hoặc ở 2/3 trận PvP): tầm nhìn thu hẹp mạnh và quái thường gây +25% sát thương (có biểu tượng trăng đỏ ☾). Nhấn [T] để thắp Đuốc chiếu sáng rộng suốt 20 giây!',
-      en: 'Night falls periodically (and at 2/3 of PvP matches): vision shrinks drastically and mobs deal +25% damage (marked with a red moon ☾). Press [T] to light a Torch for 20s of bright warm light!',
+      vi: `Màn đêm buông xuống định kỳ (hoặc ở 2/3 trận PvP): tầm nhìn thu hẹp mạnh và quái thường gây +25% sát thương (có biểu tượng trăng đỏ ☾). Nhấn [${KEYBINDS.TORCH.label}] để thắp Đuốc chiếu sáng rộng suốt 20 giây!`,
+      en: `Night falls periodically (and at 2/3 of PvP matches): vision shrinks drastically and mobs deal +25% damage (marked with a red moon ☾). Press [${KEYBINDS.TORCH.label}] to light a Torch for 20s of bright warm light!`,
     },
     bodyMobile: {
       vi: 'Khi đêm xuống, tầm nhìn thu hẹp và quái gây +25% sát thương (biểu tượng ☾). Nhấn nút ĐUỐC (cam) để thắp sáng rộng suốt 20 giây!',
@@ -502,11 +503,11 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     worldPos: TUTORIAL_LANDMARKS.BOSS,
     cameraFocusPos: [0, 1.5, -24],
     title: {
-      vi: 'Boss Cổ Đại & 3 Chế Độ Chơi Chính',
+      vi: 'Thủ Lĩnh Cổ Đại & 3 Chế Độ Chơi Chính',
       en: 'Ancient Boss & 3 Main Game Modes',
     },
     body: {
-      vi: 'Tại Đền Thờ phía Bắc là Ancient Forest Guardian (Boss phun bùn độc, triệu hồi quái, rơi vũ khí Huyền Thoại). Sau khi thoát hướng dẫn, hãy chọn: Chơi Đơn (Solo), Hợp Tác (Co-op 1–5 người có cơ chế cứu đồng đội), hoặc Đối Kháng (PvP Battle Royale 2–5 người có Bo Sương Độc & Rương Thiên Thạch)!',
+      vi: 'Tại Đền Thờ phía Bắc là Thần Rừng Cổ Đại (Thủ Lĩnh phun bùn độc, triệu hồi quái, rơi vũ khí Huyền Thoại). Sau khi thoát hướng dẫn, hãy chọn: Chơi Đơn, Hợp Tác (1–5 người có cơ chế cứu đồng đội), hoặc Đối Kháng PvP (2–5 người có Bo Sương Độc & Rương Thiên Thạch)!',
       en: 'North lies the Ancient Forest Guardian (Boss with toxic mire, minions, and Legendary drops). Exit the tutorial to play: Solo, Co-op (1–5 players with teammate Revive), or PvP Battle Royale (2–5 players with shrinking Toxic Fog & Airdrop Chests)!',
     },
     tip: {
@@ -583,4 +584,114 @@ export function getLocalizedBossName(rawName: string, lang: Language): string {
 
 export function getCurrencyLabel(lang: Language): string {
   return lang === 'en' ? 'Embers' : 'Tàn Lửa';
+}
+
+/**
+ * Strictly localizes ANY raw death cause string (Boss name, Boss skill, Mob name,
+ * Toxic Fog, Bear Trap, PvP killer, etc.) into pure VI or pure EN with ZERO cross-language leaks.
+ */
+export function formatDeathCause(rawCause: string | null | undefined, lang: Language): string {
+  if (!rawCause || !rawCause.trim()) {
+    return lang === 'en' ? 'Monster' : 'Quái vật';
+  }
+  const src = rawCause.trim();
+
+  // Pattern: "Bị <name> hạ gục" / "Defeated by <name>"
+  const viKillerMatch = src.match(/^Bị\s+(.+?)\s+hạ gục$/i);
+  if (viKillerMatch) {
+    return lang === 'en' ? `Defeated by ${viKillerMatch[1]}` : `Bị ${viKillerMatch[1]} hạ gục`;
+  }
+  const enKillerMatch = src.match(/^Defeated by\s+(.+)$/i);
+  if (enKillerMatch) {
+    return lang === 'en' ? `Defeated by ${enKillerMatch[1]}` : `Bị ${enKillerMatch[1]} hạ gục`;
+  }
+
+  // Pattern: "Sương Mù Độc (...)" / "Toxic Fog (...)"
+  const fogMatch = src.match(/^(?:Sương Mù Độc|Toxic Fog)(?:\s*\((.+)\))?$/i);
+  if (fogMatch) {
+    const base = lang === 'en' ? 'Toxic Fog' : 'Sương Mù Độc';
+    return fogMatch[1] ? `${base} (${fogMatch[1]})` : base;
+  }
+
+  // Pattern: "Boss (<inner>)" or "<BossName> (<skill>)"
+  const bossParenMatch = src.match(/^(?:Boss|Thủ Lĩnh)\s*\((.+)\)$/i);
+  if (bossParenMatch) {
+    const inner = bossParenMatch[1].trim();
+    const localizedInner = localizeBossOrSkillToken(inner, lang);
+    return lang === 'en' ? `Boss (${localizedInner})` : `Thủ Lĩnh (${localizedInner})`;
+  }
+
+  const entitySkillMatch = src.match(/^(.+?)\s*\((.+)\)$/);
+  if (entitySkillMatch) {
+    const left = entitySkillMatch[1].trim();
+    const right = entitySkillMatch[2].trim();
+    const leftLoc = localizeBossOrSkillToken(left, lang);
+    const rightLoc = localizeBossOrSkillToken(right, lang);
+    return `${leftLoc} (${rightLoc})`;
+  }
+
+  return localizeBossOrSkillToken(src, lang);
+}
+
+function localizeBossOrSkillToken(token: string, lang: Language): string {
+  const lower = token.toLowerCase();
+
+  // Known Boss names (EN -> VI and VI -> EN)
+  if (lower.includes('ancient forest guardian') || lower.includes('thần rừng cổ đại')) {
+    return lang === 'en' ? 'Ancient Forest Guardian' : getLocalizedBossName(token, 'vi');
+  }
+  if (lower.includes('elder root warden') || lower.includes('cổ thụ thủ hộ')) {
+    return lang === 'en' ? 'Elder Root Warden' : getLocalizedBossName(token, 'vi');
+  }
+  if (lower.includes('blighted grove titan') || lower.includes('khổng lồ rừng hắc ám')) {
+    return lang === 'en' ? 'Blighted Grove Titan' : getLocalizedBossName(token, 'vi');
+  }
+  if (lower.includes('mossbound colossus') || lower.includes('cự nhân rêu phong')) {
+    return lang === 'en' ? 'Mossbound Colossus' : getLocalizedBossName(token, 'vi');
+  }
+  if (lower.includes('shadowheart sovereign') || lower.includes('chúa tể hắc tâm')) {
+    return lang === 'en' ? 'Shadowheart Sovereign' : getLocalizedBossName(token, 'vi');
+  }
+
+  // Known Boss skills & hazards
+  if (lower.includes('đập đất') || lower.includes('ground slam')) {
+    return lang === 'en' ? 'Ground Slam' : 'Đập Đất';
+  }
+  if (lower.includes('ném đá') || lower.includes('boulder')) {
+    return lang === 'en' ? 'Boulder Throw' : 'Ném Đá Tảng';
+  }
+  if (lower.includes('phun bùn') || lower.includes('bùn độc') || lower.includes('toxic mire')) {
+    return lang === 'en' ? 'Toxic Mire' : 'Phun Bùn Độc';
+  }
+  if (lower.includes('cầu blight') || lower.includes('blight orb') || lower.includes('cầu hắc ám')) {
+    return lang === 'en' ? 'Blight Orb' : 'Cầu Hắc Ám';
+  }
+  if (lower.includes('bình blight') || lower.includes('bình độc') || lower.includes('blight pod')) {
+    return lang === 'en' ? 'Explosive Blight Pod' : 'Bình Độc Nổ';
+  }
+  if (lower.includes('thiêu đốt') || lower === 'burn') {
+    return lang === 'en' ? 'Burn' : 'Thiêu Đốt';
+  }
+  if (lower.includes('bẫy gấu') || lower.includes('bear trap')) {
+    return lang === 'en' ? 'Bear Trap' : 'Bẫy Gấu';
+  }
+  if (lower.includes('sương mù độc') || lower.includes('toxic fog')) {
+    return lang === 'en' ? 'Toxic Fog' : 'Sương Mù Độc';
+  }
+  if (lower === 'quái vật' || lower === 'monster') {
+    return lang === 'en' ? 'Monster' : 'Quái vật';
+  }
+
+  // Known Mobs
+  if (lower.includes('slime') || lower.includes('quái nhầy')) {
+    return lang === 'en' ? 'Shadow Slime' : 'Quái Nhầy Bóng Tối';
+  }
+  if (lower.includes('wisp') || lower.includes('tinh linh')) {
+    return lang === 'en' ? 'Stone Wisp' : 'Tinh Linh Đá';
+  }
+  if (lower.includes('wolf') || lower.includes('sói')) {
+    return lang === 'en' ? 'Blight Wolf' : 'Sói Hắc Ám';
+  }
+
+  return token;
 }

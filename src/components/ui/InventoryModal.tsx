@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { KEYBINDS } from '../../data/keybinds';
 import {
   Backpack,
   Check,
@@ -176,7 +177,7 @@ export function InventoryModal() {
               type="button"
               onClick={() => toggleInventory(false)}
               aria-label={tr(language, 'Đóng', 'Close')}
-              className="ui-tab-pill px-2 py-1 text-amber-100 hover:brightness-115 active:scale-95 transition flex items-center gap-1 text-xs font-extrabold shrink-0"
+              className="touch-target-44 lg:min-h-[36px] lg:min-w-[36px] ui-tab-pill px-2.5 py-1.5 text-amber-100 hover:brightness-115 active:scale-95 transition flex items-center justify-center gap-1 text-xs font-extrabold shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -258,7 +259,7 @@ export function InventoryModal() {
               {player.torches > 0 && (
                 <button
                   type="button"
-                  title={tr(language, 'Đuốc [T]', 'Torch [T]')}
+                  title={tr(language, `Đuốc [${KEYBINDS.TORCH.label}]`, `Torch [${KEYBINDS.TORCH.label}]`)}
                   onClick={() =>
                     setSelected(selected?.kind === 'TORCH' ? null : { kind: 'TORCH' })
                   }
@@ -401,7 +402,7 @@ export function InventoryModal() {
                         <button
                           type="button"
                           onClick={() => equipWeapon(selectedWeapon.id)}
-                          className="ui-btn-primary px-3 py-1.5 text-amber-50 font-display font-extrabold text-xs shrink-0 active:scale-95 transition"
+                          className="touch-target-44 lg:min-h-[36px] ui-btn-primary px-3 py-1.5 text-amber-50 font-display font-extrabold text-xs whitespace-nowrap shrink-0 active:scale-95 transition"
                         >
                           {tr(language, 'SỬ DỤNG', 'EQUIP')}
                         </button>
@@ -416,7 +417,7 @@ export function InventoryModal() {
                               false
                             )
                           }
-                          className="px-2.5 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 border border-emerald-400/70 text-emerald-50 font-display font-bold text-[11px] active:scale-95 transition"
+                          className="touch-target-44 lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-700/85 hover:bg-emerald-600 border border-emerald-400/70 text-emerald-50 font-display font-bold text-xs whitespace-nowrap active:scale-95 transition"
                         >
                           {tr(language, 'SỬA', 'REPAIR')}
                         </button>
@@ -428,7 +429,7 @@ export function InventoryModal() {
                             dropWeaponToGround(selectedWeapon.id);
                             setSelected(null);
                           }}
-                          className="px-2.5 py-1.5 rounded-lg bg-rose-900/80 hover:bg-rose-800 border border-rose-400/60 text-rose-100 font-display font-bold text-[11px] active:scale-95 transition"
+                          className="touch-target-44 lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-900/85 hover:bg-rose-800 border border-rose-400/60 text-rose-100 font-display font-bold text-xs whitespace-nowrap active:scale-95 transition"
                         >
                           {tr(language, 'Vứt ra ngoài', 'Drop')}
                         </button>
@@ -444,7 +445,11 @@ export function InventoryModal() {
                     {tr(language, `Bình Máu (x${player.potions})`, `Health Potion (x${player.potions})`)}
                   </div>
                   <div className="text-[10px] sm:text-[11px] text-amber-100/75">
-                    {tr(language, 'Hồi ngay 40% HP tối đa (Phím Q)', 'Restores 40% Max HP instantly (Key Q)')}
+                    {tr(
+                      language,
+                      `Hồi ngay 40% HP tối đa (Phím ${KEYBINDS.POTION.label})`,
+                      `Restores 40% Max HP instantly (Key ${KEYBINDS.POTION.label})`
+                    )}
                   </div>
                 </div>
                 <button
@@ -463,7 +468,11 @@ export function InventoryModal() {
                     {tr(language, `Đuốc Soi Đêm (x${player.torches})`, `Night Torch (x${player.torches})`)}
                   </div>
                   <div className="text-[10px] sm:text-[11px] text-amber-100/75">
-                    {tr(language, 'Thắp sáng 20s mở rộng tầm nhìn ban đêm (Phím T)', 'Burns 20s to widen night vision (Key T)')}
+                    {tr(
+                      language,
+                      `Thắp sáng 20s mở rộng tầm nhìn ban đêm (Phím ${KEYBINDS.TORCH.label})`,
+                      `Burns 20s to widen night vision (Key ${KEYBINDS.TORCH.label})`
+                    )}
                   </div>
                 </div>
                 <button

@@ -838,7 +838,10 @@ class MultiplayerClient {
         const victimId = String(msg.victimId ?? '');
         const killerId = msg.killerId ? String(msg.killerId) : null;
         const victimLevel = Number(msg.victimLevel ?? 1);
-        const killText = String(msg.killText ?? '');
+        const killTextI18n = msg.killTextI18n as { vi?: string; en?: string } | undefined;
+        const killText =
+          (store.language === 'en' ? killTextI18n?.en : killTextI18n?.vi) ||
+          String(msg.killText ?? '');
 
         this.syncRoomPlayers(room, store.myPlayerId);
         const rp = gameRefs.remotePlayers.get(victimId);
@@ -1234,8 +1237,20 @@ class MultiplayerClient {
         break;
       }
 
+      case 'CHEST_OPENED': {
+        const cid = payload.chestInstanceId ? String(payload.chestInstanceId) : '';
+        if (cid) {
+          useGameStore.setState((s) => ({
+            airdropChests: s.airdropChests.map((c) =>
+              c.id === cid ? { ...c, opened: true } : c
+            ),
+          }));
+        }
+        break;
+      }
+
       case 'OPEN_AIRDROP': {
-        if (store.isHost && payload.airdropId) {
+        if (store.isHost && !gameRefs.serverAuthoritativeSim && payload.airdropId) {
           store.openAirdropChest(String(payload.airdropId));
         }
         break;

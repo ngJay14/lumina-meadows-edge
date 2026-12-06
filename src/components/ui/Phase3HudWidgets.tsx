@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { localizeText } from '../../../shared/index.mjs';
+import { KEYBINDS, matchesKeybind } from '../../data/keybinds';
 import { getManifestCharacters } from '../../data/worldManifest';
 import { useGameStore } from '../../store/useGameStore';
 import {
@@ -33,16 +34,16 @@ export function Phase3HudWidgets() {
 
   const lang = language === 'en' ? 'en' : 'vi';
 
-  // Hotkey [G] toggles Emote Wheel
+  // Hotkey from single-source KEYBINDS.EMOTE toggles Emote Wheel
   useEffect(() => {
     if (!started) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      if (e.code === 'KeyG' && !e.repeat) {
+      if (matchesKeybind('EMOTE', e.code) && !e.repeat) {
         setEmoteWheelOpen(!usePhase3Store.getState().emoteWheelOpen);
       }
-      if (e.code === 'Escape' && usePhase3Store.getState().emoteWheelOpen) {
+      if (matchesKeybind('PAUSE', e.code) && usePhase3Store.getState().emoteWheelOpen) {
         setEmoteWheelOpen(false);
       }
     };
@@ -90,8 +91,11 @@ export function Phase3HudWidgets() {
           </div>
         )}
 
-        {/* Stamina Bar */}
-        <div className="w-44 sm:w-56 rounded-xl bg-stone-950/85 border border-amber-500/40 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
+        {/* Stamina Bar (Unified Fantasy-Amber Token) */}
+        <div
+          data-testid="stamina-bar"
+          className="w-44 sm:w-56 rounded-xl fantasy-panel px-2.5 py-1.5"
+        >
           <div className="flex items-center justify-between text-[10px] font-bold mb-1">
             <span className={staminaExhausted ? 'text-red-400 animate-pulse' : 'text-amber-300'}>
               {staminaExhausted
@@ -120,21 +124,30 @@ export function Phase3HudWidgets() {
           </div>
         </div>
 
-        {/* Action Row: Emote Wheel & Character Switcher (touch target >= 44px on mobile) */}
+        {/* Action Row: Emote Wheel & Character Switcher (touch target >= 44px on mobile/tablet) */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            data-keybind="EMOTE"
             onClick={() => setEmoteWheelOpen(!emoteWheelOpen)}
-            className="min-h-[40px] sm:min-h-[34px] px-2.5 py-1 rounded-lg bg-stone-950/85 hover:bg-stone-900 border border-amber-500/50 text-amber-200 text-xs font-bold shadow-lg flex items-center gap-1.5 active:scale-95 transition"
-            title={lang === 'vi' ? 'Biểu cảm (Phím G)' : 'Emotes (Key G)'}
+            className="touch-target-44 lg:min-h-[36px] px-2.5 py-1 rounded-lg fantasy-btn-ghost text-amber-200 text-xs font-bold shadow-lg flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition"
+            title={
+              lang === 'vi'
+                ? `Biểu cảm (Phím ${KEYBINDS.EMOTE.label})`
+                : `Emotes (Key ${KEYBINDS.EMOTE.label})`
+            }
           >
             <span>👋</span>
-            <span>{lang === 'vi' ? 'Biểu cảm [G]' : 'Emote [G]'}</span>
+            <span>
+              {lang === 'vi'
+                ? `Biểu cảm [${KEYBINDS.EMOTE.label}]`
+                : `Emote [${KEYBINDS.EMOTE.label}]`}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setCharModalOpen(true)}
-            className="min-h-[40px] sm:min-h-[34px] px-2.5 py-1 rounded-lg bg-stone-950/85 hover:bg-stone-900 border border-emerald-500/50 text-emerald-200 text-xs font-bold shadow-lg flex items-center gap-1.5 active:scale-95 transition"
+            className="touch-target-44 lg:min-h-[36px] px-2.5 py-1 rounded-lg fantasy-btn-ghost border-emerald-500/50 text-emerald-200 text-xs font-bold shadow-lg flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition"
           >
             <span>🛡️</span>
             <span className="max-w-[110px] truncate">{localizeText(activeCharacter.name, lang)}</span>
@@ -168,7 +181,7 @@ export function Phase3HudWidgets() {
       {/* Emote Wheel Popover */}
       {emoteWheelOpen && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/35 backdrop-blur-[2px] pointer-events-auto">
-          <div className="w-[300px] sm:w-[340px] rounded-2xl bg-[#18110c]/95 border-2 border-amber-500/70 p-4 shadow-2xl">
+          <div className="w-[300px] sm:w-[340px] rounded-2xl fantasy-modal p-4">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-display font-bold text-amber-200 text-sm">
                 {lang === 'vi' ? 'Vòng Biểu Cảm (Co-op)' : 'Emote Wheel (Co-op)'}

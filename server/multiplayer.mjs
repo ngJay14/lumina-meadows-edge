@@ -694,6 +694,9 @@ export function startMultiplayerServer(port = PORT) {
       pinnedReleaseId: room.pinnedReleaseId ?? null,
       pinnedReleaseVersion: room.pinnedReleaseVersion ?? null,
       pinnedManifestHash: room.pinnedManifestHash ?? null,
+      activeMapId: room.activeMapId ?? (room.roomMode === 'PVP' ? 'map_sunlit_arena' : 'map_meadows_edge'),
+      mapType: room.mapType ?? (room.roomMode === 'PVP' ? 'pvp_arena' : 'open_world'),
+      spawnProtectionMs: room.roomMode === 'PVP' ? 5000 : 0,
       players: Array.from(room.players.values()).map((p) => ({
         id: p.id,
         name: p.name,
@@ -703,6 +706,8 @@ export function startMultiplayerServer(port = PORT) {
         maxHp: p.maxHp,
         isHost: p.id === room.hostId,
         alive: p.alive,
+        mapId: p.mapId ?? room.activeMapId ?? null,
+        spawnProtectionUntil: p.spawnProtectionUntil ?? 0,
         kills: p.kills,
         deaths: p.deaths,
         assists: p.assists,
@@ -3640,16 +3645,33 @@ export function startMultiplayerServer(port = PORT) {
             }
           }
 
+          const manifestMaps = Array.isArray(room.pinnedManifest?.maps) ? room.pinnedManifest.maps : [];
           if (room.roomMode === 'PVP') {
+            const requestedMap =
+              typeof msg.mapId === 'string' && msg.mapId.trim()
+                ? manifestMaps.find((m) => String(m.id) === msg.mapId.trim() && m.mapType === 'pvp_arena')
+                : null;
+            const pvpMap =
+              requestedMap ||
+              manifestMaps.find((m) => m.mapType === 'pvp_arena') ||
+              null;
+            room.activeMapId = pvpMap?.id || 'map_sunlit_arena';
+            room.mapType = 'pvp_arena';
+            if (pvpMap && Number(pvpMap.width) > 0) {
+              room.worldHalfSize = Math.max(32, Math.min(128, Math.round(Number(pvpMap.width) / 2)));
+            }
             room.spawns = generateFarPvpSpawns(
               Array.from(room.players.keys()),
               room.worldHalfSize
             );
             room.fogCenter = [
-              Number(((Math.random() - 0.5) * 14).toFixed(2)),
-              Number(((Math.random() - 0.5) * 14).toFixed(2)),
+              Number((Number(pvpMap?.originX || 0) + (Math.random() - 0.5) * 14).toFixed(2)),
+              Number((Number(pvpMap?.originZ || 0) + (Math.random() - 0.5) * 14).toFixed(2)),
             ];
           } else {
+            const openMap = manifestMaps.find((m) => m.mapType === 'open_world') || manifestMaps[0] || null;
+            room.activeMapId = openMap?.id || 'map_meadows_edge';
+            room.mapType = 'open_world';
             room.spawns = {};
             room.fogCenter = [0, 0];
             for (const p of room.players.values()) {
@@ -3666,12 +3688,15 @@ export function startMultiplayerServer(port = PORT) {
             }
           }
 
-          // Initialize player live coords for Server-Authoritative 20Hz Simulation
+          // Initialize player live coords & 5s authoritative PvP spawn protection
+          const pvpSpawnProtectUntil = room.roomMode === 'PVP' ? now + 5000 : 0;
           for (const p of room.players.values()) {
             const sp = room.spawns[p.id];
             const matched = resumedPlayers[p.id];
             p.x = sp ? sp[0] : 0;
             p.z = sp ? sp[2] : 29;
+            p.mapId = room.activeMapId;
+            p.spawnProtectionUntil = pvpSpawnProtectUntil;
             p.yaw = matched ? Number(matched.yaw) || 0 : 0;
             p.vx = 0;
             p.vz = 0;
@@ -4006,13 +4031,12 @@ export function startMultiplayerServer(port = PORT) {
           if (killer && killer.id !== victim.id) {
             killer.kills += 1;
           }
-          victim.deathCause =
-            clientDeathCause ??
-            (killer
-              ? `Bị ${killer.name} hạ gục`
-              : cause === 'FOG'
-              ? 'Sương Mù Độc'
-              : 'Quái vật');
+          const deathCauseI18n = killer
+            ? { vi: `Bị ${killer.name} hạ gục`, en: `Defeated by ${killer.name}` }
+            : cause === 'FOG'
+            ? { vi: 'Sương Mù Độc', en: 'Toxic Fog' }
+            : { vi: 'Quái vật', en: 'Monster' };
+          victim.deathCause = clientDeathCause ?? deathCauseI18n.vi;
 
           const assistNames = [];
           for (const [attackerId, ts] of victim.recentDamagers.entries()) {
@@ -4025,11 +4049,22 @@ export function startMultiplayerServer(port = PORT) {
             }
           }
 
-          const killText = killer
-            ? `${killer.name} đã hạ gục ${victim.name}${assistNames.length ? ` (+${assistNames.join(', ')})` : ''}`
+          const assistSuffix = assistNames.length ? ` (+${assistNames.join(', ')})` : '';
+          const killTextI18n = killer
+            ? {
+                vi: `${killer.name} đã hạ gục ${victim.name}${assistSuffix}`,
+                en: `${killer.name} eliminated ${victim.name}${assistSuffix}`,
+              }
             : cause === 'FOG'
-            ? `${victim.name} đã gục ngã trong Sương Mù Độc`
-            : `${victim.name} đã bị quái vật hạ gục`;
+            ? {
+                vi: `${victim.name} đã gục ngã trong Sương Mù Độc`,
+                en: `${victim.name} fell to the Toxic Fog`,
+              }
+            : {
+                vi: `${victim.name} đã bị quái vật hạ gục`,
+                en: `${victim.name} was defeated by a monster`,
+              };
+          const killText = killTextI18n.vi;
 
           const leaderboard = buildLeaderboard(room);
           broadcastRoom(room, {
@@ -4038,6 +4073,8 @@ export function startMultiplayerServer(port = PORT) {
             killerId: killer?.id ?? null,
             victimLevel: victim.level,
             killText,
+            killTextI18n,
+            deathCauseI18n,
             leaderboard,
             room: serializeRoom(room),
           });
@@ -4063,7 +4100,7 @@ export function startMultiplayerServer(port = PORT) {
           if (typeof msg.mapId === 'string' && msg.mapId.trim()) {
             member.mapId = msg.mapId.trim();
           } else if (!member.mapId) {
-            member.mapId = 'map_meadows_edge';
+            member.mapId = room.activeMapId || (room.roomMode === 'PVP' ? 'map_sunlit_arena' : 'map_meadows_edge');
           }
           if (Array.isArray(msg.velocity) && msg.velocity.length >= 2) {
             member.vx = Number(msg.velocity[0]) || 0;
@@ -4294,8 +4331,19 @@ export function startMultiplayerServer(port = PORT) {
               );
               break;
             }
-            if (msg.event === 'OPEN_CHEST' && p.chestInstanceId) {
-              const openRes = room.sim.openWorldChest(client.id, String(p.chestInstanceId), now);
+            if (msg.event === 'SPAWN_AIRDROP' && room.roomMode === 'PVP') {
+              if (client.id === room.hostId) {
+                room.sim.spawnPvpAirdrop(now, {
+                  id: p.id,
+                  x: p.x,
+                  z: p.z,
+                });
+              }
+              break;
+            }
+            if ((msg.event === 'OPEN_CHEST' || msg.event === 'OPEN_AIRDROP') && (p.chestInstanceId || p.airdropId)) {
+              const cid = String(p.chestInstanceId || p.airdropId);
+              const openRes = room.sim.openWorldChest(client.id, cid, now);
               sendJson(ws, {
                 type: 'GAME_EVENT',
                 senderId: 'SERVER',
@@ -4303,8 +4351,9 @@ export function startMultiplayerServer(port = PORT) {
                 payload: {
                   ok: openRes.ok,
                   reason: openRes.reason || null,
-                  chestInstanceId: String(p.chestInstanceId),
+                  chestInstanceId: cid,
                   dropCount: openRes.drops?.length || 0,
+                  drops: openRes.drops || [],
                 },
               });
               break;
@@ -4395,6 +4444,23 @@ export function startMultiplayerServer(port = PORT) {
           if (msg.event === 'PVP_HIT_PLAYER' && msg.targetId) {
             const targetMember = room.players.get(String(msg.targetId));
             if (targetMember && targetMember.id !== client.id) {
+              if (
+                room.roomMode === 'PVP' &&
+                targetMember.spawnProtectionUntil &&
+                now < targetMember.spawnProtectionUntil
+              ) {
+                sendJson(ws, {
+                  type: 'GAME_EVENT',
+                  senderId: 'SERVER',
+                  event: 'PVP_HIT_BLOCKED',
+                  payload: {
+                    reason: 'SPAWN_PROTECTION',
+                    targetId: targetMember.id,
+                    remainingMs: Math.max(0, targetMember.spawnProtectionUntil - now),
+                  },
+                });
+                break;
+              }
               targetMember.recentDamagers.set(client.id, now);
             }
           }

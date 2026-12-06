@@ -53,7 +53,7 @@ import {
 } from '../../data/difficulty';
 import { DifficultyConfig, DifficultyPreset } from '../../types/game';
 import { GraphicsQuality } from '../../utils/graphicsQuality';
-import { getCurrencyLabel, Language, tr } from '../../i18n/translations';
+import { formatDeathCause, getCurrencyLabel, Language, tr } from '../../i18n/translations';
 import {
   detectTouchDevice,
   isIosSafariBrowser,
@@ -1768,14 +1768,18 @@ export function Overlays() {
             <div className="w-12 h-12 sm:w-14 sm:h-14 mx-auto rounded-full bg-rose-500/20 border-2 border-rose-400 flex items-center justify-center mb-2.5">
               <HeartPulse className="w-6 h-6 sm:w-7 sm:h-7 text-rose-300 animate-pulse" />
             </div>
-            <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-wider text-rose-300 drop-shadow">
+            <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-wider text-rose-300 drop-shadow text-balance">
               {tr(language, 'BẠN ĐÃ GỤC NGÃ', 'YOU HAVE FALLEN')}
             </h2>
             {localMatchStats.deathCause && (
-              <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/85 border border-rose-500/55 text-rose-200 text-xs font-bold">
+              <div
+                data-testid="death-cause-badge"
+                className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/90 border border-amber-500/45 text-rose-100 text-xs font-bold whitespace-nowrap"
+              >
                 <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                 <span>
-                  {tr(language, 'Nguyên nhân:', 'Cause:')} {localMatchStats.deathCause}
+                  {tr(language, 'Nguyên nhân:', 'Cause:')}{' '}
+                  {formatDeathCause(localMatchStats.deathCause, language)}
                 </span>
               </div>
             )}
@@ -1794,21 +1798,21 @@ export function Overlays() {
                 </>
               )}
             </p>
-            <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-[#16100c]/88 border border-[#6e5034]/75 p-2 text-[11px]">
+            <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl fantasy-card p-2 text-[11px]">
               <div>
-                <div className="text-amber-200/70">{tr(language, 'DMG Gây', 'Dmg Dealt')}</div>
+                <div className="text-amber-200/80 whitespace-nowrap">{tr(language, 'Sát thương gây', 'Dmg Dealt')}</div>
                 <div className="font-mono font-extrabold text-amber-300">
                   {localMatchStats.damageDealt.toLocaleString()}
                 </div>
               </div>
               <div>
-                <div className="text-amber-200/70">{tr(language, 'DMG Nhận', 'Dmg Taken')}</div>
+                <div className="text-amber-200/80 whitespace-nowrap">{tr(language, 'Sát thương nhận', 'Dmg Taken')}</div>
                 <div className="font-mono font-extrabold text-rose-300">
                   {localMatchStats.damageTaken.toLocaleString()}
                 </div>
               </div>
               <div>
-                <div className="text-amber-200/70">{tr(language, 'Hồi Máu', 'Healed')}</div>
+                <div className="text-amber-200/80 whitespace-nowrap">{tr(language, 'Hồi Máu', 'Healed')}</div>
                 <div className="font-mono font-extrabold text-emerald-300">
                   +{localMatchStats.healingDone.toLocaleString()}
                 </div>
@@ -1842,27 +1846,31 @@ export function Overlays() {
             <div className="w-12 h-12 sm:w-14 sm:h-14 mx-auto rounded-full bg-red-500/20 border-2 border-red-400 flex items-center justify-center mb-2.5">
               <Skull className="w-6 h-6 sm:w-7 sm:h-7 text-red-300" />
             </div>
-            <h2 className="font-display text-xl sm:text-3xl font-extrabold tracking-wider text-rose-300 drop-shadow">
+            <h2 className="font-display text-xl sm:text-3xl font-extrabold tracking-wider text-rose-300 drop-shadow text-balance">
               {tr(language, 'GỤC NGÃ TRÊN ĐỒNG CỎ', 'FALLEN IN THE MEADOW')}
             </h2>
             {localMatchStats.deathCause && (
-              <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/85 border border-rose-500/55 text-rose-200 text-xs font-bold">
+              <div
+                data-testid="death-cause-badge"
+                className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/90 border border-amber-500/45 text-rose-100 text-xs font-bold whitespace-nowrap"
+              >
                 <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                 <span>
-                  {tr(language, 'Nguyên nhân:', 'Cause:')} {localMatchStats.deathCause}
+                  {tr(language, 'Nguyên nhân:', 'Cause:')}{' '}
+                  {formatDeathCause(localMatchStats.deathCause, language)}
                 </span>
               </div>
             )}
 
-            <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-[#16100c]/88 border border-[#6e5034]/75 p-2.5 text-xs">
+            <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl fantasy-card p-2.5 text-xs">
               <div>
-                <div className="text-[10px] text-amber-200/70">{tr(language, 'DMG Gây', 'Dmg Dealt')}</div>
+                <div className="text-[10px] text-amber-200/80 whitespace-nowrap">{tr(language, 'Sát thương gây', 'Dmg Dealt')}</div>
                 <div className="font-mono font-extrabold text-amber-300">
                   {localMatchStats.damageDealt.toLocaleString()}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-amber-200/70">{tr(language, 'DMG Nhận', 'Dmg Taken')}</div>
+                <div className="text-[10px] text-amber-200/80 whitespace-nowrap">{tr(language, 'Sát thương nhận', 'Dmg Taken')}</div>
                 <div className="font-mono font-extrabold text-rose-300">
                   {localMatchStats.damageTaken.toLocaleString()}
                 </div>
@@ -2082,12 +2090,12 @@ export function Overlays() {
                               </span>
                             ) : (
                               <span
-                                title={row.deathCause ?? undefined}
+                                title={row.deathCause ? formatDeathCause(row.deathCause, language) : undefined}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/80 border border-rose-500/50 text-rose-200 text-[10px] font-semibold max-w-[185px] truncate"
                               >
                                 <Skull className="w-3 h-3 text-rose-400 shrink-0" />
                                 <span className="truncate">
-                                  {row.deathCause || tr(language, 'Quái vật', 'Monster')}
+                                  {formatDeathCause(row.deathCause, language)}
                                   {row.deaths > 1 ? ` (×${row.deaths})` : ''}
                                 </span>
                               </span>

@@ -394,6 +394,19 @@ export class RoomSimulation {
     this._zonesById = new Map((this._manifest?.zones || []).map((z) => [String(z.id), z]));
     this._mapsById = new Map((this._manifest?.maps || []).map((m) => [String(m.id), m]));
 
+    // Phase 8: Bind active map from manifest_json (unifying pvp_arena & open_world on 1 engine)
+    const manifestMaps = Array.isArray(this._manifest?.maps) ? this._manifest.maps : [];
+    const preferredMapType = this.mode === 'PVP' ? 'pvp_arena' : 'open_world';
+    this.activeMap =
+      (room?.activeMapId && this._mapsById.get(String(room.activeMapId))) ||
+      manifestMaps.find((m) => m.mapType === preferredMapType) ||
+      manifestMaps[0] ||
+      null;
+    this.activeMapId =
+      this.activeMap?.id || (this.mode === 'PVP' ? 'map_sunlit_arena' : 'map_meadows_edge');
+    this.pvpAirdropTimes = [180, 360];
+    this.pvpAirdropSpawnedCount = 0;
+
     this.worldChests = new Map();
     this.unlockedPortals = new Set(
       Array.isArray(resume?.unlockedPortals) ? resume.unlockedPortals.map(String) : []
@@ -452,8 +465,15 @@ export class RoomSimulation {
     this.lastSyncedNpcState = new Map();
 
     // Phase 6: Initialize invulnerable NPCs (STATIC & ROAM_POLYGON) from manifest
+    // In PvP arena mode, only load NPCs placed in zones belonging to pvp_arena maps.
     const npcDefById = new Map((this._manifest?.npcs || []).map((n) => [String(n.id), n]));
-    this.npcs = (this._manifest?.zoneNpcPlacements || []).map((pl) =>
+    const npcPlacements = (this._manifest?.zoneNpcPlacements || []).filter((pl) => {
+      if (this.mode !== 'PVP') return true;
+      const z = this._zonesById.get(String(pl.zoneId));
+      const m = z?.mapId ? this._mapsById.get(String(z.mapId)) : null;
+      return m?.mapType === 'pvp_arena' || z?.mapId === this.activeMapId;
+    });
+    this.npcs = npcPlacements.map((pl) =>
       createNpcRuntimeState(pl, npcDefById.get(String(pl.npcId)) || { id: pl.npcId })
     );
     this.hibernationMetrics = {
@@ -475,13 +495,30 @@ export class RoomSimulation {
     if (!manifest || !Array.isArray(manifest.assetDefinitions) || !Array.isArray(manifest.zoneAssetSpawns)) {
       return;
     }
+    const allZones = Array.isArray(manifest.zones) ? manifest.zones : [];
+    const targetMapType = this.mode === 'PVP' ? 'pvp_arena' : 'open_world';
+    const mapIdsForMode = new Set(
+      (Array.isArray(manifest.maps) ? manifest.maps : [])
+        .filter((m) => m.mapType === targetMapType)
+        .map((m) => String(m.id))
+    );
+    const filteredZones =
+      this.mode === 'PVP' && mapIdsForMode.size > 0
+        ? allZones.filter((z) => mapIdsForMode.has(String(z.mapId)))
+        : allZones;
+    const zonesToUse = filteredZones.length > 0 ? filteredZones : allZones;
+    const zoneIdSet = new Set(zonesToUse.map((z) => String(z.id)));
+    const spawnsToUse = manifest.zoneAssetSpawns.filter((sp) => zoneIdSet.has(String(sp.zoneId)));
     const { allInstances } = spawnWorldAssetsDeterministic({
       worldSeed: manifest?.globalBalance?.worldSeed || 'lumina-meadows-edge-v1',
-      zones: Array.isArray(manifest.zones) ? manifest.zones : [],
+      zones: zonesToUse,
       assetDefinitions: manifest.assetDefinitions,
-      zoneAssetSpawns: manifest.zoneAssetSpawns,
+      zoneAssetSpawns: spawnsToUse,
       chunkSize: CHUNK_SIZE,
-      biomeMaps: Array.isArray(manifest.maps) && manifest.maps.length >= 2 ? manifest.maps : null,
+      biomeMaps:
+        Array.isArray(manifest.maps) && manifest.maps.length >= 2 && this.mode !== 'PVP'
+          ? manifest.maps
+          : null,
     });
     this.specialAssets.loadInstances(allInstances, manifest.assetDefinitions);
   }
@@ -636,6 +673,7 @@ export class RoomSimulation {
 
   _applySkillResolution(caster, result) {
     if (!result || !result.ok) return;
+    const now = Date.now();
     if (Array.isArray(result.hits)) {
       for (let i = 0; i < result.hits.length; i++) {
         const hit = result.hits[i];
@@ -644,6 +682,27 @@ export class RoomSimulation {
             this.applyEnemyDamage(hit.targetId, hit.damage, false, null, 0, caster.id);
           } else if (this._bossById.has(hit.targetId)) {
             this.applyBossDamage(hit.targetId, hit.damage, false, null, caster.id);
+          } else if (this.mode === 'PVP' && this.room.players.has(hit.targetId) && hit.targetId !== caster.id) {
+            const targetPl = this.room.players.get(hit.targetId);
+            if (!targetPl || targetPl.alive === false) continue;
+            // Enforce authoritative 5s spawn protection & dash iframe
+            if (targetPl.spawnProtectionUntil && now < targetPl.spawnProtectionUntil) continue;
+            const stEntry = this.playerStamina.get(hit.targetId);
+            if (stEntry?.state?.dashIframeUntil && now < stEntry.state.dashIframeUntil) continue;
+            targetPl.recentDamagers?.set(caster.id, now);
+            this.cb.sendToPlayer?.(this.room, hit.targetId, {
+              type: 'GAME_EVENT',
+              senderId: caster.id,
+              event: 'PVP_HIT_PLAYER',
+              payload: {
+                damage: Math.round(hit.damage),
+                attackerId: caster.id,
+                skillId: result.skillId,
+                isCrit: false,
+                knockbackX: 0,
+                knockbackZ: 0,
+              },
+            });
           }
         }
       }
@@ -1147,7 +1206,7 @@ export class RoomSimulation {
     chest.despawnAt = now + Math.max(0, Number(chest.despawnAfterOpenSec ?? 30)) * 1000;
 
     const lootTable = chest.lootTableId ? this._lootTablesById.get(String(chest.lootTableId)) : null;
-    const drops = lootTable
+    let drops = lootTable
       ? rollLootTableDrops(lootTable, {
           mobLevel: chest.mobLevel || 1,
           itemsById: this._itemsById,
@@ -1158,9 +1217,37 @@ export class RoomSimulation {
           mapId: chest.mapId,
           despawnSec: this.getWorldDropDespawnSec(),
           nowMs: now,
-          idPrefix: 'chestdrop',
+          idPrefix: chest.isAirdrop ? 'airdrop' : 'chestdrop',
         })
       : [];
+
+    // Ensure Shared FFA Airdrop chests always yield at least 1 manifest-backed drop
+    if (drops.length === 0 && chest.isAirdrop) {
+      const manifestItems = Array.from(this._itemsById.values());
+      const weaponOrItem =
+        manifestItems.find((it) => it.itemType === 'WEAPON') || manifestItems[0] || null;
+      if (weaponOrItem) {
+        drops = [
+          {
+            id: `airdrop-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            mapId: chest.mapId,
+            position: [r2(chest.position[0] + 0.8), 0.35, r2(chest.position[2] + 0.5)],
+            type: weaponOrItem.itemType === 'WEAPON' ? 'WEAPON' : 'ITEM',
+            itemId: String(weaponOrItem.id),
+            itemType: weaponOrItem.itemType,
+            nameI18n: weaponOrItem.name,
+            rarity: weaponOrItem.rarity || 'RARE',
+            skinId: weaponOrItem.skinId || null,
+            qty: 1,
+            amount: 1,
+            currentDurability: weaponOrItem.maxDurability ?? null,
+            maxDurability: weaponOrItem.maxDurability ?? null,
+            createdAt: now,
+            despawnAt: now + this.getWorldDropDespawnSec() * 1000,
+          },
+        ];
+      }
+    }
 
     for (const d of drops) {
       this.droppedItems.set(d.id, d);
@@ -1191,6 +1278,83 @@ export class RoomSimulation {
     }
 
     return { ok: true, chest, drops };
+  }
+
+  /**
+   * Phase 8: Server-Authoritative Shared FFA PvP Airdrop Chest.
+   * Spawns a manifest-backed WorldChest inside the active PvP safe zone (or requested coords),
+   * and emits both `CHEST_SPAWNED` and `SPAWN_AIRDROP` so clients render the 3D supply chest
+   * and open/claim loot atomically via `openWorldChest` + `claimLootItemAtomic`.
+   */
+  spawnPvpAirdrop(now = Date.now(), opts = {}) {
+    const safeR = Math.max(8, Math.min(this.halfSize - 8, (this.fog?.radius || this.halfSize) * 0.55));
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 6 + Math.random() * Math.max(4, safeR - 6);
+    const x = Number.isFinite(Number(opts.x))
+      ? Number(opts.x)
+      : r2((this.fog?.centerX || 0) + Math.cos(angle) * dist);
+    const z = Number.isFinite(Number(opts.z))
+      ? Number(opts.z)
+      : r2((this.fog?.centerZ || 0) + Math.sin(angle) * dist);
+
+    const chests = Array.from(this._chestsById.values());
+    const chestDef =
+      chests.find((c) => c.rarity === 'LEGENDARY' || c.rarity === 'EPIC') ||
+      chests[0] ||
+      null;
+    const lootTables = Array.from(this._lootTablesById.values());
+    const lootTable =
+      (chestDef?.lootTableId && this._lootTablesById.get(String(chestDef.lootTableId))) ||
+      lootTables.find((lt) => /boss|rare|legend|airdrop/i.test(String(lt.id))) ||
+      lootTables[0] ||
+      null;
+
+    const chestInstanceId =
+      typeof opts.id === 'string' && opts.id.trim()
+        ? opts.id.trim()
+        : `airdrop-${now}-${Math.random().toString(36).slice(2, 6)}`;
+
+    const chestObj = {
+      id: chestInstanceId,
+      chestId: chestDef ? String(chestDef.id) : 'pvp_airdrop_supply',
+      nameI18n: chestDef?.name || { vi: 'Rương Tiếp Tế Thiên Thạch', en: 'Meteor Supply Airdrop' },
+      descriptionI18n: chestDef?.description || {
+        vi: 'Hòm tiếp tế Shared FFA — ai mở và nhặt trước sẽ sở hữu.',
+        en: 'Shared FFA Supply Drop — first player to open and pick up wins.',
+      },
+      rarity: chestDef?.rarity || 'LEGENDARY',
+      skinId: chestDef?.skinId || null,
+      idleVfxId: chestDef?.idleVfxId || null,
+      openVfxId: chestDef?.openVfxId || null,
+      openAnimationClip: chestDef?.openAnimationClip || 'chest_open',
+      despawnAfterOpenSec: Math.max(10, Number(chestDef?.despawnAfterOpenSec ?? 20)),
+      mapId: this.activeMapId,
+      position: [r2(x), 0, r2(z)],
+      lootTableId: lootTable ? String(lootTable.id) : null,
+      mobLevel: Math.max(3, ...Array.from(this.room.players.values()).map((p) => Number(p.level || 1))),
+      isSmallMob: false,
+      isAirdrop: true,
+      opened: false,
+      openedBy: null,
+      openedAt: null,
+      despawnAt: null,
+      createdAt: now,
+    };
+
+    this.worldChests.set(chestInstanceId, chestObj);
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'CHEST_SPAWNED',
+      payload: { chest: chestObj },
+    });
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'SPAWN_AIRDROP',
+      payload: { id: chestObj.id, x: chestObj.position[0], z: chestObj.position[2], mapId: chestObj.mapId },
+    });
+    return chestObj;
   }
 
   /**
@@ -1868,9 +2032,16 @@ export class RoomSimulation {
     }
     this.nightFactor = damp(this.nightFactor, this.isNight ? 1 : 0, 0.85, dt);
 
-    // 2. Authoritative PvP Toxic Fog
+    // 2. Authoritative PvP Toxic Fog + Server-Authoritative Shared FFA Airdrop Scheduler
     if (this.mode === 'PVP' && this.fog.active) {
       this.fog.elapsedSec += dt;
+      while (
+        this.pvpAirdropSpawnedCount < this.pvpAirdropTimes.length &&
+        this.fog.elapsedSec >= this.pvpAirdropTimes[this.pvpAirdropSpawnedCount]
+      ) {
+        this.pvpAirdropSpawnedCount += 1;
+        this.spawnPvpAirdrop(now);
+      }
       this.fog.phaseRemainingSec = Math.max(0, this.fog.phaseRemainingSec - dt);
       if (this.fog.shrinking) {
         const shrinkRate = Math.max(0.45, (this.fog.radius - this.fog.nextRadius) / Math.max(1, this.fog.phaseRemainingSec + dt));

@@ -2,6 +2,32 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.8.0] - 2026-12-06
+
+### Added
+- **Unified `pvp_arena` Server-Authoritative Runtime (`server/roomSim.mjs`, `server/multiplayer.mjs`):**
+  - Bound PvP rooms directly to the active `map_type = 'pvp_arena'` map from `manifest_json` (e.g., `map_sunlit_arena`), deriving arena bounds, spawns, Toxic Fog center, and scoping Special Interactive Assets & NPCs to `pvp_arena` zones.
+  - Enforced server-authoritative **5-second Spawn Protection** (`spawnProtectionUntil`) on `PVP_HIT_PLAYER` and `SkillExecutor` hits (rejecting protected hits with `PVP_HIT_BLOCKED`), plus Stamina `dashIframeMs` immunity.
+  - Moved **PvP Shared FFA Airdrops** to server-authoritative `roomSim.spawnPvpAirdrop` backed by `manifest_json` chests & loot tables, opening atomically via `openWorldChest` and claiming via `claimLootItemAtomic` (`SHARED_FFA`).
+  - Added bilingual `killTextI18n` & `deathCauseI18n` payloads on `PVP_KILL_EVENT` for VI ↔ EN Kill Feed & Match Summary parity.
+- **Single Source of Truth Keybind Registry (`src/data/keybinds.ts`):**
+  - Centralized all keyboard codes and display labels (`KEYBINDS`) read identically by Gameplay Hotbar (`HUD.tsx`), bottom-right Controls Hints (`HUD.tsx`), Emote Wheel (`Phase3HudWidgets.tsx`), Inventory (`InventoryModal.tsx`), and Tutorial Coach (`src/i18n/translations.ts`).
+  - Resolved the `KeyG` collision between Tactical Item (`G`) and Emote Wheel (reassigned cleanly to `V`).
+- **Unified Fantasy-Amber Design Tokens & Strict Bilingual Death Causes (`src/index.css`, `src/i18n/translations.ts`, `src/components/ui/Overlays.tsx`):**
+  - Added shared Fantasy-Amber CSS tokens & component classes (`.fantasy-panel`, `.fantasy-modal`, `.fantasy-card`, `.fantasy-btn-amber`, `.fantasy-btn-ghost`, `.touch-target-44`) and applied `touch-action: manipulation` + `>= 44×44px` mobile touch targets across Gameplay HUD, Stamina Bar, Inventory Drop/Repair Modal, World Map, Events/NPC/Store Modals, and Death Screen.
+  - Added `formatDeathCause(rawCause, lang)` to eliminate 100% of English leaks in Vietnamese mode (Boss names, Boss skills, Mobs, Hazards, Toasts) and prevent single-word line-wrap breaks (`whitespace-nowrap`, `text-balance`).
+
+### Changed
+- Disabled the legacy client-side Host `PvpAirdropScheduler` when running under `serverAuthoritativeSim`, unifying airdrop scheduling and opening on `server/roomSim.mjs`.
+- Updated `src/components/entities/Player.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/Phase3HudWidgets.tsx`, `src/components/ui/InventoryModal.tsx`, `src/components/ui/NpcStoreEventModals.tsx`, and `src/components/ui/Overlays.tsx` to use Fantasy-Amber tokens, `KEYBINDS`, and strict VI ↔ EN localization.
+
+### Fixed
+- Eliminated English leaks on Death Screen & Match Summary (`Boss (Ancient Forest Guardian)`, `Forest Wisp`, `Blight`, `DMG Gây/Nhận`) and hardcoded Vietnamese hold-action text in `Player.tsx`.
+- Fixed mobile landscape (`844×390`) touch targets under `44px` on `Phase3HudWidgets` and `InventoryModal` action buttons.
+
+### Database
+- Added idempotent performance index migration `server/migrations/0007_perf_indexes.sql` covering hot queries on `world_releases`, `player_fog_of_war`, `player_event_progress`, `player_unlocks`, and `admin_audit_logs` (re-verified `2×` with zero errors; all 6 legacy tables intact).
+
 ## [1.7.5] - 2026-12-06
 
 ### Added

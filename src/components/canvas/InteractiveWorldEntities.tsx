@@ -825,6 +825,8 @@ function PvpAirdropScheduler() {
 
   useFrame(() => {
     const store = useGameStore.getState();
+    // Phase 8: Server-authoritative roomSim schedules Shared FFA PvP Airdrops from manifest_json
+    if (gameRefs.serverAuthoritativeSim) return;
     if (store.mode !== 'PVP' || !store.isHost || !store.started || store.pvpMatchEnded) return;
     const elapsed = store.pvpFog.elapsedSec;
 

@@ -1481,7 +1481,12 @@ export function Player() {
         gameRefs.airdropProgress = 0;
       }
       gameRefs.airdropProgress = Math.min(1, gameRefs.airdropProgress + dt / 1.5);
-      store.setHoldActionUi('Đang mở Rương Thiên Thạch (1.5s)...', gameRefs.airdropProgress);
+      store.setHoldActionUi(
+        store.language === 'en'
+          ? 'Opening Supply Airdrop (1.5s)...'
+          : 'Đang mở Rương Thiên Thạch (1.5s)...',
+        gameRefs.airdropProgress
+      );
       if (gameRefs.airdropProgress >= 1) {
         store.openAirdropChest(nearAirdrop);
         gameRefs.airdropHoldId = null;

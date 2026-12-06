@@ -2,6 +2,94 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Unified Fantasy-Amber Design Tokens (Phase 8) */
+:root {
+  --amber-bg-deep: rgba(18, 13, 9, 0.94);
+  --amber-bg-panel: rgba(28, 21, 15, 0.9);
+  --amber-bg-card: rgba(38, 29, 20, 0.88);
+  --amber-border: rgba(245, 158, 11, 0.45);
+  --amber-border-strong: rgba(251, 191, 36, 0.78);
+  --amber-border-subtle: rgba(168, 132, 92, 0.32);
+  --amber-glow: 0 12px 32px rgba(0, 0, 0, 0.62), 0 0 18px rgba(245, 158, 11, 0.14);
+  --amber-glow-strong: 0 16px 40px rgba(0, 0, 0, 0.72), 0 0 24px rgba(245, 158, 11, 0.28);
+  --amber-text-primary: #fef3c7;
+  --amber-text-muted: #d6c7b2;
+  --amber-accent: #f59e0b;
+  --amber-accent-bright: #fcd34d;
+}
+
+@layer components {
+  .fantasy-panel {
+    background: linear-gradient(180deg, rgba(32, 24, 17, 0.94), rgba(18, 13, 9, 0.95));
+    border: 1px solid var(--amber-border);
+    box-shadow: var(--amber-glow);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: var(--amber-text-primary);
+  }
+
+  .fantasy-modal {
+    background: linear-gradient(180deg, rgba(30, 22, 15, 0.97), rgba(15, 11, 8, 0.98));
+    border: 1.5px solid var(--amber-border-strong);
+    box-shadow: var(--amber-glow-strong);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: var(--amber-text-primary);
+  }
+
+  .fantasy-card {
+    background: var(--amber-bg-card);
+    border: 1px solid var(--amber-border-subtle);
+    box-shadow: inset 0 1px 0 rgba(254, 243, 199, 0.06);
+  }
+
+  .fantasy-heading {
+    color: var(--amber-accent-bright);
+    letter-spacing: 0.02em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    text-wrap: balance;
+  }
+
+  .fantasy-btn-amber {
+    background: linear-gradient(180deg, #f59e0b, #d97706);
+    border: 1px solid rgba(254, 243, 199, 0.45);
+    color: #1c1208;
+    font-weight: 800;
+    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.32);
+    touch-action: manipulation;
+  }
+
+  .fantasy-btn-amber:hover {
+    background: linear-gradient(180deg, #fbbf24, #f59e0b);
+  }
+
+  .fantasy-btn-ghost {
+    background: rgba(38, 29, 20, 0.9);
+    border: 1px solid var(--amber-border);
+    color: var(--amber-text-primary);
+    touch-action: manipulation;
+  }
+
+  .fantasy-btn-ghost:hover {
+    background: rgba(58, 43, 29, 0.95);
+    border-color: var(--amber-border-strong);
+  }
+
+  .touch-target-44 {
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+}
+
+button,
+[role='button'],
+a,
+input,
+select {
+  touch-action: manipulation;
+}
+
 html,
 body,
 #root {

@@ -102,7 +102,7 @@ export function NpcStoreEventModals() {
       <button
         type="button"
         onClick={() => setEventsModalOpen(true)}
-        className="fixed right-3 top-16 sm:right-4 sm:top-20 z-30 min-h-[44px] px-3 py-2 rounded-xl bg-amber-950/85 hover:bg-amber-900/95 border border-amber-400/60 text-amber-100 text-xs font-bold shadow-lg backdrop-blur-sm flex items-center gap-1.5 select-none"
+        className="fixed right-3 top-16 sm:right-4 sm:top-20 z-30 touch-target-44 px-3 py-2 rounded-xl fantasy-panel hover:brightness-110 text-amber-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap select-none"
       >
         <span>🏆</span>
         <span>{lang === 'vi' ? 'Sự Kiện' : 'Events'}</span>
