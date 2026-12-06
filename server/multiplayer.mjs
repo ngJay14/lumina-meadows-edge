@@ -10,6 +10,7 @@ import {
   adminForceLogoutUser,
   adminListAssetSkins,
   adminListUsers,
+  adminCleanupGuests,
   adminPruneInactiveAssetSkins,
   adminResetAssetSkin,
   adminResetUserPassword,
@@ -1157,6 +1158,7 @@ export function startMultiplayerServer(port = PORT) {
           isHost: p.id === r.hostId,
         })),
       }));
+      const activeRel = releaseEngine.getActiveRelease();
       sendHttpJson(res, 200, {
         ok: true,
         activeRooms: rooms.size,
@@ -1166,6 +1168,15 @@ export function startMultiplayerServer(port = PORT) {
         uptimeSec: Math.round((Date.now() - startedAt) / 1000),
         memoryMb: Math.round(mem.rss / (1024 * 1024)),
         db: getDbStatus(),
+        activeRelease: activeRel
+          ? {
+              id: activeRel.id,
+              versionNumber: activeRel.versionNumber,
+              manifestHash: activeRel.manifestHash,
+              publishedBy: activeRel.publishedBy,
+              publishedAt: activeRel.publishedAt,
+            }
+          : null,
         rooms: activeRoomDetails,
       });
       return;
@@ -1176,10 +1187,20 @@ export function startMultiplayerServer(port = PORT) {
       if (!admin) return;
       const search = urlObj.searchParams.get('q') || '';
       const filter = urlObj.searchParams.get('filter') || 'ALL';
-      const limit = Number(urlObj.searchParams.get('limit') || 100);
+      const limit = Number(urlObj.searchParams.get('limit') || 50);
       const offset = Number(urlObj.searchParams.get('offset') || 0);
+      const sortBy = urlObj.searchParams.get('sortBy') || 'default';
+      const sortDir = urlObj.searchParams.get('sortDir') || 'desc';
       const onlineIds = getOnlineProfileIds();
-      const data = await adminListUsers({ search, filter, limit, offset });
+      const data = await adminListUsers({
+        search,
+        filter,
+        limit,
+        offset,
+        onlineProfileIds: Array.from(onlineIds),
+        sortBy,
+        sortDir,
+      });
       const users = data.users.map((u) => ({
         ...u,
         online: onlineIds.has(u.profileId),
@@ -1190,6 +1211,31 @@ export function startMultiplayerServer(port = PORT) {
         ...data,
         users,
       });
+      return;
+    }
+
+    if (pathname === '/api/admin/users/cleanup-guests' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 8192).catch(() => ({}));
+        const olderThanDays = body.olderThanDays !== undefined ? Number(body.olderThanDays) : 7;
+        const onlineIds = Array.from(getOnlineProfileIds());
+        const result = await adminCleanupGuests({ olderThanDays, onlineProfileIds: onlineIds });
+        if (result.ok) {
+          await logAdminAudit({
+            adminId: admin.username || admin.displayName || 'admin',
+            action: 'UPDATE_DRAFT',
+            entityType: 'players',
+            entityId: 'guest_cleanup',
+            summary: `Dọn tài khoản Guest (offline > ${result.olderThanDays} ngày): đã xóa ${result.deletedCount} tài khoản.`,
+            metadata: { olderThanDays: result.olderThanDays, deletedCount: result.deletedCount },
+          });
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
       return;
     }
 
@@ -2545,9 +2591,10 @@ export function startMultiplayerServer(port = PORT) {
       if (!admin) return;
       const limit = Number(urlObj.searchParams.get('limit') || 30);
       const offset = Number(urlObj.searchParams.get('offset') || 0);
-      const [releases, globalBalanceDraft] = await Promise.all([
+      const [releases, globalBalanceDraft, draftStatus] = await Promise.all([
         releaseEngine.listReleases({ limit, offset }),
         releaseEngine.getGlobalBalanceDraft(),
+        releaseEngine.getDraftStatus(),
       ]);
       const active = releaseEngine.getActiveRelease();
       sendHttpJson(res, 200, {
@@ -2560,9 +2607,35 @@ export function startMultiplayerServer(port = PORT) {
           publishedBy: active.publishedBy,
           publishedAt: active.publishedAt,
         },
+        hasUnpublishedChanges: draftStatus.hasUnpublishedChanges,
+        draftManifestHash: draftStatus.draftManifestHash,
         globalBalanceDraft,
         releases,
       });
+      return;
+    }
+
+    if (pathname === '/api/admin/draft/export' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const mapId = urlObj.searchParams.get('mapId') || null;
+      const result = await releaseEngine.exportWorkingDraft({ mapId });
+      sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/draft/import' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 8 * 1024 * 1024);
+        const result = await releaseEngine.importWorkingDraft(body, {
+          adminId: admin.username || admin.displayName || 'admin',
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
       return;
     }
 

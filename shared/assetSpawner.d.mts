@@ -1,6 +1,8 @@
 export interface ScaleDistributionEntry {
   label: string;
   scale: number;
+  minScale?: number;
+  maxScale?: number;
   probability: number;
 }
 

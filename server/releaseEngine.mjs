@@ -841,6 +841,641 @@ export class WorldReleaseEngine {
     return this.getActiveRelease();
   }
 
+  /**
+   * Checks whether Working Draft differs from the currently active published release.
+   */
+  async getDraftStatus() {
+    const active = this.getActiveRelease();
+    const draft = await this.buildWorkingDraft();
+    const compiled = compileManifestArtifact(draft, {
+      versionNumber: 0,
+      releaseId: null,
+      preview: true,
+    });
+    const activeHash = active?.manifestHash || null;
+    const hasUnpublishedChanges = !activeHash || compiled.manifestHash !== activeHash;
+    return {
+      hasUnpublishedChanges,
+      draftManifestHash: compiled.manifestHash,
+      activeManifestHash: activeHash,
+      activeVersionNumber: active?.versionNumber ?? 0,
+    };
+  }
+
+  /**
+   * Exports either the entire Working Draft or a single Map (with all child Zones, Spawns, Bosses,
+   * NPC placements, World Stores, and Portals) as a versioned JSON package.
+   */
+  async exportWorkingDraft({ mapId = null } = {}) {
+    const draft = await this.buildWorkingDraft();
+    const cleanMapId = mapId ? String(mapId).trim() : null;
+
+    if (cleanMapId) {
+      const targetMap = (draft.maps || []).find((m) => m.id === cleanMapId);
+      if (!targetMap) {
+        return { ok: false, status: 404, error: `Không tìm thấy bản đồ "${cleanMapId}".` };
+      }
+      const mapZones = (draft.zones || []).filter((z) => z.mapId === cleanMapId);
+      const zoneIdSet = new Set(mapZones.map((z) => z.id));
+      const zoneAssetSpawns = (draft.zoneAssetSpawns || []).filter((s) => zoneIdSet.has(s.zoneId));
+      const zoneMobSpawns = (draft.zoneMobSpawns || []).filter((s) => zoneIdSet.has(s.zoneId));
+      const zoneBossPlacements = (draft.zoneBossPlacements || []).filter((b) => zoneIdSet.has(b.zoneId));
+      const zoneNpcPlacements = (draft.zoneNpcPlacements || []).filter((p) => zoneIdSet.has(p.zoneId));
+      const stores = (draft.stores || []).filter((st) => st.zoneId && zoneIdSet.has(st.zoneId));
+      const portals = (draft.portals || []).filter(
+        (p) => (p.zoneId && zoneIdSet.has(p.zoneId)) || p.destMapId === cleanMapId
+      );
+
+      return {
+        ok: true,
+        exportData: {
+          format: 'lumina-world-draft-v1',
+          schemaVersion: MANIFEST_SCHEMA_VERSION,
+          scope: 'map',
+          mapId: cleanMapId,
+          exportedAt: new Date().toISOString(),
+          data: {
+            maps: [targetMap],
+            zones: mapZones,
+            zoneAssetSpawns,
+            zoneMobSpawns,
+            zoneBossPlacements,
+            zoneNpcPlacements,
+            stores,
+            portals,
+          },
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      exportData: {
+        format: 'lumina-world-draft-v1',
+        schemaVersion: MANIFEST_SCHEMA_VERSION,
+        scope: 'full',
+        mapId: null,
+        exportedAt: new Date().toISOString(),
+        data: {
+          globalBalance: draft.globalBalance,
+          maps: draft.maps || [],
+          zones: draft.zones || [],
+          assetDefinitions: draft.assetDefinitions || [],
+          zoneAssetSpawns: draft.zoneAssetSpawns || [],
+          zoneMobSpawns: draft.zoneMobSpawns || [],
+          zoneBossPlacements: draft.zoneBossPlacements || [],
+          zoneNpcPlacements: draft.zoneNpcPlacements || [],
+          stores: draft.stores || [],
+          portals: draft.portals || [],
+        },
+      },
+    };
+  }
+
+  /**
+   * Validates and imports a JSON World Draft (single Map or Full Draft) atomically inside a
+   * PostgreSQL transaction so Active Release is never corrupted and partial writes roll back cleanly.
+   * Records `IMPORT_JSON` in `admin_audit_logs`.
+   */
+  async importWorkingDraft(rawPayload, { adminId = 'admin' } = {}) {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      return { ok: false, status: 400, error: 'JSON import rỗng hoặc sai định dạng đối tượng.' };
+    }
+    const pkg = rawPayload.exportData && typeof rawPayload.exportData === 'object' ? rawPayload.exportData : rawPayload;
+    if (pkg.format && pkg.format !== 'lumina-world-draft-v1') {
+      return { ok: false, status: 400, error: `Định dạng JSON không được hỗ trợ: "${pkg.format}".` };
+    }
+    const data = pkg.data && typeof pkg.data === 'object' ? pkg.data : pkg;
+    const arrayKeys = [
+      'maps',
+      'zones',
+      'assetDefinitions',
+      'zoneAssetSpawns',
+      'zoneMobSpawns',
+      'zoneBossPlacements',
+      'zoneNpcPlacements',
+      'stores',
+      'portals',
+    ];
+    let hasAnySection = Boolean(data.globalBalance && typeof data.globalBalance === 'object');
+    for (const k of arrayKeys) {
+      if (data[k] !== undefined) {
+        if (!Array.isArray(data[k])) {
+          return { ok: false, status: 400, error: `Trường "${k}" phải là một mảng (array) hợp lệ.` };
+        }
+        for (let i = 0; i < data[k].length; i++) {
+          const item = data[k][i];
+          if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id.trim()) {
+            return { ok: false, status: 400, error: `Phần tử ${k}[${i}] thiếu "id" dạng chuỗi hợp lệ.` };
+          }
+        }
+        hasAnySection = true;
+      }
+    }
+    if (!hasAnySection) {
+      return { ok: false, status: 400, error: 'File JSON không chứa bất kỳ dữ liệu bản đồ/thực thể nào để import.' };
+    }
+
+    // Merge with current draft in memory and validate BEFORE touching PostgreSQL
+    const currentDraft = await this.buildWorkingDraft();
+    const mergeById = (baseArr, incArr) => {
+      if (!Array.isArray(incArr)) return baseArr;
+      const map = new Map((baseArr || []).map((x) => [x.id, x]));
+      for (const item of incArr) map.set(item.id, item);
+      return Array.from(map.values());
+    };
+    const mergedDraft = {
+      ...currentDraft,
+      globalBalance: data.globalBalance
+        ? sanitizeGlobalBalanceDraft(data.globalBalance, currentDraft.globalBalance?.balanceConfig)
+        : currentDraft.globalBalance,
+      maps: mergeById(currentDraft.maps, data.maps),
+      zones: mergeById(currentDraft.zones, data.zones),
+      assetDefinitions: mergeById(currentDraft.assetDefinitions, data.assetDefinitions),
+      zoneAssetSpawns: mergeById(currentDraft.zoneAssetSpawns, data.zoneAssetSpawns),
+      zoneMobSpawns: mergeById(currentDraft.zoneMobSpawns, data.zoneMobSpawns),
+      zoneBossPlacements: mergeById(currentDraft.zoneBossPlacements, data.zoneBossPlacements),
+      zoneNpcPlacements: mergeById(currentDraft.zoneNpcPlacements, data.zoneNpcPlacements),
+      stores: mergeById(currentDraft.stores, data.stores),
+      portals: mergeById(currentDraft.portals, data.portals),
+    };
+    const validation = validateWorldDraft(mergedDraft);
+    if (!validation.valid) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'VALIDATION_FAILED',
+        error: `Dữ liệu JSON không vượt qua kiểm tra hợp lệ (${validation.errors.length} lỗi). Không ghi vào DB.`,
+        validation,
+      };
+    }
+
+    const pool = this._pool();
+    if (!pool) {
+      return { ok: false, status: 503, error: 'PostgreSQL chưa kết nối, không thể chạy transaction Import JSON.' };
+    }
+
+    const safeAdmin = String(adminId || 'admin').slice(0, 64);
+    const counts = {};
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      if (Array.isArray(data.maps)) {
+        for (const m of data.maps) {
+          await client.query(
+            `INSERT INTO maps (
+               id, slug, map_type, name_i18n, description_i18n, lore_i18n,
+               shape, origin_x, origin_z, width, height, polygon_points,
+               blend_width, blend_noise_scale, theme_config, sort_order, updated_at
+             )
+             VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15::jsonb,$16,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               slug = EXCLUDED.slug,
+               map_type = EXCLUDED.map_type,
+               name_i18n = EXCLUDED.name_i18n,
+               description_i18n = EXCLUDED.description_i18n,
+               lore_i18n = EXCLUDED.lore_i18n,
+               shape = EXCLUDED.shape,
+               origin_x = EXCLUDED.origin_x,
+               origin_z = EXCLUDED.origin_z,
+               width = EXCLUDED.width,
+               height = EXCLUDED.height,
+               polygon_points = EXCLUDED.polygon_points,
+               blend_width = EXCLUDED.blend_width,
+               blend_noise_scale = EXCLUDED.blend_noise_scale,
+               theme_config = EXCLUDED.theme_config,
+               sort_order = EXCLUDED.sort_order,
+               updated_at = NOW()`,
+            [
+              m.id,
+              String(m.slug || m.id).toLowerCase(),
+              m.mapType || 'open_world',
+              JSON.stringify(m.name || { vi: m.id, en: m.id }),
+              JSON.stringify(m.description || { vi: '', en: '' }),
+              JSON.stringify(m.lore || { vi: '', en: '' }),
+              m.shape || 'ROUNDED_RECT',
+              Number(m.originX ?? 0),
+              Number(m.originZ ?? 0),
+              Number(m.width ?? 256),
+              Number(m.height ?? 256),
+              JSON.stringify(Array.isArray(m.polygon) ? m.polygon : []),
+              Number(m.blendWidth ?? 32),
+              Number(m.blendNoiseScale ?? 0.04),
+              JSON.stringify(m.themeConfig || {}),
+              Math.round(Number(m.sortOrder ?? 0)),
+            ]
+          );
+        }
+        counts.maps = data.maps.length;
+      }
+
+      if (Array.isArray(data.zones)) {
+        for (const z of data.zones) {
+          await client.query(
+            `INSERT INTO zones (
+               id, map_id, name_i18n, description_i18n, lore_i18n,
+               shape, center_x, center_z, radius, polygon_points,
+               recommended_level_min, recommended_level_max, fog_reveal_radius,
+               is_safe_zone, sort_order, updated_at
+             )
+             VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               map_id = EXCLUDED.map_id,
+               name_i18n = EXCLUDED.name_i18n,
+               description_i18n = EXCLUDED.description_i18n,
+               lore_i18n = EXCLUDED.lore_i18n,
+               shape = EXCLUDED.shape,
+               center_x = EXCLUDED.center_x,
+               center_z = EXCLUDED.center_z,
+               radius = EXCLUDED.radius,
+               polygon_points = EXCLUDED.polygon_points,
+               recommended_level_min = EXCLUDED.recommended_level_min,
+               recommended_level_max = EXCLUDED.recommended_level_max,
+               fog_reveal_radius = EXCLUDED.fog_reveal_radius,
+               is_safe_zone = EXCLUDED.is_safe_zone,
+               sort_order = EXCLUDED.sort_order,
+               updated_at = NOW()`,
+            [
+              z.id,
+              z.mapId,
+              JSON.stringify(z.name || { vi: z.id, en: z.id }),
+              JSON.stringify(z.description || { vi: '', en: '' }),
+              JSON.stringify(z.lore || { vi: '', en: '' }),
+              z.shape || 'CIRCLE',
+              Number(z.centerX ?? 0),
+              Number(z.centerZ ?? 0),
+              Number(z.radius ?? 48),
+              JSON.stringify(Array.isArray(z.polygon) ? z.polygon : []),
+              Math.round(Number(z.recommendedLevelMin ?? 1)),
+              Math.round(Number(z.recommendedLevelMax ?? 5)),
+              Number(z.fogRevealRadius ?? 32),
+              Boolean(z.isSafeZone),
+              Math.round(Number(z.sortOrder ?? 0)),
+            ]
+          );
+        }
+        counts.zones = data.zones.length;
+      }
+
+      if (Array.isArray(data.assetDefinitions)) {
+        for (const a of data.assetDefinitions) {
+          await client.query(
+            `INSERT INTO asset_definitions (
+               id, is_special, name_i18n, description_i18n, lore_i18n,
+               default_skin_id, animation_mode, collider_type, collider_config,
+               special_effects, idle_vfx_id, trigger_vfx_id, harvest_loot_table_id, updated_at
+             )
+             VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               is_special = EXCLUDED.is_special,
+               name_i18n = EXCLUDED.name_i18n,
+               description_i18n = EXCLUDED.description_i18n,
+               lore_i18n = EXCLUDED.lore_i18n,
+               default_skin_id = EXCLUDED.default_skin_id,
+               animation_mode = EXCLUDED.animation_mode,
+               collider_type = EXCLUDED.collider_type,
+               collider_config = EXCLUDED.collider_config,
+               special_effects = EXCLUDED.special_effects,
+               idle_vfx_id = EXCLUDED.idle_vfx_id,
+               trigger_vfx_id = EXCLUDED.trigger_vfx_id,
+               harvest_loot_table_id = EXCLUDED.harvest_loot_table_id,
+               updated_at = NOW()`,
+            [
+              a.id,
+              Boolean(a.isSpecial),
+              JSON.stringify(a.name || { vi: a.id, en: a.id }),
+              JSON.stringify(a.description || { vi: '', en: '' }),
+              JSON.stringify(a.lore || { vi: '', en: '' }),
+              a.defaultSkinId || null,
+              a.animationMode || 'NONE',
+              a.colliderType || 'NONE',
+              JSON.stringify(a.colliderConfig || {}),
+              JSON.stringify(Array.isArray(a.specialEffects) ? a.specialEffects : []),
+              a.idleVfxId || null,
+              a.triggerVfxId || null,
+              a.harvestLootTableId || null,
+            ]
+          );
+        }
+        counts.assetDefinitions = data.assetDefinitions.length;
+      }
+
+      if (Array.isArray(data.zoneAssetSpawns)) {
+        for (const s of data.zoneAssetSpawns) {
+          await client.query(
+            `INSERT INTO zone_asset_spawns (
+               id, zone_id, asset_id, skin_id, placement_mode, region_polygon,
+               target_count, frequency_weight, min_spacing_m, scale_distribution,
+               random_rotation_y, updated_at
+             )
+             VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10::jsonb,$11,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               zone_id = EXCLUDED.zone_id,
+               asset_id = EXCLUDED.asset_id,
+               skin_id = EXCLUDED.skin_id,
+               placement_mode = EXCLUDED.placement_mode,
+               region_polygon = EXCLUDED.region_polygon,
+               target_count = EXCLUDED.target_count,
+               frequency_weight = EXCLUDED.frequency_weight,
+               min_spacing_m = EXCLUDED.min_spacing_m,
+               scale_distribution = EXCLUDED.scale_distribution,
+               random_rotation_y = EXCLUDED.random_rotation_y,
+               updated_at = NOW()`,
+            [
+              s.id,
+              s.zoneId,
+              s.assetId,
+              s.skinId || null,
+              s.placementMode || 'WHOLE_ZONE',
+              JSON.stringify(Array.isArray(s.regionPolygon) ? s.regionPolygon : []),
+              Math.round(Number(s.targetCount ?? 12)),
+              Number(s.frequencyWeight ?? 1),
+              Number(s.minSpacingM ?? 4),
+              JSON.stringify(Array.isArray(s.scaleDistribution) ? s.scaleDistribution : []),
+              s.randomRotationY !== false,
+            ]
+          );
+        }
+        counts.zoneAssetSpawns = data.zoneAssetSpawns.length;
+      }
+
+      if (Array.isArray(data.portals)) {
+        for (const p of data.portals) {
+          await client.query(
+            `INSERT INTO portal_definitions (
+               id, name_i18n, description_i18n, lore_i18n, skin_id, idle_vfx_id, activate_vfx_id,
+               teleport_mode, dest_map_id, dest_x, dest_z, unlocked_by_default, zone_id, pos_x, pos_z, updated_at
+             )
+             VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               name_i18n = EXCLUDED.name_i18n,
+               description_i18n = EXCLUDED.description_i18n,
+               lore_i18n = EXCLUDED.lore_i18n,
+               skin_id = EXCLUDED.skin_id,
+               idle_vfx_id = EXCLUDED.idle_vfx_id,
+               activate_vfx_id = EXCLUDED.activate_vfx_id,
+               teleport_mode = EXCLUDED.teleport_mode,
+               dest_map_id = EXCLUDED.dest_map_id,
+               dest_x = EXCLUDED.dest_x,
+               dest_z = EXCLUDED.dest_z,
+               unlocked_by_default = EXCLUDED.unlocked_by_default,
+               zone_id = EXCLUDED.zone_id,
+               pos_x = EXCLUDED.pos_x,
+               pos_z = EXCLUDED.pos_z,
+               updated_at = NOW()`,
+            [
+              p.id,
+              JSON.stringify(p.name || { vi: p.id, en: p.id }),
+              JSON.stringify(p.description || { vi: '', en: '' }),
+              JSON.stringify(p.lore || { vi: '', en: '' }),
+              p.skinId || null,
+              p.idleVfxId || null,
+              p.activateVfxId || null,
+              p.teleportMode || 'FIXED_DESTINATION',
+              p.destMapId || null,
+              Number(p.destX ?? 0),
+              Number(p.destZ ?? 0),
+              p.unlockedByDefault !== false,
+              p.zoneId || null,
+              Number(p.posX ?? 0),
+              Number(p.posZ ?? 0),
+            ]
+          );
+        }
+        counts.portals = data.portals.length;
+      }
+
+      if (Array.isArray(data.zoneMobSpawns)) {
+        for (const s of data.zoneMobSpawns) {
+          await client.query(
+            `INSERT INTO zone_mob_spawns (
+               id, zone_id, mob_id, skin_id, override_name_i18n, override_description_i18n,
+               override_lore_i18n, level_min, level_max, hp, base_damage, spawn_count, respawn_sec,
+               spawn_area_polygon, skills_config, reward_mode, loot_table_id, chest_id, updated_at
+             )
+             VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               zone_id = EXCLUDED.zone_id,
+               mob_id = EXCLUDED.mob_id,
+               skin_id = EXCLUDED.skin_id,
+               override_name_i18n = EXCLUDED.override_name_i18n,
+               override_description_i18n = EXCLUDED.override_description_i18n,
+               override_lore_i18n = EXCLUDED.override_lore_i18n,
+               level_min = EXCLUDED.level_min,
+               level_max = EXCLUDED.level_max,
+               hp = EXCLUDED.hp,
+               base_damage = EXCLUDED.base_damage,
+               spawn_count = EXCLUDED.spawn_count,
+               respawn_sec = EXCLUDED.respawn_sec,
+               spawn_area_polygon = EXCLUDED.spawn_area_polygon,
+               skills_config = EXCLUDED.skills_config,
+               reward_mode = EXCLUDED.reward_mode,
+               loot_table_id = EXCLUDED.loot_table_id,
+               chest_id = EXCLUDED.chest_id,
+               updated_at = NOW()`,
+            [
+              s.id,
+              s.zoneId,
+              s.mobId,
+              s.skinId || null,
+              s.overrideName ? JSON.stringify(s.overrideName) : null,
+              s.overrideDescription ? JSON.stringify(s.overrideDescription) : null,
+              s.overrideLore ? JSON.stringify(s.overrideLore) : null,
+              Math.round(Number(s.levelMin ?? 1)),
+              Math.round(Number(s.levelMax ?? 5)),
+              s.hp != null ? Number(s.hp) : null,
+              s.baseDamage != null ? Number(s.baseDamage) : null,
+              Math.round(Number(s.spawnCount ?? 4)),
+              Math.round(Number(s.respawnSec ?? 30)),
+              JSON.stringify(Array.isArray(s.spawnAreaPolygon) ? s.spawnAreaPolygon : []),
+              JSON.stringify(Array.isArray(s.skillsConfig) ? s.skillsConfig : []),
+              s.rewardMode || 'DIRECT_DROP',
+              s.lootTableId || null,
+              s.chestId || null,
+            ]
+          );
+        }
+        counts.zoneMobSpawns = data.zoneMobSpawns.length;
+      }
+
+      if (Array.isArray(data.zoneBossPlacements)) {
+        for (const b of data.zoneBossPlacements) {
+          await client.query(
+            `INSERT INTO zone_boss_placements (
+               id, zone_id, boss_id, skin_id, arena_x, arena_z, arena_radius,
+               override_name_i18n, override_description_i18n, override_lore_i18n,
+               hp, base_damage, skills_config, phases_override, boss_respawn_sec,
+               reward_mode, loot_table_id, chest_id, spawn_portal_id, updated_at
+             )
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18,$19,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               zone_id = EXCLUDED.zone_id,
+               boss_id = EXCLUDED.boss_id,
+               skin_id = EXCLUDED.skin_id,
+               arena_x = EXCLUDED.arena_x,
+               arena_z = EXCLUDED.arena_z,
+               arena_radius = EXCLUDED.arena_radius,
+               override_name_i18n = EXCLUDED.override_name_i18n,
+               override_description_i18n = EXCLUDED.override_description_i18n,
+               override_lore_i18n = EXCLUDED.override_lore_i18n,
+               hp = EXCLUDED.hp,
+               base_damage = EXCLUDED.base_damage,
+               skills_config = EXCLUDED.skills_config,
+               phases_override = EXCLUDED.phases_override,
+               boss_respawn_sec = EXCLUDED.boss_respawn_sec,
+               reward_mode = EXCLUDED.reward_mode,
+               loot_table_id = EXCLUDED.loot_table_id,
+               chest_id = EXCLUDED.chest_id,
+               spawn_portal_id = EXCLUDED.spawn_portal_id,
+               updated_at = NOW()`,
+            [
+              b.id,
+              b.zoneId,
+              b.bossId,
+              b.skinId || null,
+              Number(b.arenaX ?? 0),
+              Number(b.arenaZ ?? 0),
+              Number(b.arenaRadius ?? 14),
+              b.overrideName ? JSON.stringify(b.overrideName) : null,
+              b.overrideDescription ? JSON.stringify(b.overrideDescription) : null,
+              b.overrideLore ? JSON.stringify(b.overrideLore) : null,
+              b.hp != null ? Number(b.hp) : null,
+              b.baseDamage != null ? Number(b.baseDamage) : null,
+              JSON.stringify(Array.isArray(b.skillsConfig) ? b.skillsConfig : []),
+              JSON.stringify(Array.isArray(b.phasesOverride) ? b.phasesOverride : []),
+              b.bossRespawnSec != null ? Math.round(Number(b.bossRespawnSec)) : null,
+              b.rewardMode || 'CHEST_SPAWN',
+              b.lootTableId || null,
+              b.chestId || null,
+              b.spawnPortalId || null,
+            ]
+          );
+        }
+        counts.zoneBossPlacements = data.zoneBossPlacements.length;
+      }
+
+      if (Array.isArray(data.stores)) {
+        for (const st of data.stores) {
+          await client.query(
+            `INSERT INTO store_definitions (
+               id, name_i18n, description_i18n, lore_i18n, skin_id, idle_vfx_id,
+               placement_type, zone_id, pos_x, pos_z, offers, updated_at
+             )
+             VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9,$10,$11::jsonb,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               name_i18n = EXCLUDED.name_i18n,
+               description_i18n = EXCLUDED.description_i18n,
+               lore_i18n = EXCLUDED.lore_i18n,
+               skin_id = EXCLUDED.skin_id,
+               idle_vfx_id = EXCLUDED.idle_vfx_id,
+               placement_type = EXCLUDED.placement_type,
+               zone_id = EXCLUDED.zone_id,
+               pos_x = EXCLUDED.pos_x,
+               pos_z = EXCLUDED.pos_z,
+               offers = EXCLUDED.offers,
+               updated_at = NOW()`,
+            [
+              st.id,
+              JSON.stringify(st.name || { vi: st.id, en: st.id }),
+              JSON.stringify(st.description || { vi: '', en: '' }),
+              JSON.stringify(st.lore || { vi: '', en: '' }),
+              st.skinId || null,
+              st.idleVfxId || null,
+              st.placementType || 'NPC_BOUND',
+              st.zoneId || null,
+              Number(st.posX ?? 0),
+              Number(st.posZ ?? 0),
+              JSON.stringify(Array.isArray(st.offers) ? st.offers : []),
+            ]
+          );
+        }
+        counts.stores = data.stores.length;
+      }
+
+      if (Array.isArray(data.zoneNpcPlacements)) {
+        for (const np of data.zoneNpcPlacements) {
+          await client.query(
+            `INSERT INTO zone_npc_placements (
+               id, zone_id, npc_id, movement_mode, pos_x, pos_z, facing_y,
+               roam_polygon, roam_speed, updated_at
+             )
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               zone_id = EXCLUDED.zone_id,
+               npc_id = EXCLUDED.npc_id,
+               movement_mode = EXCLUDED.movement_mode,
+               pos_x = EXCLUDED.pos_x,
+               pos_z = EXCLUDED.pos_z,
+               facing_y = EXCLUDED.facing_y,
+               roam_polygon = EXCLUDED.roam_polygon,
+               roam_speed = EXCLUDED.roam_speed,
+               updated_at = NOW()`,
+            [
+              np.id,
+              np.zoneId,
+              np.npcId,
+              np.movementMode || 'STATIC',
+              Number(np.posX ?? 0),
+              Number(np.posZ ?? 0),
+              Number(np.facingY ?? 0),
+              JSON.stringify(Array.isArray(np.roamPolygon) ? np.roamPolygon : []),
+              Number(np.roamSpeed ?? 1.8),
+            ]
+          );
+        }
+        counts.zoneNpcPlacements = data.zoneNpcPlacements.length;
+      }
+
+      if (data.globalBalance && typeof data.globalBalance === 'object') {
+        const gb = sanitizeGlobalBalanceDraft(data.globalBalance, currentDraft.globalBalance?.balanceConfig);
+        await client.query(
+          `UPDATE global_balance_draft
+           SET balance_config = $1::jsonb,
+               default_inventory_slots = $2,
+               max_inventory_slots_cap = $3,
+               world_drop_despawn_sec = $4,
+               unarmed_base_damage = $5,
+               updated_by = $6,
+               updated_at = NOW()
+           WHERE id = 1`,
+          [
+            JSON.stringify(gb.balanceConfig),
+            gb.defaultInventorySlots,
+            gb.maxInventorySlotsCap,
+            gb.worldDropDespawnSec,
+            gb.unarmedBaseDamage,
+            safeAdmin,
+          ]
+        );
+        counts.globalBalance = 1;
+      }
+
+      const scope = pkg.scope === 'map' && pkg.mapId ? `map:${pkg.mapId}` : 'full';
+      const summary = `Import JSON (${scope}): ${Object.entries(counts)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ')}`;
+
+      await client.query(
+        `INSERT INTO admin_audit_logs (admin_id, action, entity_type, entity_id, summary, metadata)
+         VALUES ($1, 'IMPORT_JSON', 'world_draft', $2, $3, $4::jsonb)`,
+        [safeAdmin, pkg.mapId || 'full', summary.slice(0, 500), JSON.stringify({ scope, counts })]
+      );
+
+      await client.query('COMMIT');
+      return { ok: true, scope, counts, summary };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      return {
+        ok: false,
+        status: 400,
+        error: `Import JSON thất bại và đã tự động Rollback transaction: ${err.message}`,
+      };
+    } finally {
+      client.release();
+    }
+  }
+
   _toPublicReleaseMeta(rel) {
     return {
       id: rel.id,

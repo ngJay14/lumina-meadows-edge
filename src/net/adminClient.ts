@@ -83,6 +83,13 @@ export interface AdminOverviewResponse {
     poolWaiting: number;
     lastError: string | null;
   };
+  activeRelease?: {
+    id: number;
+    versionNumber: number;
+    manifestHash: string;
+    publishedBy: string;
+    publishedAt: string;
+  } | null;
   rooms: AdminRoomDetail[];
 }
 
@@ -187,19 +194,28 @@ export async function fetchAdminUsers(params: {
   q?: string;
   filter?: string;
   limit?: number;
+  offset?: number;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
 }): Promise<{
   ok: boolean;
   dbConnected: boolean;
   users: AdminUserRecord[];
   total: number;
+  filteredTotal?: number;
   lockedCount: number;
   registeredCount: number;
+  guestCount?: number;
+  onlineCount?: number;
 } | null> {
   try {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
     if (params.filter) qs.set('filter', params.filter);
     if (params.limit) qs.set('limit', String(params.limit));
+    if (params.offset) qs.set('offset', String(params.offset));
+    if (params.sortBy) qs.set('sortBy', params.sortBy);
+    if (params.sortDir) qs.set('sortDir', params.sortDir);
     const res = await fetch(`/api/admin/users?${qs.toString()}`, {
       headers: adminHeaders(),
       cache: 'no-store',
@@ -208,6 +224,21 @@ export async function fetchAdminUsers(params: {
     return await res.json();
   } catch {
     return null;
+  }
+}
+
+export async function adminCleanupGuests(
+  olderThanDays = 7
+): Promise<{ ok: boolean; deletedCount?: number; olderThanDays?: number; error?: string }> {
+  try {
+    const res = await fetch('/api/admin/users/cleanup-guests', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ olderThanDays }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Lỗi kết nối server khi dọn tài khoản Guest.' };
   }
 }
 
@@ -1512,5 +1543,154 @@ export async function validateAdminWorldDraft(
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể kiểm tra hợp lệ bản nháp thế giới.' };
+  }
+}
+
+// ============================================================================
+// Phase 7B: Release Engine, Export/Import JSON & Audit Logs APIs
+// ============================================================================
+
+export interface AdminReleaseRecord {
+  id: number;
+  versionNumber: number;
+  status: 'PUBLISHED' | 'ARCHIVED' | 'ROLLED_BACK' | string;
+  isActive: boolean;
+  notes: string;
+  manifestHash: string;
+  publishedBy: string;
+  publishedAt: string;
+}
+
+export interface AdminReleasesResponse {
+  ok: boolean;
+  activeRelease: {
+    id: number;
+    versionNumber: number;
+    manifestHash: string;
+    etag?: string;
+    publishedBy: string;
+    publishedAt: string;
+  };
+  hasUnpublishedChanges: boolean;
+  draftManifestHash: string;
+  releases: AdminReleaseRecord[];
+}
+
+export async function fetchAdminReleases(limit = 30, offset = 0): Promise<AdminReleasesResponse | null> {
+  try {
+    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    const res = await fetch(`/api/admin/releases?${qs.toString()}`, {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as AdminReleasesResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function publishAdminRelease(notes: string): Promise<{
+  ok: boolean;
+  code?: string;
+  error?: string;
+  release?: AdminReleaseRecord;
+  validation?: WorldValidationResult;
+}> {
+  try {
+    const res = await fetch('/api/admin/releases/publish', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ notes }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xuất bản thế giới (lỗi kết nối).' };
+  }
+}
+
+export async function rollbackAdminRelease(
+  releaseId: number,
+  notes = ''
+): Promise<{ ok: boolean; error?: string; release?: AdminReleaseRecord }> {
+  try {
+    const res = await fetch(`/api/admin/releases/${releaseId}/rollback`, {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ notes }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể Rollback bản phát hành.' };
+  }
+}
+
+export async function exportAdminDraftJson(mapId?: string | null): Promise<{
+  ok: boolean;
+  exportData?: Record<string, unknown>;
+  error?: string;
+}> {
+  try {
+    const qs = mapId ? `?mapId=${encodeURIComponent(mapId)}` : '';
+    const res = await fetch(`/api/admin/draft/export${qs}`, {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xuất JSON bản nháp.' };
+  }
+}
+
+export async function importAdminDraftJson(payload: unknown): Promise<{
+  ok: boolean;
+  code?: string;
+  scope?: string;
+  counts?: Record<string, number>;
+  summary?: string;
+  validation?: WorldValidationResult;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/draft/import', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể nhập JSON bản nháp.' };
+  }
+}
+
+export interface AdminAuditLogRecord {
+  id: number;
+  adminId: string;
+  action: 'UPDATE_DRAFT' | 'PUBLISH' | 'ROLLBACK' | 'PRUNE_BLOBS' | 'IMPORT_JSON' | string;
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export async function fetchAdminAuditLogs(params?: {
+  limit?: number;
+  offset?: number;
+  action?: string;
+}): Promise<{ ok: boolean; logs: AdminAuditLogRecord[] }> {
+  try {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    if (params?.action) qs.set('action', params.action);
+    const res = await fetch(`/api/admin/audit-logs?${qs.toString()}`, {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    return { ok: Boolean(data.ok), logs: Array.isArray(data.logs) ? data.logs : [] };
+  } catch {
+    return { ok: false, logs: [] };
   }
 }

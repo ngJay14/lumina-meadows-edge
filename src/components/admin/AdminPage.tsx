@@ -6,6 +6,7 @@ import {
   Ban,
   Box,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Cpu,
   Database,
@@ -19,6 +20,7 @@ import {
   LogOut,
   Map as MapIcon,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Save,
   Search,
@@ -30,25 +32,31 @@ import {
   Sparkles,
   Sun,
   Sword,
+  Trash2,
   Unlock,
   Users,
   X,
 } from 'lucide-react';
 import {
+  adminCleanupGuests,
   adminForceLogout,
   adminLogin,
   adminLogout,
   adminResetPassword,
   adminSetLock,
+  AdminAuditLogRecord,
   AdminOverviewResponse,
   AdminUserRecord,
+  fetchAdminAuditLogs,
   fetchAdminGameConfig,
   fetchAdminMe,
   fetchAdminOverview,
   fetchAdminUsers,
   resetAdminGameConfig,
   saveAdminGameConfig,
+  WorldValidationIssue,
 } from '../../net/adminClient';
+import { AdminReleaseBar } from './AdminReleaseBar';
 import {
   applyLiveGameConfig,
   cloneDefaultGameConfig,
@@ -85,8 +93,9 @@ const AdminNpcsStoresEventsTab = lazy(() =>
   import('./AdminNpcsStoresEventsTab').then((m) => ({ default: m.AdminNpcsStoresEventsTab }))
 );
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_WIZARD' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'NPCS_STORES_EVENTS' | 'ROOMS';
-type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
+type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'CHARACTERS_ITEMS' | 'WORLD_WIZARD' | 'WORLD_ASSETS' | 'SKILLS' | 'ENTITIES_LOOT' | 'NPCS_STORES_EVENTS' | 'ROOMS' | 'AUDIT_LOGS';
+type UserFilter = 'ALL' | 'ONLINE' | 'GUEST' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
+type UserSortBy = 'default' | 'level' | 'lastLogin' | 'updatedAt' | 'name';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
   key: keyof GameBalanceConfig[S];
@@ -151,11 +160,39 @@ export function AdminPage() {
 
   // Users tab state
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
-  const [userStats, setUserStats] = useState({ total: 0, lockedCount: 0, registeredCount: 0, dbConnected: true });
+  const [userStats, setUserStats] = useState({
+    total: 0,
+    filteredTotal: 0,
+    lockedCount: 0,
+    registeredCount: 0,
+    guestCount: 0,
+    onlineCount: 0,
+    dbConnected: true,
+  });
   const [userSearch, setUserSearch] = useState('');
   const [userFilter, setUserFilter] = useState<UserFilter>('ALL');
+  const [userSortBy, setUserSortBy] = useState<UserSortBy>('default');
+  const [userSortDir, setUserSortDir] = useState<'asc' | 'desc'>('desc');
+  const [userPage, setUserPage] = useState(0);
+  const USER_PAGE_SIZE = 25;
   const [usersLoading, setUsersLoading] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+
+  // Guest Cleanup Modal state
+  const [guestCleanupOpen, setGuestCleanupOpen] = useState(false);
+  const [guestCleanupDays, setGuestCleanupDays] = useState<number>(7);
+  const [guestCleanupBusy, setGuestCleanupBusy] = useState(false);
+
+  // Release bar & Validation jump state
+  const [releaseRefreshSignal, setReleaseRefreshSignal] = useState(0);
+  const [wizardFocusIssue, setWizardFocusIssue] = useState<WorldValidationIssue | null>(null);
+
+  // Audit Logs tab state
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLogRecord[]>([]);
+  const [auditActionFilter, setAuditActionFilter] = useState<string>('');
+  const [auditPage, setAuditPage] = useState(0);
+  const AUDIT_PAGE_SIZE = 30;
+  const [auditLoading, setAuditLoading] = useState(false);
 
   // Reset Password Modal
   const [resetTarget, setResetTarget] = useState<AdminUserRecord | null>(null);
@@ -200,18 +237,60 @@ export function AdminPage() {
 
   const loadUsers = useCallback(async () => {
     setUsersLoading(true);
-    const data = await fetchAdminUsers({ q: userSearch.trim(), filter: userFilter, limit: 150 });
+    const data = await fetchAdminUsers({
+      q: userSearch.trim(),
+      filter: userFilter,
+      limit: USER_PAGE_SIZE,
+      offset: userPage * USER_PAGE_SIZE,
+      sortBy: userSortBy,
+      sortDir: userSortDir,
+    });
     setUsersLoading(false);
     if (data?.ok) {
       setUsers(data.users);
       setUserStats({
         total: data.total,
+        filteredTotal: data.filteredTotal ?? data.total,
         lockedCount: data.lockedCount,
         registeredCount: data.registeredCount,
+        guestCount: data.guestCount ?? Math.max(0, data.total - data.registeredCount),
+        onlineCount: data.onlineCount ?? 0,
         dbConnected: data.dbConnected,
       });
     }
-  }, [userSearch, userFilter]);
+  }, [userSearch, userFilter, userPage, userSortBy, userSortDir]);
+
+  const loadAuditLogs = useCallback(async () => {
+    setAuditLoading(true);
+    const res = await fetchAdminAuditLogs({
+      limit: AUDIT_PAGE_SIZE,
+      offset: auditPage * AUDIT_PAGE_SIZE,
+      action: auditActionFilter || undefined,
+    });
+    setAuditLoading(false);
+    if (res.ok) {
+      setAuditLogs(res.logs);
+    }
+  }, [auditActionFilter, auditPage]);
+
+  const handleConfirmGuestCleanup = async () => {
+    setGuestCleanupBusy(true);
+    const res = await adminCleanupGuests(guestCleanupDays);
+    setGuestCleanupBusy(false);
+    if (res.ok) {
+      pushToast(
+        'ok',
+        `Đã dọn sạch ${res.deletedCount ?? 0} tài khoản Guest (offline > ${res.olderThanDays ?? guestCleanupDays} ngày).`
+      );
+      setGuestCleanupOpen(false);
+      setUserPage(0);
+      void loadUsers();
+      void loadOverview();
+      void loadAuditLogs();
+    } else {
+      pushToast('err', res.error || 'Dọn tài khoản Guest thất bại.');
+    }
+  };
 
   const loadGameConfig = useCallback(async () => {
     setConfigLoading(true);
@@ -231,7 +310,8 @@ export function AdminPage() {
     void loadOverview();
     void loadUsers();
     void loadGameConfig();
-  }, [adminUser, loadOverview, loadUsers, loadGameConfig]);
+    void loadAuditLogs();
+  }, [adminUser, loadOverview, loadUsers, loadGameConfig, loadAuditLogs]);
 
   // Periodic live overview refresh every 12s while signed in
   useEffect(() => {
@@ -667,6 +747,8 @@ export function AdminPage() {
                 void loadOverview();
                 void loadUsers();
                 void loadGameConfig();
+                void loadAuditLogs();
+                setReleaseRefreshSignal((n) => n + 1);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 border border-stone-700 text-xs font-semibold text-stone-200 transition"
             >
@@ -691,6 +773,21 @@ export function AdminPage() {
           </div>
         </div>
       </header>
+
+      {/* Persistent Phase 7B Release Bar (Draft / Playtest / Publish / Rollback / Export-Import JSON) */}
+      <AdminReleaseBar
+        pushToast={pushToast}
+        refreshSignal={releaseRefreshSignal}
+        onDraftChanged={() => {
+          void loadOverview();
+          void loadAuditLogs();
+          setReleaseRefreshSignal((n) => n + 1);
+        }}
+        onJumpToValidationIssue={(issue) => {
+          setActiveTab('WORLD_WIZARD');
+          setWizardFocusIssue({ ...issue });
+        }}
+      />
 
       {/* Toast Notification */}
       {toast && (
@@ -721,7 +818,7 @@ export function AdminPage() {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5 pb-16">
         {/* Live Telemetry Summary Cards */}
-        <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5">
             <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
               <span>Đang Online (WS)</span>
@@ -773,9 +870,9 @@ export function AdminPage() {
             <div className="text-[10px] text-stone-500 mt-0.5">Bị chặn login & vào phòng</div>
           </div>
 
-          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5 col-span-2 lg:col-span-1">
+          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5">
             <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
-              <span>PostgreSQL & RAM</span>
+              <span>PostgreSQL &amp; RAM</span>
               <Database
                 className={`w-4 h-4 ${overview?.db?.connected ? 'text-emerald-400' : 'text-rose-400'}`}
               />
@@ -797,6 +894,19 @@ export function AdminPage() {
               {modifiedFromDefaultsCount > 0
                 ? `${modifiedFromDefaultsCount} thông số đang tùy chỉnh`
                 : 'Thông số game: Mặc định'}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-stone-900/85 border border-amber-500/30 p-3.5">
+            <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
+              <span>Active Release</span>
+              <Rocket className="w-4 h-4 text-amber-400" />
+            </div>
+            <div className="mt-1 text-2xl font-mono font-extrabold text-amber-200">
+              v{overview?.activeRelease?.versionNumber ?? 0}
+            </div>
+            <div className="text-[10px] text-stone-500 mt-0.5 font-mono truncate">
+              #{overview?.activeRelease?.manifestHash?.slice(0, 10) || 'bootstrap'}
             </div>
           </div>
         </section>
@@ -936,6 +1046,23 @@ export function AdminPage() {
             <Server className="w-4 h-4" />
             Phòng đang hoạt động ({overview?.activeRooms ?? 0})
           </button>
+
+          <button
+            type="button"
+            data-testid="admin-tab-audit-logs"
+            onClick={() => {
+              setActiveTab('AUDIT_LOGS');
+              void loadAuditLogs();
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'AUDIT_LOGS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            Audit Logs
+          </button>
         </nav>
 
         {/* ================= TAB 1: USER MANAGEMENT ================= */}
@@ -960,6 +1087,8 @@ export function AdminPage() {
                 {(
                   [
                     ['ALL', 'Tất cả'],
+                    ['ONLINE', `Online (${userStats.onlineCount})`],
+                    ['GUEST', `Guest (${userStats.guestCount})`],
                     ['REGISTERED', 'Đã đăng ký'],
                     ['LOCKED', 'Đang bị khóa'],
                     ['ADMINS', 'Admin'],
@@ -968,19 +1097,59 @@ export function AdminPage() {
                   <button
                     key={f}
                     type="button"
-                    onClick={() => setUserFilter(f)}
+                    data-testid={`user-filter-${f.toLowerCase()}`}
+                    onClick={() => {
+                      setUserFilter(f);
+                      setUserPage(0);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
                       userFilter === f
-                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        ? f === 'ONLINE'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-amber-500/20 border-amber-400 text-amber-200'
                         : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
                     }`}
                   >
                     {label}
                   </button>
                 ))}
+                <select
+                  value={userSortBy}
+                  onChange={(e) => {
+                    setUserSortBy(e.target.value as UserSortBy);
+                    setUserPage(0);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-stone-950 border border-stone-700 text-xs text-stone-200"
+                >
+                  <option value="default">Sắp xếp: Mặc định</option>
+                  <option value="level">Sắp xếp: Cấp độ</option>
+                  <option value="lastLogin">Sắp xếp: Đăng nhập cuối</option>
+                  <option value="updatedAt">Sắp xếp: Cập nhật</option>
+                  <option value="name">Sắp xếp: Tên</option>
+                </select>
                 <button
                   type="button"
-                  onClick={() => void loadUsers()}
+                  onClick={() => setUserSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                  className="px-2.5 py-1.5 rounded-xl bg-stone-950 border border-stone-700 text-xs font-mono text-stone-300 hover:text-white"
+                  title="Đổi chiều sắp xếp"
+                >
+                  {userSortDir === 'desc' ? '↓' : '↑'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="guest-cleanup-btn"
+                  onClick={() => setGuestCleanupOpen(true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/50 text-xs font-bold text-rose-200 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Dọn Guest
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserPage(0);
+                    void loadUsers();
+                  }}
                   className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-stone-950 text-xs font-extrabold transition"
                 >
                   Tìm
@@ -1166,6 +1335,34 @@ export function AdminPage() {
                     )}
                   </tbody>
                 </table>
+              </div>
+              {/* Pagination Footer */}
+              <div className="px-4 py-2.5 bg-stone-950/70 border-t border-stone-800 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
+                <span>
+                  Hiển thị <strong className="text-stone-200">{users.length}</strong> /{' '}
+                  <strong className="text-stone-200">{userStats.filteredTotal}</strong> tài khoản khớp bộ lọc
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={userPage === 0}
+                    onClick={() => setUserPage((p) => Math.max(0, p - 1))}
+                    className="px-3 py-1 rounded-lg bg-stone-900 border border-stone-700 text-stone-200 disabled:opacity-40"
+                  >
+                    Trước
+                  </button>
+                  <span className="font-mono text-amber-200">
+                    Trang {userPage + 1} / {Math.max(1, Math.ceil(userStats.filteredTotal / USER_PAGE_SIZE))}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={(userPage + 1) * USER_PAGE_SIZE >= userStats.filteredTotal}
+                    onClick={() => setUserPage((p) => p + 1)}
+                    className="px-3 py-1 rounded-lg bg-stone-900 border border-stone-700 text-stone-200 disabled:opacity-40"
+                  >
+                    Sau
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -2003,7 +2200,14 @@ export function AdminPage() {
               </div>
             }
           >
-            <AdminWorldWizardTab pushToast={pushToast} />
+            <AdminWorldWizardTab
+              pushToast={pushToast}
+              onDraftMutated={() => {
+                setReleaseRefreshSignal((n) => n + 1);
+                void loadAuditLogs();
+              }}
+              externalFocusIssue={wizardFocusIssue}
+            />
           </Suspense>
         )}
 
@@ -2122,7 +2326,187 @@ export function AdminPage() {
             )}
           </section>
         )}
+
+        {/* ================= TAB 5: ADMIN AUDIT LOGS ================= */}
+        {activeTab === 'AUDIT_LOGS' && (
+          <section className="space-y-4" data-testid="admin-audit-logs-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-stone-900/80 border border-stone-800 rounded-2xl p-3.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  ['', 'Tất cả hành động'],
+                  ['UPDATE_DRAFT', 'UPDATE_DRAFT'],
+                  ['PUBLISH', 'PUBLISH'],
+                  ['ROLLBACK', 'ROLLBACK'],
+                  ['IMPORT_JSON', 'IMPORT_JSON'],
+                  ['PRUNE_BLOBS', 'PRUNE_BLOBS'],
+                ].map(([act, label]) => (
+                  <button
+                    key={act || 'ALL'}
+                    type="button"
+                    onClick={() => {
+                      setAuditActionFilter(act);
+                      setAuditPage(0);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                      auditActionFilter === act
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadAuditLogs()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-950 hover:bg-stone-800 border border-stone-700 text-xs font-semibold text-stone-200"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-amber-300 ${auditLoading ? 'animate-spin' : ''}`} />
+                Tải lại
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-stone-900/85 border border-stone-800 overflow-hidden shadow-xl">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[780px]">
+                  <thead>
+                    <tr className="bg-stone-950/90 border-b border-stone-800 text-[11px] uppercase tracking-wider text-stone-400">
+                      <th className="py-3 px-4">Thời gian</th>
+                      <th className="py-3 px-3">Admin</th>
+                      <th className="py-3 px-3">Hành động</th>
+                      <th className="py-3 px-3">Đối tượng</th>
+                      <th className="py-3 px-4">Chi tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-800/80 text-xs">
+                    {auditLoading && auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-stone-400">
+                          Đang tải nhật ký kiểm toán...
+                        </td>
+                      </tr>
+                    ) : auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-stone-500">
+                          Chưa có bản ghi Audit Log nào khớp bộ lọc.
+                        </td>
+                      </tr>
+                    ) : (
+                      auditLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-stone-800/30">
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-stone-400 whitespace-nowrap">
+                            {formatDateTime(log.createdAt)}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-amber-200">{log.adminId}</td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold border ${
+                                log.action === 'PUBLISH'
+                                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                                  : log.action === 'ROLLBACK'
+                                    ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                                    : log.action === 'IMPORT_JSON'
+                                      ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
+                                      : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                              }`}
+                            >
+                              {log.action}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-stone-300">
+                            {log.entityType}
+                            {log.entityId ? `:${log.entityId}` : ''}
+                          </td>
+                          <td className="py-2.5 px-4 text-stone-200">{log.summary}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div className="px-4 py-2.5 bg-stone-950/70 border-t border-stone-800 flex items-center justify-between text-xs text-stone-400">
+                <span>Trang {auditPage + 1}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={auditPage === 0}
+                    onClick={() => setAuditPage((p) => Math.max(0, p - 1))}
+                    className="px-3 py-1 rounded-lg bg-stone-900 border border-stone-700 text-stone-200 disabled:opacity-40"
+                  >
+                    Trước
+                  </button>
+                  <button
+                    type="button"
+                    disabled={auditLogs.length < AUDIT_PAGE_SIZE}
+                    onClick={() => setAuditPage((p) => p + 1)}
+                    className="px-3 py-1 rounded-lg bg-stone-900 border border-stone-700 text-stone-200 disabled:opacity-40"
+                  >
+                    Sau
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
       </main>
+
+      {/* ================= MODAL: GUEST CLEANUP ================= */}
+      {guestCleanupOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-stone-900 border border-rose-500/50 shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-300 font-bold text-base">
+                <Trash2 className="w-5 h-5" />
+                <span>Dọn tài khoản Guest (Guest Cleanup)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGuestCleanupOpen(false)}
+                className="text-stone-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-stone-300 leading-relaxed">
+              Thao tác này chỉ xóa các tài khoản Khách (chưa đăng ký username, không phải Admin và hiện{' '}
+              <strong>không Online</strong>). Hiện có <strong className="text-amber-300">{userStats.guestCount}</strong>{' '}
+              tài khoản Guest trong hệ thống.
+            </p>
+            <label className="block space-y-1.5 text-xs">
+              <span className="text-stone-300 font-semibold">Ngưỡng thời gian không hoạt động:</span>
+              <select
+                value={guestCleanupDays}
+                onChange={(e) => setGuestCleanupDays(Number(e.target.value))}
+                className="w-full rounded-xl bg-stone-950 border border-stone-700 px-3 py-2 text-stone-100"
+              >
+                <option value={0}>Tất cả Guest đang Offline (0 ngày)</option>
+                <option value={7}>Không hoạt động hơn 7 ngày</option>
+                <option value={30}>Không hoạt động hơn 30 ngày</option>
+                <option value={90}>Không hoạt động hơn 90 ngày</option>
+              </select>
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-800">
+              <button
+                type="button"
+                onClick={() => setGuestCleanupOpen(false)}
+                className="px-3.5 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={guestCleanupBusy}
+                onClick={() => void handleConfirmGuestCleanup()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {guestCleanupBusy ? 'Đang dọn...' : 'Xác nhận Dọn Guest'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= MODAL: RESET USER PASSWORD ================= */}
       {resetTarget && (

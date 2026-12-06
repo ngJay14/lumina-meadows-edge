@@ -1,10 +1,13 @@
 import type {
   PolygonPoint2D,
   PortalDefinition,
+  StoreDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
+  ZoneAssetSpawnDefinition,
   ZoneBossPlacementDefinition,
   ZoneMobSpawnDefinition,
+  ZoneNpcPlacementDefinition,
 } from '../../../data/worldManifest';
 
 export const CHUNK_SIZE_M = 64;
@@ -257,12 +260,23 @@ export function getMapThemeColors(map: WorldMapDefinition): {
   return { fill: ground, stroke: accent, fog, bgm };
 }
 
+export function isPolygonInsideZone2D(poly: PolygonPoint2D[], zone: WorldZoneDefinition | null | undefined): boolean {
+  if (!zone || !Array.isArray(poly) || poly.length < 3) return false;
+  for (const pt of poly) {
+    if (!isPointInZone2D(pt, zone)) return false;
+  }
+  return true;
+}
+
 export interface WorldWizardSnapshot {
   maps: WorldMapDefinition[];
   zones: WorldZoneDefinition[];
   zoneMobSpawns: ZoneMobSpawnDefinition[];
   zoneBossPlacements: ZoneBossPlacementDefinition[];
   portals: PortalDefinition[];
+  zoneAssetSpawns: ZoneAssetSpawnDefinition[];
+  zoneNpcPlacements: ZoneNpcPlacementDefinition[];
+  stores: StoreDefinition[];
 }
 
 export function cloneWizardSnapshot(snap: WorldWizardSnapshot): WorldWizardSnapshot {

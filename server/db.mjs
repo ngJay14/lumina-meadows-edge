@@ -1276,13 +1276,24 @@ export async function isProfileLocked(profileId) {
   }
 }
 
-export async function adminListUsers({ search = '', filter = 'ALL', limit = 100, offset = 0 } = {}) {
+export async function adminListUsers({
+  search = '',
+  filter = 'ALL',
+  limit = 100,
+  offset = 0,
+  onlineProfileIds = [],
+  sortBy = 'default',
+  sortDir = 'desc',
+} = {}) {
   if (!dbReady || !pool) {
-    return { users: [], total: 0, lockedCount: 0, registeredCount: 0 };
+    return { users: [], total: 0, filteredTotal: 0, lockedCount: 0, registeredCount: 0, guestCount: 0, onlineCount: 0 };
   }
   const safeLimit = Math.max(1, Math.min(200, Number(limit || 100)));
   const safeOffset = Math.max(0, Number(offset || 0));
   const cleanSearch = String(search || '').trim();
+  const onlineArr = Array.isArray(onlineProfileIds)
+    ? onlineProfileIds.map((id) => String(id)).filter(Boolean)
+    : [];
   const whereParts = [];
   const params = [];
 
@@ -1297,22 +1308,51 @@ export async function adminListUsers({ search = '', filter = 'ALL', limit = 100,
   const f = String(filter || 'ALL').toUpperCase();
   if (f === 'REGISTERED') {
     whereParts.push('p.username IS NOT NULL');
+  } else if (f === 'GUEST') {
+    whereParts.push(`p.username IS NULL AND p.role <> 'ADMIN'`);
   } else if (f === 'LOCKED') {
     whereParts.push('p.is_locked = TRUE');
   } else if (f === 'ADMINS') {
     whereParts.push(`p.role = 'ADMIN'`);
+  } else if (f === 'ONLINE') {
+    if (onlineArr.length === 0) {
+      whereParts.push('FALSE');
+    } else {
+      params.push(onlineArr);
+      whereParts.push(`p.profile_id = ANY($${params.length}::text[])`);
+    }
   }
 
   const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+  const dir = String(sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  const sb = String(sortBy || 'default').toLowerCase();
+  let orderSql = `(p.role = 'ADMIN') DESC, p.is_locked DESC, p.last_login_at DESC NULLS LAST, p.updated_at DESC`;
+  if (sb === 'level') {
+    orderSql = `p.best_level ${dir}, p.total_kills ${dir}, p.updated_at DESC`;
+  } else if (sb === 'lastlogin') {
+    orderSql = `p.last_login_at ${dir} NULLS LAST, p.updated_at DESC`;
+  } else if (sb === 'updatedat') {
+    orderSql = `p.updated_at ${dir}`;
+  } else if (sb === 'name') {
+    orderSql = `LOWER(COALESCE(p.display_name, p.username, p.profile_id)) ${dir}`;
+  }
 
   try {
-    const summaryRes = await pool.query(`
-      SELECT
+    const summaryRes = await pool.query(
+      `SELECT
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE is_locked = TRUE)::int AS locked_count,
-        COUNT(*) FILTER (WHERE username IS NOT NULL)::int AS registered_count
-      FROM players
-    `);
+        COUNT(*) FILTER (WHERE username IS NOT NULL)::int AS registered_count,
+        COUNT(*) FILTER (WHERE username IS NULL AND role <> 'ADMIN')::int AS guest_count,
+        COUNT(*) FILTER (WHERE profile_id = ANY($1::text[]))::int AS online_count
+      FROM players`,
+      [onlineArr]
+    );
+
+    const filteredRes = await pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM players p ${whereSql}`,
+      params
+    );
 
     const listParams = [...params, safeLimit, safeOffset];
     const limitIdx = params.length + 1;
@@ -1330,24 +1370,69 @@ export async function adminListUsers({ search = '', filter = 'ALL', limit = 100,
          GROUP BY profile_id
        ) sc ON sc.profile_id = p.profile_id
        ${whereSql}
-       ORDER BY (p.role = 'ADMIN') DESC, p.is_locked DESC, p.last_login_at DESC NULLS LAST, p.updated_at DESC
+       ORDER BY ${orderSql}
        LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
       listParams
     );
 
-    const s = summaryRes.rows[0] || { total: 0, locked_count: 0, registered_count: 0 };
+    const s = summaryRes.rows[0] || { total: 0, locked_count: 0, registered_count: 0, guest_count: 0, online_count: 0 };
     return {
       users: rowsRes.rows.map((r) => ({
         ...formatPlayerRow(r),
         activeSessions: Number(r.active_sessions || 0),
       })),
       total: Number(s.total || 0),
+      filteredTotal: Number(filteredRes.rows[0]?.cnt || 0),
       lockedCount: Number(s.locked_count || 0),
       registeredCount: Number(s.registered_count || 0),
+      guestCount: Number(s.guest_count || 0),
+      onlineCount: Number(s.online_count || 0),
     };
   } catch (err) {
     console.warn('[Lumina DB] adminListUsers failed:', err.message);
-    return { users: [], total: 0, lockedCount: 0, registeredCount: 0 };
+    return { users: [], total: 0, filteredTotal: 0, lockedCount: 0, registeredCount: 0, guestCount: 0, onlineCount: 0 };
+  }
+}
+
+export async function adminCleanupGuests({ olderThanDays = 7, onlineProfileIds = [] } = {}) {
+  if (!dbReady || !pool) {
+    return { ok: false, error: 'PostgreSQL chưa sẵn sàng.', deletedCount: 0 };
+  }
+  const days = Math.max(0, Math.min(3650, Math.floor(Number(olderThanDays) || 0)));
+  const onlineArr = Array.isArray(onlineProfileIds)
+    ? onlineProfileIds.map((id) => String(id)).filter(Boolean)
+    : [];
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const params = [onlineArr];
+    let ageClause = '';
+    if (days > 0) {
+      params.push(days);
+      ageClause = `AND COALESCE(last_login_at, updated_at, created_at) < NOW() - ($2::int * INTERVAL '1 day')`;
+    }
+    const res = await client.query(
+      `DELETE FROM players
+       WHERE username IS NULL
+         AND role <> 'ADMIN'
+         AND NOT (profile_id = ANY($1::text[]))
+         ${ageClause}
+       RETURNING profile_id`,
+      params
+    );
+    await client.query('COMMIT');
+    return {
+      ok: true,
+      deletedCount: res.rowCount || 0,
+      olderThanDays: days,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn('[Lumina DB] adminCleanupGuests failed:', err.message);
+    return { ok: false, error: err.message, deletedCount: 0 };
+  } finally {
+    client.release();
   }
 }
 

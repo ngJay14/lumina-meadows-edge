@@ -11,10 +11,10 @@ import { prepareBiomeMaps, sampleBiomeAt } from './biomeSampler.mjs';
 const TWO_PI = Math.PI * 2;
 
 export const DEFAULT_SCALE_DISTRIBUTION = Object.freeze([
-  { label: 'small', scale: 0.8, probability: 0.25 },
-  { label: 'medium', scale: 1.0, probability: 0.5 },
-  { label: 'large', scale: 1.25, probability: 0.2 },
-  { label: 'giant', scale: 1.6, probability: 0.05 },
+  { label: 'small', scale: 0.8, minScale: 0.7, maxScale: 0.9, probability: 0.25 },
+  { label: 'medium', scale: 1.0, minScale: 0.9, maxScale: 1.15, probability: 0.5 },
+  { label: 'large', scale: 1.25, minScale: 1.15, maxScale: 1.4, probability: 0.2 },
+  { label: 'giant', scale: 1.6, minScale: 1.45, maxScale: 1.8, probability: 0.05 },
 ]);
 
 /**
@@ -116,20 +116,32 @@ export function isPointInZone(x, z, zone) {
  * Normalizes scale_distribution into a canonical array of `{ label, scale, probability }`.
  */
 export function normalizeScaleDistributionEntries(raw) {
+  const buildEntry = (label, e) => {
+    const rawMin = e.minScale !== undefined && e.minScale !== null ? Number(e.minScale) : NaN;
+    const rawMax = e.maxScale !== undefined && e.maxScale !== null ? Number(e.maxScale) : NaN;
+    const rawScale = e.scale !== undefined && e.scale !== null ? Number(e.scale) : NaN;
+    const hasRange = Number.isFinite(rawMin) && Number.isFinite(rawMax) && rawMin > 0 && rawMax > 0;
+    const minScale = hasRange ? Math.min(rawMin, rawMax) : (Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1);
+    const maxScale = hasRange ? Math.max(rawMin, rawMax) : minScale;
+    const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : Number(((minScale + maxScale) / 2).toFixed(4));
+    const probability = Number(e.probability ?? e.weight ?? 0);
+    if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(probability) || probability < 0) return null;
+    return {
+      label: String(label),
+      scale,
+      minScale,
+      maxScale,
+      probability,
+    };
+  };
+
   if (Array.isArray(raw) && raw.length > 0) {
     const out = [];
     for (let i = 0; i < raw.length; i++) {
       const e = raw[i];
       if (!e || typeof e !== 'object') continue;
-      const scale = Number(e.scale ?? e.minScale ?? 1);
-      const probability = Number(e.probability ?? e.weight ?? 0);
-      if (Number.isFinite(scale) && scale > 0 && Number.isFinite(probability) && probability >= 0) {
-        out.push({
-          label: String(e.label ?? e.bucket ?? `tier_${i}`),
-          scale,
-          probability,
-        });
-      }
+      const entry = buildEntry(e.label ?? e.bucket ?? `tier_${i}`, e);
+      if (entry) out.push(entry);
     }
     if (out.length > 0) return out;
   } else if (raw && typeof raw === 'object') {
@@ -139,11 +151,8 @@ export function normalizeScaleDistributionEntries(raw) {
       const k = keys[i];
       const v = raw[k];
       if (!v || typeof v !== 'object') continue;
-      const scale = Number(v.scale ?? 1);
-      const probability = Number(v.probability ?? v.weight ?? 0);
-      if (Number.isFinite(scale) && scale > 0 && Number.isFinite(probability) && probability >= 0) {
-        out.push({ label: k, scale, probability });
-      }
+      const entry = buildEntry(k, v);
+      if (entry) out.push(entry);
     }
     if (out.length > 0) return out;
   }
@@ -338,7 +347,12 @@ export function spawnZoneAssetsDeterministic({
     }
 
     const picked = seededPickWeighted(rng, scaleDist) || DEFAULT_SCALE_DISTRIBUTION[1];
-    const scale = Number(picked.scale ?? 1);
+    const pMin = Number(picked.minScale ?? picked.scale ?? 1);
+    const pMax = Number(picked.maxScale ?? picked.scale ?? 1);
+    const scale =
+      Number.isFinite(pMin) && Number.isFinite(pMax) && pMax > pMin + 1e-6
+        ? pMin + rng() * (pMax - pMin)
+        : Number(picked.scale ?? pMin ?? 1);
     const scaleLabel = String(picked.label ?? 'medium');
     const rotationY = randomRotationY ? rng() * TWO_PI : 0;
 

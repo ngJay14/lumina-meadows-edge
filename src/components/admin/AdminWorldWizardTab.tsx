@@ -17,47 +17,65 @@ import {
   Save,
   ShieldCheck,
   Skull,
+  Sparkles,
+  Store as StoreIcon,
   Trash2,
+  Trees,
   Undo2,
+  UserCheck,
 } from 'lucide-react';
 import type {
+  AssetDefinition,
   BossDefinition,
   ChestDefinition,
   LootTableDefinition,
   MobDefinition,
+  NpcDefinition,
   PolygonPoint2D,
   PortalDefinition,
   SkillDefinition,
+  StoreDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
   ZoneAssetSpawnDefinition,
   ZoneBossPlacementDefinition,
   ZoneMobSpawnDefinition,
+  ZoneNpcPlacementDefinition,
 } from '../../data/worldManifest';
 import {
   deleteAdminMap,
   deleteAdminPortal,
+  deleteAdminStore,
   deleteAdminZone,
   deleteAdminZoneBossPlacement,
   deleteAdminZoneMobSpawn,
+  deleteAdminZoneNpcPlacement,
+  deleteAdminZoneSpawn,
+  fetchAdminAssetDefinitions,
   fetchAdminBosses,
   fetchAdminChests,
   fetchAdminLootTables,
   fetchAdminMaps,
   fetchAdminMobs,
   fetchAdminModelSkins,
+  fetchAdminNpcs,
   fetchAdminPortals,
   fetchAdminSkills,
+  fetchAdminStores,
   fetchAdminZoneBossPlacements,
   fetchAdminZoneMobSpawns,
+  fetchAdminZoneNpcPlacements,
   fetchAdminZones,
   fetchAdminZoneSpawns,
   ModelSkinRecord,
   saveAdminMap,
   saveAdminPortal,
+  saveAdminStore,
   saveAdminZone,
   saveAdminZoneBossPlacement,
   saveAdminZoneMobSpawn,
+  saveAdminZoneNpcPlacement,
+  saveAdminZoneSpawn,
   validateAdminWorldDraft,
   WorldValidationIssue,
 } from '../../net/adminClient';
@@ -66,6 +84,8 @@ import {
   createRegularPolygon,
   getMapBounds,
   getZoneBounds,
+  hasPolygonSelfIntersection2D,
+  isPolygonInsideZone2D,
   polygonCentroid,
   WorldWizardSnapshot,
 } from './worldWizard/wizardGeometry';
@@ -78,9 +98,17 @@ import {
   WorldCanvas2D,
 } from './worldWizard/WorldCanvas2D';
 import { MobOverrideModal } from './worldWizard/MobOverrideModal';
+import { ensureCanonicalScaleTiers, ScaleDistributionEditor } from './worldWizard/ScaleDistributionEditor';
+import {
+  isOptimisticLockConflict,
+  OptimisticLockAlert,
+  OptimisticLockConflictState,
+} from './OptimisticLockAlert';
 
 interface Props {
   pushToast: (kind: 'ok' | 'err', text: string) => void;
+  onDraftMutated?: () => void;
+  externalFocusIssue?: WorldValidationIssue | null;
 }
 
 const EMPTY_SNAPSHOT: WorldWizardSnapshot = {
@@ -89,12 +117,16 @@ const EMPTY_SNAPSHOT: WorldWizardSnapshot = {
   zoneMobSpawns: [],
   zoneBossPlacements: [],
   portals: [],
+  zoneAssetSpawns: [],
+  zoneNpcPlacements: [],
+  stores: [],
 };
 
-export function AdminWorldWizardTab({ pushToast }: Props) {
+export function AdminWorldWizardTab({ pushToast, onDraftMutated, externalFocusIssue }: Props) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [validating, setValidating] = useState(false);
+  const [lockConflict, setLockConflict] = useState<OptimisticLockConflictState | null>(null);
 
   // Reference registries
   const [mobs, setMobs] = useState<MobDefinition[]>([]);
@@ -103,7 +135,8 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
   const [skins, setSkins] = useState<ModelSkinRecord[]>([]);
   const [lootTables, setLootTables] = useState<LootTableDefinition[]>([]);
   const [chests, setChests] = useState<ChestDefinition[]>([]);
-  const [zoneAssetSpawns, setZoneAssetSpawns] = useState<ZoneAssetSpawnDefinition[]>([]);
+  const [assetDefinitions, setAssetDefinitions] = useState<AssetDefinition[]>([]);
+  const [npcs, setNpcs] = useState<NpcDefinition[]>([]);
 
   // Baseline IDs from DB for create vs update & delete detection
   const [persistedIds, setPersistedIds] = useState<{
@@ -112,17 +145,32 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     zoneMobSpawns: Set<string>;
     zoneBossPlacements: Set<string>;
     portals: Set<string>;
+    zoneAssetSpawns: Set<string>;
+    zoneNpcPlacements: Set<string>;
+    stores: Set<string>;
   }>({
     maps: new Set(),
     zones: new Set(),
     zoneMobSpawns: new Set(),
     zoneBossPlacements: new Set(),
     portals: new Set(),
+    zoneAssetSpawns: new Set(),
+    zoneNpcPlacements: new Set(),
+    stores: new Set(),
   });
 
   // Undo/Redo spatial workspace state
   const history = useUndoRedo<WorldWizardSnapshot>(EMPTY_SNAPSHOT, cloneWizardSnapshot);
-  const { maps, zones, zoneMobSpawns, zoneBossPlacements, portals } = history.state;
+  const {
+    maps,
+    zones,
+    zoneMobSpawns,
+    zoneBossPlacements,
+    portals,
+    zoneAssetSpawns,
+    zoneNpcPlacements,
+    stores,
+  } = history.state;
 
   // Canvas & Tool UI state
   const [viewport, setViewport] = useState<CanvasViewport>({ cx: 0, cz: 0, zoom: 1.4 });
@@ -135,9 +183,16 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     bosses: true,
     portals: true,
     mobAreas: true,
+    assetRegions: true,
+    assetDots: true,
+    npcs: true,
+    stores: true,
   });
   const [selected, setSelected] = useState<SelectedEntity>(null);
   const [drawingPoints, setDrawingPoints] = useState<PolygonPoint2D[]>([]);
+  const [redrawTarget, setRedrawTarget] = useState<
+    { kind: 'assetSpawn'; id: string } | { kind: 'npcPlacement'; id: string } | null
+  >(null);
 
   // Mob Override Modal state
   const [mobModalState, setMobModalState] = useState<{
@@ -158,6 +213,7 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
 
   const loadAll = useCallback(async () => {
     setLoading(true);
+    setLockConflict(null);
     const [
       mapsRes,
       zonesRes,
@@ -170,7 +226,11 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       skinsRes,
       lootRes,
       chestsRes,
+      assetDefsRes,
       assetSpawnsRes,
+      npcsRes,
+      npcPlacementsRes,
+      storesRes,
     ] = await Promise.all([
       fetchAdminMaps(),
       fetchAdminZones(),
@@ -183,7 +243,11 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       fetchAdminModelSkins(),
       fetchAdminLootTables(),
       fetchAdminChests(),
+      fetchAdminAssetDefinitions(),
       fetchAdminZoneSpawns(),
+      fetchAdminNpcs(),
+      fetchAdminZoneNpcPlacements(),
+      fetchAdminStores(),
     ]);
 
     const snap: WorldWizardSnapshot = {
@@ -192,6 +256,9 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       zoneMobSpawns: mobSpawnsRes,
       zoneBossPlacements: bossPlacementsRes,
       portals: portalsRes,
+      zoneAssetSpawns: assetSpawnsRes,
+      zoneNpcPlacements: npcPlacementsRes,
+      stores: storesRes,
     };
     history.reset(snap);
     setPersistedIds({
@@ -200,6 +267,9 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       zoneMobSpawns: new Set(mobSpawnsRes.map((s) => s.id)),
       zoneBossPlacements: new Set(bossPlacementsRes.map((b) => b.id)),
       portals: new Set(portalsRes.map((p) => p.id)),
+      zoneAssetSpawns: new Set(assetSpawnsRes.map((a) => a.id)),
+      zoneNpcPlacements: new Set(npcPlacementsRes.map((n) => n.id)),
+      stores: new Set(storesRes.map((st) => st.id)),
     });
     setMobs(mobsRes);
     setBosses(bossesRes);
@@ -207,7 +277,8 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     setSkins(skinsRes?.skins || []);
     setLootTables(lootRes);
     setChests(chestsRes);
-    setZoneAssetSpawns(assetSpawnsRes);
+    setAssetDefinitions(assetDefsRes);
+    setNpcs(npcsRes);
     setValidationErrors([]);
     setValidationChecked(false);
     setFocusedErrorKey(null);
@@ -278,6 +349,12 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     selected?.type === 'boss' ? zoneBossPlacements.find((b) => b.id === selected.id) || null : null;
   const activePortalEntity =
     selected?.type === 'portal' ? portals.find((p) => p.id === selected.id) || null : null;
+  const activeAssetSpawnEntity =
+    selected?.type === 'assetSpawn' ? zoneAssetSpawns.find((a) => a.id === selected.id) || null : null;
+  const activeNpcPlacementEntity =
+    selected?.type === 'npcPlacement' ? zoneNpcPlacements.find((n) => n.id === selected.id) || null : null;
+  const activeStoreEntity =
+    selected?.type === 'store' ? stores.find((st) => st.id === selected.id) || null : null;
 
   // Compute set of error entity keys for Canvas red highlight
   const errorEntityIds = useMemo(() => {
@@ -344,6 +421,36 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     [history]
   );
 
+  const updateAssetSpawnTransient = useCallback(
+    (spawnId: string, updater: (s: ZoneAssetSpawnDefinition) => ZoneAssetSpawnDefinition) => {
+      history.setTransient((prev) => ({
+        ...prev,
+        zoneAssetSpawns: prev.zoneAssetSpawns.map((s) => (s.id === spawnId ? updater(s) : s)),
+      }));
+    },
+    [history]
+  );
+
+  const updateNpcPlacementTransient = useCallback(
+    (placementId: string, updater: (p: ZoneNpcPlacementDefinition) => ZoneNpcPlacementDefinition) => {
+      history.setTransient((prev) => ({
+        ...prev,
+        zoneNpcPlacements: prev.zoneNpcPlacements.map((p) => (p.id === placementId ? updater(p) : p)),
+      }));
+    },
+    [history]
+  );
+
+  const updateStoreTransient = useCallback(
+    (storeId: string, updater: (st: StoreDefinition) => StoreDefinition) => {
+      history.setTransient((prev) => ({
+        ...prev,
+        stores: prev.stores.map((st) => (st.id === storeId ? updater(st) : st)),
+      }));
+    },
+    [history]
+  );
+
   // Committed inspector updaters (each change pushes to Undo stack)
   const commitMapPatch = (mapId: string, patch: Partial<WorldMapDefinition>) => {
     history.commit((prev) => ({
@@ -370,6 +477,27 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     history.commit((prev) => ({
       ...prev,
       portals: prev.portals.map((p) => (p.id === portalId ? { ...p, ...patch } : p)),
+    }));
+  };
+
+  const commitAssetSpawnPatch = (spawnId: string, patch: Partial<ZoneAssetSpawnDefinition>) => {
+    history.commit((prev) => ({
+      ...prev,
+      zoneAssetSpawns: prev.zoneAssetSpawns.map((a) => (a.id === spawnId ? { ...a, ...patch } : a)),
+    }));
+  };
+
+  const commitNpcPlacementPatch = (placementId: string, patch: Partial<ZoneNpcPlacementDefinition>) => {
+    history.commit((prev) => ({
+      ...prev,
+      zoneNpcPlacements: prev.zoneNpcPlacements.map((n) => (n.id === placementId ? { ...n, ...patch } : n)),
+    }));
+  };
+
+  const commitStorePatch = (storeId: string, patch: Partial<StoreDefinition>) => {
+    history.commit((prev) => ({
+      ...prev,
+      stores: prev.stores.map((st) => (st.id === storeId ? { ...st, ...patch } : st)),
     }));
   };
 
@@ -515,9 +643,154 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       });
       setPendingMobPolyDraft(null);
       pushToast('ok', `Đã vẽ vùng sinh quái (${pts.length} đỉnh). Hãy bấm Áp dụng trong Modal.`);
+    } else if (toolMode === 'DRAW_ASSET_POLY') {
+      if (hasPolygonSelfIntersection2D(pts)) {
+        pushToast('err', 'Đa giác vùng Asset bị tự cắt! Hãy vẽ lại đa giác hợp lệ.');
+      } else if (redrawTarget?.kind === 'assetSpawn') {
+        commitAssetSpawnPatch(redrawTarget.id, {
+          placementMode: 'POLYGON_REGION',
+          regionPolygon: pts,
+        });
+        setSelected({ type: 'assetSpawn', id: redrawTarget.id });
+        setRedrawTarget(null);
+        pushToast('ok', `Đã cập nhật vùng POLYGON_REGION (${pts.length} đỉnh) cho Asset Spawn.`);
+      } else {
+        const targetZone =
+          activeZoneEntity ||
+          zones.find((z) => isPolygonInsideZone2D(pts, z)) ||
+          zones[0];
+        if (!targetZone) {
+          pushToast('err', 'Cần có ít nhất 1 Zone để tạo vùng rải Asset.');
+        } else {
+          if (!isPolygonInsideZone2D(pts, targetZone)) {
+            pushToast('err', `Cảnh báo: Có đỉnh nằm ngoài Zone "${targetZone.name.vi}". Bạn có thể kéo đỉnh vào trong Zone.`);
+          }
+          const baseAsset = assetDefinitions[0];
+          const id = `spawn_asset_${Date.now().toString(36)}`;
+          const newSpawn: ZoneAssetSpawnDefinition = {
+            id,
+            zoneId: targetZone.id,
+            assetId: baseAsset?.id || 'asset_oak_tree',
+            skinId: null,
+            placementMode: 'POLYGON_REGION',
+            regionPolygon: pts,
+            targetCount: 16,
+            frequencyWeight: 1,
+            minSpacingM: 4,
+            scaleDistribution: ensureCanonicalScaleTiers(null),
+            randomRotationY: true,
+          };
+          history.commit((prev) => ({
+            ...prev,
+            zoneAssetSpawns: [...prev.zoneAssetSpawns, newSpawn],
+          }));
+          setSelected({ type: 'assetSpawn', id });
+          pushToast('ok', `Đã tạo Asset POLYGON_REGION "${id}" (${pts.length} đỉnh).`);
+        }
+      }
+    } else if (toolMode === 'DRAW_NPC_ROAM_POLY') {
+      if (hasPolygonSelfIntersection2D(pts)) {
+        pushToast('err', 'Đa giác ROAM_POLYGON của NPC bị tự cắt! Hãy vẽ lại đa giác hợp lệ.');
+      } else if (redrawTarget?.kind === 'npcPlacement') {
+        commitNpcPlacementPatch(redrawTarget.id, {
+          movementMode: 'ROAM_POLYGON',
+          posX: Math.round(c.x * 10) / 10,
+          posZ: Math.round(c.z * 10) / 10,
+          roamPolygon: pts,
+        });
+        setSelected({ type: 'npcPlacement', id: redrawTarget.id });
+        setRedrawTarget(null);
+        pushToast('ok', `Đã cập nhật vùng ROAM_POLYGON (${pts.length} đỉnh) cho NPC.`);
+      } else {
+        const targetZone =
+          activeZoneEntity ||
+          zones.find((z) => isPolygonInsideZone2D(pts, z)) ||
+          zones[0];
+        if (!targetZone) {
+          pushToast('err', 'Cần có ít nhất 1 Zone để đặt NPC đi dạo.');
+        } else {
+          if (!isPolygonInsideZone2D(pts, targetZone)) {
+            pushToast('err', `Cảnh báo: Có đỉnh ROAM_POLYGON nằm ngoài Zone "${targetZone.name.vi}".`);
+          }
+          const baseNpc = npcs[0];
+          const id = `npc_roam_${Date.now().toString(36)}`;
+          const newNpcPlacement: ZoneNpcPlacementDefinition = {
+            id,
+            zoneId: targetZone.id,
+            npcId: baseNpc?.id || 'npc_elder_guide',
+            movementMode: 'ROAM_POLYGON',
+            posX: Math.round(c.x * 10) / 10,
+            posZ: Math.round(c.z * 10) / 10,
+            facingY: 0,
+            roamPolygon: pts,
+            roamSpeed: 1.8,
+          };
+          history.commit((prev) => ({
+            ...prev,
+            zoneNpcPlacements: [...prev.zoneNpcPlacements, newNpcPlacement],
+          }));
+          setSelected({ type: 'npcPlacement', id });
+          pushToast('ok', `Đã đặt NPC ROAM_POLYGON "${id}" (${pts.length} đỉnh).`);
+        }
+      }
     }
     setDrawingPoints([]);
     setToolMode('SELECT');
+  };
+
+  // Click-to-Place STATIC NPC
+  const handlePlaceNpcAt = (x: number, z: number, hitZoneId: string | null) => {
+    const zoneId = hitZoneId || (selected?.type === 'zone' ? selected.id : zones[0]?.id || '');
+    if (!zoneId) {
+      pushToast('err', 'Cần có ít nhất 1 Zone để đặt NPC.');
+      return;
+    }
+    const baseNpc = npcs[0];
+    const id = `npc_static_${Date.now().toString(36)}`;
+    const newPlacement: ZoneNpcPlacementDefinition = {
+      id,
+      zoneId,
+      npcId: baseNpc?.id || 'npc_elder_guide',
+      movementMode: 'STATIC',
+      posX: x,
+      posZ: z,
+      facingY: 0,
+      roamPolygon: [],
+      roamSpeed: 0,
+    };
+    history.commit((prev) => ({
+      ...prev,
+      zoneNpcPlacements: [...prev.zoneNpcPlacements, newPlacement],
+    }));
+    setSelected({ type: 'npcPlacement', id });
+    setToolMode('SELECT');
+    pushToast('ok', `Đã đặt STATIC NPC "${id}" tại (${x}, ${z}). Kéo chấm vàng để xoay hướng facing_y.`);
+  };
+
+  // Click-to-Place WORLD_STRUCTURE Store
+  const handlePlaceStoreAt = (x: number, z: number, hitZoneId: string | null) => {
+    const zoneId = hitZoneId || (selected?.type === 'zone' ? selected.id : zones[0]?.id || null);
+    const id = `store_world_${Date.now().toString(36)}`;
+    const newStore: StoreDefinition = {
+      id,
+      name: { vi: 'Gian Hàng Mới', en: 'New World Store' },
+      description: { vi: 'Cửa hàng đặt trên bản đồ', en: 'World structure store' },
+      lore: { vi: '', en: '' },
+      skinId: null,
+      idleVfxId: null,
+      placementType: 'WORLD_STRUCTURE',
+      zoneId,
+      posX: x,
+      posZ: z,
+      offers: [],
+    };
+    history.commit((prev) => ({
+      ...prev,
+      stores: [...prev.stores, newStore],
+    }));
+    setSelected({ type: 'store', id });
+    setToolMode('SELECT');
+    pushToast('ok', `Đã đặt Cửa Hàng WORLD_STRUCTURE "${id}" tại (${x}, ${z}).`);
   };
 
   // Click-to-Place Boss Arena
@@ -667,6 +940,9 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       zoneMobSpawns,
       zoneBossPlacements,
       portals,
+      zoneAssetSpawns,
+      zoneNpcPlacements,
+      stores,
     });
     setValidating(false);
     setValidationChecked(true);
@@ -739,6 +1015,14 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
     }
     if (err.entityType === 'zoneAssetSpawn') {
       const asp = zoneAssetSpawns.find((x) => x.id === err.entityId);
+      if (asp) {
+        setSelected({ type: 'assetSpawn', id: asp.id });
+        if (asp.regionPolygon.length >= 3) {
+          const c = polygonCentroid(asp.regionPolygon);
+          setViewport({ cx: c.x, cz: c.z, zoom: 2.4 });
+          return;
+        }
+      }
       const targetZoneId = err.zoneId || asp?.zoneId;
       if (targetZoneId) {
         const z = zones.find((x) => x.id === targetZoneId);
@@ -748,12 +1032,52 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
           setViewport({ cx: z.centerX, cz: z.centerZ, zoom: 2.2 });
         }
       }
+      return;
+    }
+    if (err.entityType === 'zoneNpcPlacement') {
+      const np = zoneNpcPlacements.find((x) => x.id === err.entityId);
+      if (np) {
+        setSelected({ type: 'npcPlacement', id: np.id });
+        setViewport({ cx: np.posX, cz: np.posZ, zoom: 2.6 });
+      }
+      return;
+    }
+    if (err.entityType === 'store') {
+      const st = stores.find((x) => x.id === err.entityId);
+      if (st) {
+        setSelected({ type: 'store', id: st.id });
+        setViewport({ cx: st.posX, cz: st.posZ, zoom: 2.6 });
+      }
     }
   };
 
-  // Persist entire draft workspace to existing CRUD endpoints
+  useEffect(() => {
+    if (externalFocusIssue && !loading) {
+      handleFocusError(externalFocusIssue);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalFocusIssue, loading]);
+
+  // Persist entire draft workspace to existing CRUD endpoints (with 409 Optimistic Locking check)
   const handleSaveAllToDb = async () => {
     setSaving(true);
+    setLockConflict(null);
+    const checkConflict = (
+      label: string,
+      r: { ok: boolean; status?: number; code?: string; error?: string; currentUpdatedAt?: string | null }
+    ): boolean => {
+      if (isOptimisticLockConflict(r)) {
+        setLockConflict({
+          entityLabel: label,
+          message: r.error || `${label} vừa được chỉnh sửa ở tab khác.`,
+          currentUpdatedAt: r.currentUpdatedAt || null,
+        });
+        pushToast('err', `Xung đột 409 Optimistic Locking tại ${label}. Vui lòng tải lại bản mới nhất!`);
+        return true;
+      }
+      return false;
+    };
+
     try {
       // 1. Validate first via worldValidator.mjs
       const val = await validateAdminWorldDraft({
@@ -762,6 +1086,9 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
         zoneMobSpawns,
         zoneBossPlacements,
         portals,
+        zoneAssetSpawns,
+        zoneNpcPlacements,
+        stores,
       });
       setValidationChecked(true);
       if (val.ok && val.validation && !val.validation.valid) {
@@ -772,29 +1099,81 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
       }
       setValidationErrors([]);
 
-      // 2. Save maps, zones, mob spawns, boss placements, portals
+      // 2. Save maps, zones, asset spawns, mob spawns, portals, boss placements, stores, npc placements
       for (const m of maps) {
-        const r = await saveAdminMap(m, persistedIds.maps.has(m.id));
+        const isUpd = persistedIds.maps.has(m.id);
+        const r = await saveAdminMap({ ...m, expectedUpdatedAt: isUpd ? m.updatedAt || null : null }, isUpd);
+        if (checkConflict(`Map "${m.id}"`, r)) return;
         if (!r.ok) throw new Error(r.error || `Lỗi lưu Map ${m.id}`);
       }
       for (const z of zones) {
-        const r = await saveAdminZone(z, persistedIds.zones.has(z.id));
+        const isUpd = persistedIds.zones.has(z.id);
+        const r = await saveAdminZone({ ...z, expectedUpdatedAt: isUpd ? z.updatedAt || null : null }, isUpd);
+        if (checkConflict(`Zone "${z.id}"`, r)) return;
         if (!r.ok) throw new Error(r.error || `Lỗi lưu Zone ${z.id}`);
       }
+      for (const asp of zoneAssetSpawns) {
+        const isUpd = persistedIds.zoneAssetSpawns.has(asp.id);
+        const r = await saveAdminZoneSpawn(
+          { ...asp, expectedUpdatedAt: isUpd ? asp.updatedAt || null : null },
+          isUpd
+        );
+        if (checkConflict(`Asset Spawn "${asp.id}"`, r)) return;
+        if (!r.ok) throw new Error(r.error || `Lỗi lưu Asset Spawn ${asp.id}`);
+      }
       for (const sp of zoneMobSpawns) {
-        const r = await saveAdminZoneMobSpawn(sp, persistedIds.zoneMobSpawns.has(sp.id));
+        const isUpd = persistedIds.zoneMobSpawns.has(sp.id);
+        const r = await saveAdminZoneMobSpawn(
+          { ...sp, expectedUpdatedAt: isUpd ? sp.updatedAt || null : null },
+          isUpd
+        );
+        if (checkConflict(`Mob Spawn "${sp.id}"`, r)) return;
         if (!r.ok) throw new Error(r.error || `Lỗi lưu Mob Spawn ${sp.id}`);
       }
       for (const pt of portals) {
-        const r = await saveAdminPortal(pt, persistedIds.portals.has(pt.id));
+        const isUpd = persistedIds.portals.has(pt.id);
+        const r = await saveAdminPortal({ ...pt, expectedUpdatedAt: isUpd ? pt.updatedAt || null : null }, isUpd);
+        if (checkConflict(`Portal "${pt.id}"`, r)) return;
         if (!r.ok) throw new Error(r.error || `Lỗi lưu Portal ${pt.id}`);
       }
       for (const bp of zoneBossPlacements) {
-        const r = await saveAdminZoneBossPlacement(bp, persistedIds.zoneBossPlacements.has(bp.id));
+        const isUpd = persistedIds.zoneBossPlacements.has(bp.id);
+        const r = await saveAdminZoneBossPlacement(
+          { ...bp, expectedUpdatedAt: isUpd ? bp.updatedAt || null : null },
+          isUpd
+        );
+        if (checkConflict(`Boss Arena "${bp.id}"`, r)) return;
         if (!r.ok) throw new Error(r.error || `Lỗi lưu Boss Arena ${bp.id}`);
+      }
+      for (const st of stores) {
+        const isUpd = persistedIds.stores.has(st.id);
+        const r = await saveAdminStore({ ...st, expectedUpdatedAt: isUpd ? st.updatedAt || null : null });
+        if (checkConflict(`Store "${st.id}"`, r)) return;
+        if (!r.ok) throw new Error(r.error || `Lỗi lưu Store ${st.id}`);
+      }
+      for (const np of zoneNpcPlacements) {
+        const isUpd = persistedIds.zoneNpcPlacements.has(np.id);
+        const r = await saveAdminZoneNpcPlacement({
+          ...np,
+          expectedUpdatedAt: isUpd ? np.updatedAt || null : null,
+        });
+        if (checkConflict(`NPC Placement "${np.id}"`, r)) return;
+        if (!r.ok) throw new Error(r.error || `Lỗi lưu NPC Placement ${np.id}`);
       }
 
       // 3. Delete removed entities (reverse dependency order)
+      const curNpcIds = new Set(zoneNpcPlacements.map((n) => n.id));
+      for (const id of persistedIds.zoneNpcPlacements) {
+        if (!curNpcIds.has(id)) await deleteAdminZoneNpcPlacement(id);
+      }
+      const curStoreIds = new Set(stores.map((st) => st.id));
+      for (const id of persistedIds.stores) {
+        if (!curStoreIds.has(id)) await deleteAdminStore(id);
+      }
+      const curAssetSpawnIds = new Set(zoneAssetSpawns.map((a) => a.id));
+      for (const id of persistedIds.zoneAssetSpawns) {
+        if (!curAssetSpawnIds.has(id)) await deleteAdminZoneSpawn(id);
+      }
       const curBossIds = new Set(zoneBossPlacements.map((b) => b.id));
       for (const id of persistedIds.zoneBossPlacements) {
         if (!curBossIds.has(id)) await deleteAdminZoneBossPlacement(id);
@@ -816,7 +1195,8 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
         if (!curMapIds.has(id)) await deleteAdminMap(id);
       }
 
-      pushToast('ok', 'Đã lưu toàn bộ thay đổi Bản đồ, Zone, Quái, Boss & Cổng vào PostgreSQL!');
+      pushToast('ok', 'Đã lưu toàn bộ Bản đồ, Zone, Asset, Quái, Boss, NPC, Cửa hàng & Cổng vào PostgreSQL!');
+      onDraftMutated?.();
       await loadAll();
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : 'Lỗi khi lưu bản nháp.');
@@ -930,6 +1310,72 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
           >
             <Compass className="w-3.5 h-3.5" /> Đặt Portal
           </button>
+
+          <button
+            type="button"
+            data-testid="tool-draw-asset-poly"
+            onClick={() => {
+              setRedrawTarget(null);
+              setDrawingPoints([]);
+              setToolMode('DRAW_ASSET_POLY');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              toolMode === 'DRAW_ASSET_POLY'
+                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                : 'bg-stone-950 border-stone-800 text-emerald-300 hover:border-emerald-500/50'
+            }`}
+          >
+            <Trees className="w-3.5 h-3.5" /> Vẽ Asset Poly
+          </button>
+
+          <button
+            type="button"
+            data-testid="tool-place-static-npc"
+            onClick={() => {
+              setDrawingPoints([]);
+              setToolMode('PLACE_STATIC_NPC');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              toolMode === 'PLACE_STATIC_NPC'
+                ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                : 'bg-stone-950 border-stone-800 text-sky-300 hover:border-sky-500/50'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" /> Đặt NPC Tĩnh
+          </button>
+
+          <button
+            type="button"
+            data-testid="tool-draw-npc-roam"
+            onClick={() => {
+              setRedrawTarget(null);
+              setDrawingPoints([]);
+              setToolMode('DRAW_NPC_ROAM_POLY');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              toolMode === 'DRAW_NPC_ROAM_POLY'
+                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                : 'bg-stone-950 border-stone-800 text-cyan-300 hover:border-cyan-500/50'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" /> Vẽ NPC Roam
+          </button>
+
+          <button
+            type="button"
+            data-testid="tool-place-world-store"
+            onClick={() => {
+              setDrawingPoints([]);
+              setToolMode('PLACE_WORLD_STORE');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              toolMode === 'PLACE_WORLD_STORE'
+                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                : 'bg-stone-950 border-stone-800 text-amber-300 hover:border-amber-500/50'
+            }`}
+          >
+            <StoreIcon className="w-3.5 h-3.5" /> Đặt Store
+          </button>
         </div>
 
         {/* Undo/Redo + Snap + Validate + Save */}
@@ -1010,6 +1456,14 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
         </div>
       </div>
 
+      {/* Optimistic Locking Conflict Alert (409) */}
+      <OptimisticLockAlert
+        conflict={lockConflict}
+        onReload={() => void loadAll()}
+        onDismiss={() => setLockConflict(null)}
+        reloading={loading}
+      />
+
       {/* Validation Banner (when errors exist or passed) */}
       {validationChecked && (
         <div
@@ -1070,6 +1524,10 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
                   ['bosses', 'Bosses'],
                   ['portals', 'Portals'],
                   ['mobAreas', 'Vùng Quái'],
+                  ['assetRegions', 'Asset Poly'],
+                  ['assetDots', 'Dots PRNG'],
+                  ['npcs', 'NPCs'],
+                  ['stores', 'Stores'],
                 ] as Array<[keyof CanvasLayers, string]>
               ).map(([k, label]) => (
                 <button
@@ -1254,6 +1712,148 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
               })}
             </div>
           </div>
+
+          {/* Asset Spawns list */}
+          <div className="space-y-1.5 border-t border-stone-800 pt-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                <Trees className="w-3.5 h-3.5" /> Assets ({zoneAssetSpawns.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetZone = activeZoneEntity || zones[0];
+                  if (!targetZone) {
+                    pushToast('err', 'Cần tạo Zone trước khi thêm Asset Spawn.');
+                    return;
+                  }
+                  const baseAsset = assetDefinitions[0];
+                  const id = `spawn_asset_${Date.now().toString(36)}`;
+                  const next: ZoneAssetSpawnDefinition = {
+                    id,
+                    zoneId: targetZone.id,
+                    assetId: baseAsset?.id || 'asset_oak_tree',
+                    skinId: null,
+                    placementMode: 'WHOLE_ZONE',
+                    regionPolygon: [],
+                    targetCount: 16,
+                    frequencyWeight: 1,
+                    minSpacingM: 4,
+                    scaleDistribution: ensureCanonicalScaleTiers(null),
+                    randomRotationY: true,
+                  };
+                  history.commit((prev) => ({ ...prev, zoneAssetSpawns: [...prev.zoneAssetSpawns, next] }));
+                  setSelected({ type: 'assetSpawn', id });
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30 text-[11px] font-bold"
+              >
+                <Plus className="w-3 h-3" /> Asset
+              </button>
+            </div>
+            <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+              {zoneAssetSpawns.map((sp) => {
+                const isSel = selected?.type === 'assetSpawn' && selected.id === sp.id;
+                const aDef = assetDefinitions.find((a) => a.id === sp.assetId);
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => {
+                      setSelected({ type: 'assetSpawn', id: sp.id });
+                      if (sp.regionPolygon.length >= 3) {
+                        const c = polygonCentroid(sp.regionPolygon);
+                        setViewport((v) => ({ ...v, cx: c.x, cz: c.z }));
+                      }
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-xl border transition flex items-center justify-between ${
+                      isSel
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                        : 'bg-stone-950/70 border-stone-800 text-stone-300 hover:border-stone-700'
+                    }`}
+                  >
+                    <span className="truncate font-semibold">
+                      {aDef?.isSpecial ? '✨ ' : ''}{aDef?.name?.vi || sp.assetId}
+                    </span>
+                    <span className="text-[10px] text-stone-400 shrink-0 ml-1">
+                      {sp.placementMode === 'POLYGON_REGION' ? 'Poly' : 'Zone'} ({sp.targetCount})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* NPC Placements list */}
+          <div className="space-y-1.5 border-t border-stone-800 pt-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1">
+                <UserCheck className="w-3.5 h-3.5" /> NPCs ({zoneNpcPlacements.length})
+              </span>
+            </div>
+            <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+              {zoneNpcPlacements.map((np) => {
+                const isSel = selected?.type === 'npcPlacement' && selected.id === np.id;
+                const nDef = npcs.find((n) => n.id === np.npcId);
+                return (
+                  <button
+                    key={np.id}
+                    type="button"
+                    onClick={() => {
+                      setSelected({ type: 'npcPlacement', id: np.id });
+                      setViewport((v) => ({ ...v, cx: np.posX, cz: np.posZ }));
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-xl border transition flex items-center justify-between ${
+                      isSel
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                        : 'bg-stone-950/70 border-stone-800 text-stone-300 hover:border-stone-700'
+                    }`}
+                  >
+                    <span className="truncate font-semibold">{nDef?.name?.vi || np.npcId}</span>
+                    <span className="text-[10px] text-stone-400 shrink-0 ml-1">
+                      {np.movementMode === 'ROAM_POLYGON' ? 'Roam' : 'Static'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* World Stores list */}
+          <div className="space-y-1.5 border-t border-stone-800 pt-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                <StoreIcon className="w-3.5 h-3.5" /> World Stores (
+                {stores.filter((s) => s.placementType === 'WORLD_STRUCTURE').length})
+              </span>
+            </div>
+            <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+              {stores
+                .filter((st) => st.placementType === 'WORLD_STRUCTURE')
+                .map((st) => {
+                  const isSel = selected?.type === 'store' && selected.id === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        setSelected({ type: 'store', id: st.id });
+                        setViewport((v) => ({ ...v, cx: st.posX, cz: st.posZ }));
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-xl border transition flex items-center justify-between ${
+                        isSel
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                          : 'bg-stone-950/70 border-stone-800 text-stone-300 hover:border-stone-700'
+                      }`}
+                    >
+                      <span className="truncate font-semibold">{st.name?.vi || st.id}</span>
+                      <span className="text-[10px] text-stone-400 shrink-0 ml-1">
+                        ({Math.round(st.posX)},{Math.round(st.posZ)})
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
         </aside>
 
         {/* Center: Interactive 2D Global Map Canvas */}
@@ -1264,6 +1864,11 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
             zoneMobSpawns={zoneMobSpawns}
             zoneBossPlacements={zoneBossPlacements}
             portals={portals}
+            zoneAssetSpawns={zoneAssetSpawns}
+            assetDefinitions={assetDefinitions}
+            zoneNpcPlacements={zoneNpcPlacements}
+            npcs={npcs}
+            stores={stores}
             viewport={viewport}
             onViewportChange={setViewport}
             toolMode={toolMode}
@@ -1279,6 +1884,7 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
             onCancelDrawing={() => {
               setDrawingPoints([]);
               setPendingMobPolyDraft(null);
+              setRedrawTarget(null);
               setToolMode('SELECT');
             }}
             onBeginDragTx={history.beginTransaction}
@@ -1288,21 +1894,32 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
             onUpdateBossTransient={updateBossTransient}
             onUpdatePortalTransient={updatePortalTransient}
             onUpdateMobSpawnTransient={updateMobSpawnTransient}
+            onUpdateAssetSpawnTransient={updateAssetSpawnTransient}
+            onUpdateNpcPlacementTransient={updateNpcPlacementTransient}
+            onUpdateStoreTransient={updateStoreTransient}
             onCommitVertexChange={history.endTransaction}
             onPlaceBossAt={handlePlaceBossAt}
             onPlacePortalAt={handlePlacePortalAt}
             onPickPortalDest={handlePickPortalDest}
+            onPlaceNpcAt={handlePlaceNpcAt}
+            onPlaceStoreAt={handlePlaceStoreAt}
             onFitAll={handleFitAll}
           />
         </div>
 
         {/* Right Sidebar: Contextual Inspector */}
         <aside className="xl:col-span-3 rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5 space-y-3 text-xs max-h-[680px] overflow-y-auto">
-          {!activeMapEntity && !activeZoneEntity && !activeBossEntity && !activePortalEntity && (
-            <div className="py-12 text-center text-stone-400">
-              Chọn một Map, Zone, Boss Arena hoặc Portal trên Canvas để chỉnh sửa chi tiết.
-            </div>
-          )}
+          {!activeMapEntity &&
+            !activeZoneEntity &&
+            !activeBossEntity &&
+            !activePortalEntity &&
+            !activeAssetSpawnEntity &&
+            !activeNpcPlacementEntity &&
+            !activeStoreEntity && (
+              <div className="py-12 text-center text-stone-400">
+                Chọn một Map, Zone, Asset Spawn, Boss Arena, NPC, Store hoặc Portal trên Canvas để chỉnh sửa chi tiết.
+              </div>
+            )}
 
           {/* MAP INSPECTOR */}
           {activeMapEntity && (
@@ -2148,6 +2765,505 @@ export function AdminWorldWizardTab({ pushToast }: Props) {
                 />
                 <span className="text-stone-200 font-semibold">Mở khóa sẵn (`unlocked_by_default`)</span>
               </label>
+            </div>
+          )}
+
+          {/* ASSET SPAWN INSPECTOR (POLYGON_REGION + scale_distribution + mulberry32 preview) */}
+          {activeAssetSpawnEntity && (
+            <div className="space-y-3" data-testid="inspector-asset-spawn">
+              <div className="flex items-center justify-between border-b border-stone-800 pb-2">
+                <span className="font-extrabold text-emerald-300 text-sm">🌿 Asset Spawn</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    history.commit((prev) => ({
+                      ...prev,
+                      zoneAssetSpawns: prev.zoneAssetSpawns.filter((a) => a.id !== activeAssetSpawnEntity.id),
+                    }));
+                    setSelected(null);
+                  }}
+                  className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200"
+                  title="Xóa Asset Spawn"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-stone-400">Zone cha</span>
+                <select
+                  value={activeAssetSpawnEntity.zoneId}
+                  onChange={(e) => commitAssetSpawnPatch(activeAssetSpawnEntity.id, { zoneId: e.target.value })}
+                  className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                >
+                  {zones.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.name.vi || z.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-stone-400">Normal / Special Asset</span>
+                <select
+                  value={activeAssetSpawnEntity.assetId}
+                  onChange={(e) => commitAssetSpawnPatch(activeAssetSpawnEntity.id, { assetId: e.target.value })}
+                  className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                >
+                  {assetDefinitions.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.isSpecial ? '✨ [Special] ' : '🌿 '}
+                      {a.name.vi || a.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-stone-400">Skin ghi đè (tùy chọn)</span>
+                <select
+                  value={activeAssetSpawnEntity.skinId || ''}
+                  onChange={(e) =>
+                    commitAssetSpawnPatch(activeAssetSpawnEntity.id, { skinId: e.target.value || null })
+                  }
+                  className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                >
+                  <option value="">Dùng Skin mặc định của Asset</option>
+                  {skins.map((sk) => (
+                    <option key={sk.id} value={sk.id}>
+                      {sk.nameI18n?.vi || sk.id} ({sk.category})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    commitAssetSpawnPatch(activeAssetSpawnEntity.id, { placementMode: 'WHOLE_ZONE' })
+                  }
+                  className={`py-1.5 rounded-lg border font-bold text-[11px] ${
+                    activeAssetSpawnEntity.placementMode === 'WHOLE_ZONE'
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                      : 'bg-stone-950 border-stone-700 text-stone-400'
+                  }`}
+                >
+                  WHOLE_ZONE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeAssetSpawnEntity.regionPolygon.length < 3) {
+                      const z = zones.find((x) => x.id === activeAssetSpawnEntity.zoneId);
+                      const cx = z?.centerX ?? 0;
+                      const cz = z?.centerZ ?? 0;
+                      const r = Math.max(8, (z?.radius ?? 32) * 0.45);
+                      commitAssetSpawnPatch(activeAssetSpawnEntity.id, {
+                        placementMode: 'POLYGON_REGION',
+                        regionPolygon: createRegularPolygon(cx, cz, r, 5),
+                      });
+                    } else {
+                      commitAssetSpawnPatch(activeAssetSpawnEntity.id, { placementMode: 'POLYGON_REGION' });
+                    }
+                  }}
+                  className={`py-1.5 rounded-lg border font-bold text-[11px] ${
+                    activeAssetSpawnEntity.placementMode === 'POLYGON_REGION'
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                      : 'bg-stone-950 border-stone-700 text-stone-400'
+                  }`}
+                >
+                  POLYGON_REGION
+                </button>
+              </div>
+
+              {activeAssetSpawnEntity.placementMode === 'POLYGON_REGION' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRedrawTarget({ kind: 'assetSpawn', id: activeAssetSpawnEntity.id });
+                    setDrawingPoints([]);
+                    setToolMode('DRAW_ASSET_POLY');
+                    pushToast('ok', 'Click chấm các đỉnh mới cho vùng Asset POLYGON_REGION trên 2D Canvas.');
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 text-emerald-200 font-bold text-[11px]"
+                >
+                  ✏️ Vẽ lại đa giác trên Canvas ({activeAssetSpawnEntity.regionPolygon.length} đỉnh)
+                </button>
+              )}
+
+              <div className="grid grid-cols-3 gap-2">
+                <label className="space-y-1">
+                  <span className="text-stone-400">Số lượng</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000}
+                    value={activeAssetSpawnEntity.targetCount}
+                    onChange={(e) =>
+                      commitAssetSpawnPatch(activeAssetSpawnEntity.id, {
+                        targetCount: Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-stone-400">Spacing (m)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={activeAssetSpawnEntity.minSpacingM}
+                    onChange={(e) =>
+                      commitAssetSpawnPatch(activeAssetSpawnEntity.id, {
+                        minSpacingM: Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-stone-400">Trọng số</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={activeAssetSpawnEntity.frequencyWeight}
+                    onChange={(e) =>
+                      commitAssetSpawnPatch(activeAssetSpawnEntity.id, {
+                        frequencyWeight: Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                  />
+                </label>
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={activeAssetSpawnEntity.randomRotationY}
+                  onChange={(e) =>
+                    commitAssetSpawnPatch(activeAssetSpawnEntity.id, { randomRotationY: e.target.checked })
+                  }
+                  className="rounded border-stone-600"
+                />
+                <span className="text-stone-200 font-semibold">Xoay ngẫu nhiên trục Y (PRNG)</span>
+              </label>
+
+              <ScaleDistributionEditor
+                value={activeAssetSpawnEntity.scaleDistribution}
+                onChange={(next) =>
+                  commitAssetSpawnPatch(activeAssetSpawnEntity.id, { scaleDistribution: next })
+                }
+              />
+            </div>
+          )}
+
+          {/* NPC PLACEMENT INSPECTOR (STATIC + facing_y / ROAM_POLYGON + roam_speed + safe_aura_radius_m) */}
+          {activeNpcPlacementEntity && (() => {
+            const npcDef = npcs.find((n) => n.id === activeNpcPlacementEntity.npcId);
+            const parentZone = zones.find((z) => z.id === activeNpcPlacementEntity.zoneId);
+            const roamSelfInt =
+              activeNpcPlacementEntity.movementMode === 'ROAM_POLYGON' &&
+              hasPolygonSelfIntersection2D(activeNpcPlacementEntity.roamPolygon);
+            const roamOutside =
+              activeNpcPlacementEntity.movementMode === 'ROAM_POLYGON' &&
+              parentZone &&
+              !isPolygonInsideZone2D(activeNpcPlacementEntity.roamPolygon, parentZone);
+
+            return (
+              <div className="space-y-3" data-testid="inspector-npc-placement">
+                <div className="flex items-center justify-between border-b border-stone-800 pb-2">
+                  <span className="font-extrabold text-sky-300 text-sm">🧑 NPC Placement</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      history.commit((prev) => ({
+                        ...prev,
+                        zoneNpcPlacements: prev.zoneNpcPlacements.filter(
+                          (n) => n.id !== activeNpcPlacementEntity.id
+                        ),
+                      }));
+                      setSelected(null);
+                    }}
+                    className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200"
+                    title="Xóa NPC Placement"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-stone-400">Zone cha</span>
+                  <select
+                    value={activeNpcPlacementEntity.zoneId}
+                    onChange={(e) =>
+                      commitNpcPlacementPatch(activeNpcPlacementEntity.id, { zoneId: e.target.value })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                  >
+                    {zones.map((z) => (
+                      <option key={z.id} value={z.id}>
+                        {z.name.vi || z.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-stone-400">NPC Definition</span>
+                  <select
+                    value={activeNpcPlacementEntity.npcId}
+                    onChange={(e) =>
+                      commitNpcPlacementPatch(activeNpcPlacementEntity.id, { npcId: e.target.value })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                  >
+                    {npcs.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name.vi || n.id} (Aura {n.safeAuraRadiusM}m)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {npcDef && (
+                  <div className="rounded-lg bg-sky-950/50 border border-sky-500/40 px-2.5 py-1.5 text-[11px] text-sky-200">
+                    Vòng bảo vệ <code className="font-mono">safe_aura_radius_m</code>:{' '}
+                    <strong>{npcDef.safeAuraRadiusM}m</strong> (hiển thị nét đứt xanh trên Canvas)
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitNpcPlacementPatch(activeNpcPlacementEntity.id, { movementMode: 'STATIC' })
+                    }
+                    className={`py-1.5 rounded-lg border font-bold text-[11px] ${
+                      activeNpcPlacementEntity.movementMode === 'STATIC'
+                        ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                        : 'bg-stone-950 border-stone-700 text-stone-400'
+                    }`}
+                  >
+                    STATIC
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeNpcPlacementEntity.roamPolygon.length < 3) {
+                        commitNpcPlacementPatch(activeNpcPlacementEntity.id, {
+                          movementMode: 'ROAM_POLYGON',
+                          roamPolygon: createRegularPolygon(
+                            activeNpcPlacementEntity.posX,
+                            activeNpcPlacementEntity.posZ,
+                            12,
+                            4
+                          ),
+                          roamSpeed: activeNpcPlacementEntity.roamSpeed || 1.8,
+                        });
+                      } else {
+                        commitNpcPlacementPatch(activeNpcPlacementEntity.id, {
+                          movementMode: 'ROAM_POLYGON',
+                        });
+                      }
+                    }}
+                    className={`py-1.5 rounded-lg border font-bold text-[11px] ${
+                      activeNpcPlacementEntity.movementMode === 'ROAM_POLYGON'
+                        ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                        : 'bg-stone-950 border-stone-700 text-stone-400'
+                    }`}
+                  >
+                    ROAM_POLYGON
+                  </button>
+                </div>
+
+                {activeNpcPlacementEntity.movementMode === 'STATIC' ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1">
+                        <span className="text-stone-400">Pos X</span>
+                        <input
+                          type="number"
+                          value={activeNpcPlacementEntity.posX}
+                          onChange={(e) =>
+                            commitNpcPlacementPatch(activeNpcPlacementEntity.id, {
+                              posX: Number(e.target.value),
+                            })
+                          }
+                          className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-stone-400">Pos Z</span>
+                        <input
+                          type="number"
+                          value={activeNpcPlacementEntity.posZ}
+                          onChange={(e) =>
+                            commitNpcPlacementPatch(activeNpcPlacementEntity.id, {
+                              posZ: Number(e.target.value),
+                            })
+                          }
+                          className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                        />
+                      </label>
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-stone-400">
+                        Hướng quay mặt <code className="font-mono">facing_y</code> ({activeNpcPlacementEntity.facingY} rad)
+                      </span>
+                      <input
+                        type="range"
+                        min={-3.14}
+                        max={3.14}
+                        step={0.05}
+                        value={activeNpcPlacementEntity.facingY}
+                        onChange={(e) =>
+                          commitNpcPlacementPatch(activeNpcPlacementEntity.id, {
+                            facingY: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-sky-400"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    {(roamSelfInt || roamOutside) && (
+                      <div className="rounded-lg bg-rose-950/75 border border-rose-500/60 px-2.5 py-1.5 text-[11px] text-rose-200 font-semibold">
+                        {roamSelfInt
+                          ? '⚠ Đa giác ROAM_POLYGON bị tự cắt!'
+                          : '⚠ Có đỉnh ROAM_POLYGON nằm ngoài Zone cha!'}
+                      </div>
+                    )}
+                    <label className="block space-y-1">
+                      <span className="text-stone-400">Tốc độ đi dạo (`roam_speed` m/s)</span>
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={12}
+                        step={0.1}
+                        value={activeNpcPlacementEntity.roamSpeed}
+                        onChange={(e) =>
+                          commitNpcPlacementPatch(activeNpcPlacementEntity.id, {
+                            roamSpeed: Math.max(0.1, Number(e.target.value)),
+                          })
+                        }
+                        className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100 font-mono"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRedrawTarget({ kind: 'npcPlacement', id: activeNpcPlacementEntity.id });
+                        setDrawingPoints([]);
+                        setToolMode('DRAW_NPC_ROAM_POLY');
+                        pushToast('ok', 'Click chấm các đỉnh mới cho ROAM_POLYGON trên 2D Canvas.');
+                      }}
+                      className="w-full py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/60 text-sky-200 font-bold text-[11px]"
+                    >
+                      ✏️ Vẽ lại ROAM_POLYGON ({activeNpcPlacementEntity.roamPolygon.length} đỉnh)
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* WORLD_STRUCTURE STORE INSPECTOR */}
+          {activeStoreEntity && (
+            <div className="space-y-3" data-testid="inspector-world-store">
+              <div className="flex items-center justify-between border-b border-stone-800 pb-2">
+                <span className="font-extrabold text-amber-300 text-sm">🏪 World Store</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    history.commit((prev) => ({
+                      ...prev,
+                      stores: prev.stores.filter((st) => st.id !== activeStoreEntity.id),
+                    }));
+                    setSelected(null);
+                  }}
+                  className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200"
+                  title="Xóa World Store"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-stone-400">Tên Tiếng Việt</span>
+                <input
+                  type="text"
+                  value={activeStoreEntity.name.vi}
+                  onChange={(e) =>
+                    commitStorePatch(activeStoreEntity.id, {
+                      name: { ...activeStoreEntity.name, vi: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-stone-400">Tên Tiếng Anh</span>
+                <input
+                  type="text"
+                  value={activeStoreEntity.name.en}
+                  onChange={(e) =>
+                    commitStorePatch(activeStoreEntity.id, {
+                      name: { ...activeStoreEntity.name, en: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-stone-400">Zone đặt cửa hàng</span>
+                <select
+                  value={activeStoreEntity.zoneId || ''}
+                  onChange={(e) =>
+                    commitStorePatch(activeStoreEntity.id, { zoneId: e.target.value || null })
+                  }
+                  className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1.5 text-stone-100"
+                >
+                  <option value="">-- Không gắn Zone --</option>
+                  {zones.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.name.vi || z.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-stone-400">Pos X</span>
+                  <input
+                    type="number"
+                    value={activeStoreEntity.posX}
+                    onChange={(e) =>
+                      commitStorePatch(activeStoreEntity.id, { posX: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-stone-400">Pos Z</span>
+                  <input
+                    type="number"
+                    value={activeStoreEntity.posZ}
+                    onChange={(e) =>
+                      commitStorePatch(activeStoreEntity.id, { posZ: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg bg-stone-950 border border-stone-700 px-2 py-1 text-stone-100 font-mono"
+                  />
+                </label>
+              </div>
             </div>
           )}
         </aside>

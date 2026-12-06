@@ -1,19 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Crosshair, Maximize2, Minus, Plus, X } from 'lucide-react';
 import type {
+  AssetDefinition,
+  NpcDefinition,
   PolygonPoint2D,
   PortalDefinition,
+  StoreDefinition,
   WorldMapDefinition,
   WorldZoneDefinition,
+  ZoneAssetSpawnDefinition,
   ZoneBossPlacementDefinition,
   ZoneMobSpawnDefinition,
+  ZoneNpcPlacementDefinition,
 } from '../../../data/worldManifest';
+import { spawnZoneAssetsDeterministic } from '../../../../shared/assetSpawner.mjs';
 import {
   CHUNK_SIZE_M,
   getMapThemeColors,
   hasPolygonSelfIntersection2D,
   isPointInMap2D,
   isPointInZone2D,
+  isPolygonInsideZone2D,
   polygonCentroid,
   snapCoord,
   translatePolygon,
@@ -27,7 +34,11 @@ export type WizardToolMode =
   | 'PLACE_BOSS'
   | 'PLACE_PORTAL'
   | 'PICK_PORTAL_DEST'
-  | 'DRAW_MOB_SPAWN_POLY';
+  | 'DRAW_MOB_SPAWN_POLY'
+  | 'DRAW_ASSET_POLY'
+  | 'PLACE_STATIC_NPC'
+  | 'DRAW_NPC_ROAM_POLY'
+  | 'PLACE_WORLD_STORE';
 
 export type SelectedEntity =
   | { type: 'map'; id: string }
@@ -35,6 +46,9 @@ export type SelectedEntity =
   | { type: 'boss'; id: string }
   | { type: 'portal'; id: string }
   | { type: 'mobSpawn'; id: string }
+  | { type: 'assetSpawn'; id: string }
+  | { type: 'npcPlacement'; id: string }
+  | { type: 'store'; id: string }
   | null;
 
 export interface CanvasViewport {
@@ -50,6 +64,10 @@ export interface CanvasLayers {
   bosses: boolean;
   portals: boolean;
   mobAreas: boolean;
+  assetRegions: boolean;
+  assetDots: boolean;
+  npcs: boolean;
+  stores: boolean;
 }
 
 interface WorldCanvas2DProps {
@@ -58,6 +76,11 @@ interface WorldCanvas2DProps {
   zoneMobSpawns: ZoneMobSpawnDefinition[];
   zoneBossPlacements: ZoneBossPlacementDefinition[];
   portals: PortalDefinition[];
+  zoneAssetSpawns: ZoneAssetSpawnDefinition[];
+  assetDefinitions: AssetDefinition[];
+  zoneNpcPlacements: ZoneNpcPlacementDefinition[];
+  npcs: NpcDefinition[];
+  stores: StoreDefinition[];
   viewport: CanvasViewport;
   onViewportChange: React.Dispatch<React.SetStateAction<CanvasViewport>>;
   toolMode: WizardToolMode;
@@ -84,10 +107,24 @@ interface WorldCanvas2DProps {
     spawnId: string,
     updater: (s: ZoneMobSpawnDefinition) => ZoneMobSpawnDefinition
   ) => void;
+  onUpdateAssetSpawnTransient: (
+    spawnId: string,
+    updater: (s: ZoneAssetSpawnDefinition) => ZoneAssetSpawnDefinition
+  ) => void;
+  onUpdateNpcPlacementTransient: (
+    placementId: string,
+    updater: (p: ZoneNpcPlacementDefinition) => ZoneNpcPlacementDefinition
+  ) => void;
+  onUpdateStoreTransient: (
+    storeId: string,
+    updater: (st: StoreDefinition) => StoreDefinition
+  ) => void;
   onCommitVertexChange: () => void;
   onPlaceBossAt: (x: number, z: number, zoneId: string | null) => void;
   onPlacePortalAt: (x: number, z: number, zoneId: string | null) => void;
   onPickPortalDest: (x: number, z: number, mapId: string | null) => void;
+  onPlaceNpcAt: (x: number, z: number, zoneId: string | null) => void;
+  onPlaceStoreAt: (x: number, z: number, zoneId: string | null) => void;
   onFitAll: () => void;
 }
 
@@ -125,6 +162,11 @@ type DragState =
   | { kind: 'boss_radius'; id: string; arenaX: number; arenaZ: number }
   | { kind: 'portal_move'; id: string }
   | { kind: 'mob_spawn_vertex'; id: string; index: number }
+  | { kind: 'asset_spawn_vertex'; id: string; index: number }
+  | { kind: 'npc_move'; id: string }
+  | { kind: 'npc_facing'; id: string; posX: number; posZ: number }
+  | { kind: 'npc_roam_vertex'; id: string; index: number }
+  | { kind: 'store_move'; id: string }
   | null;
 
 function pointsToSvgStr(pts: PolygonPoint2D[]): string {
@@ -137,6 +179,11 @@ export function WorldCanvas2D({
   zoneMobSpawns,
   zoneBossPlacements,
   portals,
+  zoneAssetSpawns,
+  assetDefinitions,
+  zoneNpcPlacements,
+  npcs,
+  stores,
   viewport,
   onViewportChange,
   toolMode,
@@ -157,10 +204,15 @@ export function WorldCanvas2D({
   onUpdateBossTransient,
   onUpdatePortalTransient,
   onUpdateMobSpawnTransient,
+  onUpdateAssetSpawnTransient,
+  onUpdateNpcPlacementTransient,
+  onUpdateStoreTransient,
   onCommitVertexChange,
   onPlaceBossAt,
   onPlacePortalAt,
   onPickPortalDest,
+  onPlaceNpcAt,
+  onPlaceStoreAt,
   onFitAll,
 }: WorldCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -246,7 +298,52 @@ export function WorldCanvas2D({
   const isDrawingMode =
     toolMode === 'DRAW_MAP_POLY' ||
     toolMode === 'DRAW_ZONE_POLY' ||
-    toolMode === 'DRAW_MOB_SPAWN_POLY';
+    toolMode === 'DRAW_MOB_SPAWN_POLY' ||
+    toolMode === 'DRAW_ASSET_POLY' ||
+    toolMode === 'DRAW_NPC_ROAM_POLY';
+
+  // Lookup maps for NPCs, Assets, Zones
+  const zoneById = useMemo(() => new Map(zones.map((z) => [z.id, z])), [zones]);
+  const assetDefById = useMemo(() => new Map(assetDefinitions.map((a) => [a.id, a])), [assetDefinitions]);
+  const npcById = useMemo(() => new Map(npcs.map((n) => [n.id, n])), [npcs]);
+
+  // Deterministic preview dots using shared mulberry32 spawner
+  const assetPreviewDots = useMemo(() => {
+    if (!layers.assetDots || zoneAssetSpawns.length === 0) return [];
+    const dots: Array<{
+      key: string;
+      spawnId: string;
+      x: number;
+      z: number;
+      scale: number;
+      isSpecial: boolean;
+      selected: boolean;
+    }> = [];
+    for (const sp of zoneAssetSpawns) {
+      const zone = zoneById.get(sp.zoneId);
+      if (!zone) continue;
+      const assetDef = assetDefById.get(sp.assetId) || null;
+      const isSelected = selected?.type === 'assetSpawn' && selected.id === sp.id;
+      const instances = spawnZoneAssetsDeterministic({
+        worldSeed: 'lumina-meadows-edge-v1',
+        zone: zone as unknown as Record<string, unknown>,
+        spawnRule: sp as unknown as Record<string, unknown>,
+        assetDef: assetDef as unknown as Record<string, unknown> | null,
+      });
+      for (const inst of instances) {
+        dots.push({
+          key: inst.instanceId,
+          spawnId: sp.id,
+          x: inst.x,
+          z: inst.z,
+          scale: inst.scale,
+          isSpecial: Boolean(assetDef?.isSpecial),
+          selected: isSelected,
+        });
+      }
+    }
+    return dots;
+  }, [layers.assetDots, zoneAssetSpawns, zoneById, assetDefById, selected]);
 
   const invScale = 1 / viewport.zoom;
   const handleR = Math.max(2.5, 6 * invScale);
@@ -340,6 +437,18 @@ export function WorldCanvas2D({
     if (toolMode === 'PICK_PORTAL_DEST') {
       const hitMap = findMapAt(pt);
       onPickPortalDest(pt.x, pt.z, hitMap?.id || null);
+      return;
+    }
+
+    if (toolMode === 'PLACE_STATIC_NPC') {
+      const hitZone = findZoneAt(pt);
+      onPlaceNpcAt(pt.x, pt.z, hitZone?.id || null);
+      return;
+    }
+
+    if (toolMode === 'PLACE_WORLD_STORE') {
+      const hitZone = findZoneAt(pt);
+      onPlaceStoreAt(pt.x, pt.z, hitZone?.id || null);
       return;
     }
 
@@ -462,6 +571,45 @@ export function WorldCanvas2D({
         ...sp,
         spawnAreaPolygon: sp.spawnAreaPolygon.map((p, i) => (i === drag.index ? snapped : p)),
       }));
+      return;
+    }
+
+    if (drag.kind === 'asset_spawn_vertex') {
+      onUpdateAssetSpawnTransient(drag.id, (sp) => ({
+        ...sp,
+        regionPolygon: sp.regionPolygon.map((p, i) => (i === drag.index ? snapped : p)),
+      }));
+      return;
+    }
+
+    if (drag.kind === 'npc_move') {
+      onUpdateNpcPlacementTransient(drag.id, (p) => ({ ...p, posX: snapped.x, posZ: snapped.z }));
+      return;
+    }
+
+    if (drag.kind === 'npc_facing') {
+      const angle = Math.atan2(rawPt.x - drag.posX, rawPt.z - drag.posZ);
+      const rounded = Math.round(angle * 100) / 100;
+      onUpdateNpcPlacementTransient(drag.id, (p) => ({ ...p, facingY: rounded }));
+      return;
+    }
+
+    if (drag.kind === 'npc_roam_vertex') {
+      onUpdateNpcPlacementTransient(drag.id, (p) => {
+        const nextPoly = p.roamPolygon.map((pt, i) => (i === drag.index ? snapped : pt));
+        const c = polygonCentroid(nextPoly);
+        return {
+          ...p,
+          posX: Math.round(c.x * 10) / 10,
+          posZ: Math.round(c.z * 10) / 10,
+          roamPolygon: nextPoly,
+        };
+      });
+      return;
+    }
+
+    if (drag.kind === 'store_move') {
+      onUpdateStoreTransient(drag.id, (st) => ({ ...st, posX: snapped.x, posZ: snapped.z }));
     }
   };
 
@@ -474,7 +622,15 @@ export function WorldCanvas2D({
   };
 
   const startEntityDrag = (e: React.PointerEvent, state: DragState, selectEntity?: SelectedEntity) => {
-    if (isDrawingMode || toolMode === 'PLACE_BOSS' || toolMode === 'PLACE_PORTAL' || toolMode === 'PICK_PORTAL_DEST' || toolMode === 'PAN') {
+    if (
+      isDrawingMode ||
+      toolMode === 'PLACE_BOSS' ||
+      toolMode === 'PLACE_PORTAL' ||
+      toolMode === 'PICK_PORTAL_DEST' ||
+      toolMode === 'PLACE_STATIC_NPC' ||
+      toolMode === 'PLACE_WORLD_STORE' ||
+      toolMode === 'PAN'
+    ) {
       return;
     }
     if (e.button !== 0 || spaceHeldRef.current) return;
@@ -1214,6 +1370,306 @@ export function WorldCanvas2D({
             );
           })}
 
+        {/* 6b. Asset POLYGON_REGION Layer */}
+        {layers.assetRegions &&
+          zoneAssetSpawns
+            .filter((sp) => sp.placementMode === 'POLYGON_REGION' && sp.regionPolygon.length >= 3)
+            .map((sp) => {
+              const isSel = selected?.type === 'assetSpawn' && selected.id === sp.id;
+              const parentZone = zoneById.get(sp.zoneId);
+              const assetDef = assetDefById.get(sp.assetId);
+              const selfInt = hasPolygonSelfIntersection2D(sp.regionPolygon);
+              const outsideZone = parentZone ? !isPolygonInsideZone2D(sp.regionPolygon, parentZone) : false;
+              const hasErr = errorEntityIds.has(`zoneAssetSpawn:${sp.id}`) || selfInt || outsideZone;
+              const strokeCol = hasErr ? '#ef4444' : assetDef?.isSpecial ? '#f472b6' : '#34d399';
+              const c = polygonCentroid(sp.regionPolygon);
+
+              return (
+                <g
+                  key={sp.id}
+                  data-entity-type="assetSpawn"
+                  data-entity-id={sp.id}
+                  data-validation-error={hasErr ? 'true' : 'false'}
+                >
+                  <polygon
+                    points={pointsToSvgStr(sp.regionPolygon)}
+                    fill={hasErr ? 'rgba(239,68,68,0.16)' : assetDef?.isSpecial ? 'rgba(244,114,182,0.14)' : 'rgba(52,211,153,0.14)'}
+                    stroke={isSel ? '#fde047' : strokeCol}
+                    strokeWidth={isSel || hasErr ? strokeMed * 1.25 : strokeThin * 1.3}
+                    strokeDasharray={`${5 * invScale} ${3 * invScale}`}
+                    className="cursor-pointer"
+                    onClick={(e) => {
+                      if (isDrawingMode || toolMode !== 'SELECT') return;
+                      e.stopPropagation();
+                      onSelect({ type: 'assetSpawn', id: sp.id });
+                    }}
+                  />
+                  <text
+                    x={c.x}
+                    y={c.z}
+                    textAnchor="middle"
+                    fill={hasErr ? '#fca5a5' : assetDef?.isSpecial ? '#fbcfe8' : '#a7f3d0'}
+                    fontSize={fontSmall * 0.85}
+                    fontWeight={700}
+                    className="pointer-events-none"
+                  >
+                    {assetDef?.isSpecial ? '✨' : '🌿'} {assetDef?.name?.vi || sp.assetId} ({sp.targetCount})
+                  </text>
+                  {isSel &&
+                    sp.regionPolygon.map((pt, idx) => (
+                      <circle
+                        key={`av-${idx}`}
+                        cx={pt.x}
+                        cy={pt.z}
+                        r={handleR}
+                        fill={hasErr ? '#ef4444' : '#34d399'}
+                        stroke="#1c1917"
+                        strokeWidth={strokeThin}
+                        className="cursor-move"
+                        onPointerDown={(e) =>
+                          startEntityDrag(e, { kind: 'asset_spawn_vertex', id: sp.id, index: idx })
+                        }
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (sp.regionPolygon.length <= 3) return;
+                          onBeginDragTx();
+                          onUpdateAssetSpawnTransient(sp.id, (cur) => ({
+                            ...cur,
+                            regionPolygon: cur.regionPolygon.filter((_, i) => i !== idx),
+                          }));
+                          onCommitVertexChange();
+                        }}
+                      />
+                    ))}
+                </g>
+              );
+            })}
+
+        {/* 6c. Deterministic mulberry32 Asset Preview Dots */}
+        {layers.assetDots && assetPreviewDots.length > 0 && (
+          <g data-layer="asset-preview-dots" className="pointer-events-none">
+            {assetPreviewDots.map((dot) => {
+              const r = Math.max(1.2 * invScale, Math.min(4.8 * invScale, dot.scale * 2.2 * invScale));
+              return (
+                <circle
+                  key={dot.key}
+                  cx={dot.x}
+                  cy={dot.z}
+                  r={r}
+                  fill={dot.selected ? '#fde047' : dot.isSpecial ? '#f472b6' : '#34d399'}
+                  fillOpacity={dot.selected ? 0.92 : 0.65}
+                  stroke="#0c0a09"
+                  strokeWidth={Math.max(0.3, 0.6 * invScale)}
+                />
+              );
+            })}
+          </g>
+        )}
+
+        {/* 6d. NPCs Layer (STATIC + facing_y & ROAM_POLYGON + safe_aura_radius_m) */}
+        {layers.npcs &&
+          zoneNpcPlacements.map((np) => {
+            const isSel = selected?.type === 'npcPlacement' && selected.id === np.id;
+            const npcDef = npcById.get(np.npcId);
+            const parentZone = zoneById.get(np.zoneId);
+            const isRoam = np.movementMode === 'ROAM_POLYGON';
+            const roamSelfInt = isRoam && np.roamPolygon.length >= 3 && hasPolygonSelfIntersection2D(np.roamPolygon);
+            const roamOutside =
+              isRoam && np.roamPolygon.length >= 3 && parentZone
+                ? !isPolygonInsideZone2D(np.roamPolygon, parentZone)
+                : false;
+            const staticOutside = !isRoam && parentZone ? !isPointInZone2D({ x: np.posX, z: np.posZ }, parentZone) : false;
+            const hasErr = errorEntityIds.has(`zoneNpcPlacement:${np.id}`) || roamSelfInt || roamOutside || staticOutside;
+            const safeAura = Math.max(0, Number(npcDef?.safeAuraRadiusM ?? 0));
+            const r = Math.max(3.5, 7 * invScale);
+            const dirLen = Math.max(8, 16 * invScale);
+            const facingX = np.posX + Math.sin(np.facingY || 0) * dirLen;
+            const facingZ = np.posZ + Math.cos(np.facingY || 0) * dirLen;
+
+            return (
+              <g
+                key={np.id}
+                data-entity-type="npcPlacement"
+                data-entity-id={np.id}
+                data-validation-error={hasErr ? 'true' : 'false'}
+              >
+                {/* Roam Polygon */}
+                {isRoam && np.roamPolygon.length >= 3 && (
+                  <polygon
+                    points={pointsToSvgStr(np.roamPolygon)}
+                    fill={hasErr ? 'rgba(239,68,68,0.16)' : 'rgba(56,189,248,0.14)'}
+                    stroke={hasErr ? '#ef4444' : isSel ? '#fde047' : '#38bdf8'}
+                    strokeWidth={isSel || hasErr ? strokeMed * 1.2 : strokeThin * 1.3}
+                    strokeDasharray={`${4 * invScale} ${3 * invScale}`}
+                    className="cursor-pointer"
+                    onClick={(e) => {
+                      if (isDrawingMode || toolMode !== 'SELECT') return;
+                      e.stopPropagation();
+                      onSelect({ type: 'npcPlacement', id: np.id });
+                    }}
+                  />
+                )}
+
+                {/* Safe Aura Ring */}
+                {safeAura > 0 && (
+                  <circle
+                    cx={np.posX}
+                    cy={np.posZ}
+                    r={safeAura}
+                    fill="rgba(56,189,248,0.06)"
+                    stroke="#38bdf8"
+                    strokeOpacity={0.55}
+                    strokeWidth={strokeThin}
+                    strokeDasharray={`${3 * invScale} ${3 * invScale}`}
+                    className="pointer-events-none"
+                  />
+                )}
+
+                {/* STATIC NPC facing_y arrow + draggable handle */}
+                {!isRoam && (
+                  <g>
+                    <line
+                      x1={np.posX}
+                      y1={np.posZ}
+                      x2={facingX}
+                      y2={facingZ}
+                      stroke={isSel ? '#fde047' : '#38bdf8'}
+                      strokeWidth={strokeMed}
+                      className="pointer-events-none"
+                    />
+                    {isSel && (
+                      <circle
+                        cx={facingX}
+                        cy={facingZ}
+                        r={handleR * 0.9}
+                        fill="#fde047"
+                        stroke="#1c1917"
+                        strokeWidth={strokeThin}
+                        className="cursor-grab"
+                        onPointerDown={(e) =>
+                          startEntityDrag(e, { kind: 'npc_facing', id: np.id, posX: np.posX, posZ: np.posZ })
+                        }
+                      />
+                    )}
+                  </g>
+                )}
+
+                {/* NPC Marker */}
+                <circle
+                  cx={np.posX}
+                  cy={np.posZ}
+                  r={r}
+                  fill={hasErr ? '#ef4444' : '#0284c7'}
+                  stroke={isSel ? '#fde047' : '#e0f2fe'}
+                  strokeWidth={strokeMed}
+                  className={isRoam ? 'cursor-pointer' : 'cursor-move'}
+                  onPointerDown={(e) => {
+                    if (isRoam) {
+                      if (isDrawingMode || toolMode !== 'SELECT') return;
+                      e.stopPropagation();
+                      onSelect({ type: 'npcPlacement', id: np.id });
+                      return;
+                    }
+                    startEntityDrag(
+                      e,
+                      { kind: 'npc_move', id: np.id },
+                      { type: 'npcPlacement', id: np.id }
+                    );
+                  }}
+                />
+                <text
+                  x={np.posX}
+                  y={np.posZ - r - 4 * invScale}
+                  textAnchor="middle"
+                  fill={hasErr ? '#fca5a5' : '#bae6fd'}
+                  fontSize={fontSmall * 0.88}
+                  fontWeight={700}
+                  className="pointer-events-none"
+                >
+                  🧑 {npcDef?.name?.vi || np.npcId}
+                  {isRoam ? ` (${np.roamSpeed}m/s)` : ''}
+                </text>
+
+                {/* ROAM_POLYGON draggable vertices */}
+                {isSel &&
+                  isRoam &&
+                  np.roamPolygon.map((pt, idx) => (
+                    <circle
+                      key={`nv-${idx}`}
+                      cx={pt.x}
+                      cy={pt.z}
+                      r={handleR}
+                      fill={hasErr ? '#ef4444' : '#38bdf8'}
+                      stroke="#1c1917"
+                      strokeWidth={strokeThin}
+                      className="cursor-move"
+                      onPointerDown={(e) =>
+                        startEntityDrag(e, { kind: 'npc_roam_vertex', id: np.id, index: idx })
+                      }
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        if (np.roamPolygon.length <= 3) return;
+                        onBeginDragTx();
+                        onUpdateNpcPlacementTransient(np.id, (cur) => ({
+                          ...cur,
+                          roamPolygon: cur.roamPolygon.filter((_, i) => i !== idx),
+                        }));
+                        onCommitVertexChange();
+                      }}
+                    />
+                  ))}
+              </g>
+            );
+          })}
+
+        {/* 6e. WORLD_STRUCTURE Stores Layer */}
+        {layers.stores &&
+          stores
+            .filter((st) => st.placementType === 'WORLD_STRUCTURE')
+            .map((st) => {
+              const isSel = selected?.type === 'store' && selected.id === st.id;
+              const parentZone = st.zoneId ? zoneById.get(st.zoneId) : null;
+              const outside = parentZone ? !isPointInZone2D({ x: st.posX, z: st.posZ }, parentZone) : false;
+              const hasErr = errorEntityIds.has(`store:${st.id}`) || outside;
+              const s = Math.max(4.5, 8 * invScale);
+
+              return (
+                <g
+                  key={st.id}
+                  data-entity-type="store"
+                  data-entity-id={st.id}
+                  data-validation-error={hasErr ? 'true' : 'false'}
+                >
+                  <rect
+                    x={st.posX - s}
+                    y={st.posZ - s}
+                    width={s * 2}
+                    height={s * 2}
+                    rx={s * 0.3}
+                    fill={hasErr ? '#ef4444' : '#f59e0b'}
+                    fillOpacity={0.9}
+                    stroke={isSel ? '#fef08a' : '#1c1917'}
+                    strokeWidth={strokeMed}
+                    className="cursor-move"
+                    onPointerDown={(e) =>
+                      startEntityDrag(e, { kind: 'store_move', id: st.id }, { type: 'store', id: st.id })
+                    }
+                  />
+                  <text
+                    x={st.posX}
+                    y={st.posZ + s + 10 * invScale}
+                    textAnchor="middle"
+                    fill={hasErr ? '#fca5a5' : '#fde68a'}
+                    fontSize={fontSmall * 0.88}
+                    fontWeight={700}
+                    className="pointer-events-none"
+                  >
+                    🏪 {st.name?.vi || st.id}
+                  </text>
+                </g>
+              );
+            })}
+
         {/* 7. Active Polygon Drawing Preview */}
         {isDrawingMode && drawingPoints.length > 0 && (
           <g className="pointer-events-none">
@@ -1365,6 +1821,10 @@ export function WorldCanvas2D({
             {toolMode === 'DRAW_MAP_POLY' && `Đang vẽ Map đa giác (${drawingPoints.length} đỉnh) — click chấm đỉnh`}
             {toolMode === 'DRAW_ZONE_POLY' && `Đang vẽ Zone đa giác (${drawingPoints.length} đỉnh) — click chấm đỉnh`}
             {toolMode === 'DRAW_MOB_SPAWN_POLY' && `Đang vẽ vùng sinh Quái (${drawingPoints.length} đỉnh)`}
+            {toolMode === 'DRAW_ASSET_POLY' && `Đang vẽ vùng Asset POLYGON_REGION (${drawingPoints.length} đỉnh) — nằm trong Zone`}
+            {toolMode === 'DRAW_NPC_ROAM_POLY' && `Đang vẽ vùng NPC ROAM_POLYGON (${drawingPoints.length} đỉnh) — nằm trong Zone`}
+            {toolMode === 'PLACE_STATIC_NPC' && 'Click lên Zone trên bản đồ để đặt NPC Tĩnh (STATIC)'}
+            {toolMode === 'PLACE_WORLD_STORE' && 'Click lên Zone trên bản đồ để đặt Cửa Hàng Thế Giới (WORLD_STRUCTURE)'}
             {toolMode === 'PLACE_BOSS' && 'Click lên Zone trên bản đồ để đặt Đấu Trường Boss'}
             {toolMode === 'PLACE_PORTAL' && 'Click lên Zone trên bản đồ để đặt Cổng dịch chuyển'}
             {toolMode === 'PICK_PORTAL_DEST' && 'Click lên vị trí bất kỳ để chấm tọa độ đích (FIXED_DESTINATION)'}

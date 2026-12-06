@@ -64,18 +64,28 @@ function normalizePolygonPoints(raw) {
 }
 
 function normalizeScaleDistribution(raw) {
+  const buildEntry = (label, entry) => {
+    const rawMin = entry.minScale !== undefined && entry.minScale !== null ? Number(entry.minScale) : NaN;
+    const rawMax = entry.maxScale !== undefined && entry.maxScale !== null ? Number(entry.maxScale) : NaN;
+    const rawScale = entry.scale !== undefined && entry.scale !== null ? Number(entry.scale) : NaN;
+    const hasRange = Number.isFinite(rawMin) && Number.isFinite(rawMax) && rawMin > 0 && rawMax > 0;
+    const minScale = hasRange ? Math.min(rawMin, rawMax) : (Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1.0);
+    const maxScale = hasRange ? Math.max(rawMin, rawMax) : minScale;
+    const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : (minScale + maxScale) / 2;
+    const probability = Number(entry.probability ?? entry.weight ?? 0);
+    return {
+      label: String(label).trim().slice(0, 32) || 'medium',
+      scale: Number(scale.toFixed(4)),
+      minScale: Number(minScale.toFixed(4)),
+      maxScale: Number(maxScale.toFixed(4)),
+      probability: Number.isFinite(probability) ? Number(probability.toFixed(6)) : 0,
+    };
+  };
   if (Array.isArray(raw) && raw.length > 0) {
     const out = [];
     for (const entry of raw) {
       if (!entry || typeof entry !== 'object') continue;
-      const label = String(entry.label ?? entry.bucket ?? 'medium').trim().slice(0, 32) || 'medium';
-      const scale = Number(entry.scale ?? 1);
-      const probability = Number(entry.probability ?? entry.weight ?? 0);
-      out.push({
-        label,
-        scale: Number.isFinite(scale) ? Number(scale.toFixed(4)) : 1.0,
-        probability: Number.isFinite(probability) ? Number(probability.toFixed(6)) : 0,
-      });
+      out.push(buildEntry(entry.label ?? entry.bucket ?? 'medium', entry));
     }
     if (out.length > 0) return out;
   }
@@ -83,13 +93,7 @@ function normalizeScaleDistribution(raw) {
     const out = [];
     for (const [label, val] of Object.entries(raw)) {
       if (val && typeof val === 'object') {
-        const scale = Number(val.scale ?? 1);
-        const probability = Number(val.probability ?? val.weight ?? 0);
-        out.push({
-          label: String(label).slice(0, 32),
-          scale: Number.isFinite(scale) ? Number(scale.toFixed(4)) : 1.0,
-          probability: Number.isFinite(probability) ? Number(probability.toFixed(6)) : 0,
-        });
+        out.push(buildEntry(label, val));
       }
     }
     if (out.length > 0) return out;

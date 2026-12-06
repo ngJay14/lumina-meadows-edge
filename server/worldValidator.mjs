@@ -147,6 +147,8 @@ function validateScaleDistribution(dist, contextPath, errors) {
     const entry = dist[i];
     const p = Number(entry?.probability ?? entry?.weight);
     const scale = Number(entry?.scale ?? entry?.minScale ?? 1);
+    const minScale = entry?.minScale !== undefined ? Number(entry.minScale) : scale;
+    const maxScale = entry?.maxScale !== undefined ? Number(entry.maxScale) : scale;
     if (!Number.isFinite(p) || p < 0) {
       errors.push({
         code: 'INVALID_SCALE_PROBABILITY',
@@ -155,11 +157,11 @@ function validateScaleDistribution(dist, contextPath, errors) {
       });
       continue;
     }
-    if (!Number.isFinite(scale) || scale <= 0) {
+    if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(minScale) || minScale <= 0 || !Number.isFinite(maxScale) || maxScale < minScale) {
       errors.push({
         code: 'INVALID_SCALE_VALUE',
         path: `${contextPath}[${i}]`,
-        message: 'Hệ số scale phải lớn hơn 0.',
+        message: 'Hệ số scale / minScale / maxScale phải > 0 và minScale <= maxScale.',
       });
     }
     sum += p;

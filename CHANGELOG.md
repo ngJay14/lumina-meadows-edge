@@ -2,6 +2,32 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.7.5] - 2026-12-06
+
+### Added
+- **Asset `POLYGON_REGION` Painter, `scale_distribution` Sliders & Deterministic `mulberry32` Preview Dots (`src/components/admin/worldWizard/ScaleDistributionEditor.tsx`, `WorldCanvas2D.tsx`, `AdminWorldWizardTab.tsx`):**
+  - Integrated Normal & Special Asset placement (`WHOLE_ZONE` & `POLYGON_REGION` vertex drawing/editing) directly onto the Phase 7A 2D Canvas sharing the same Undo/Redo stack.
+  - Built `ScaleDistributionEditor` (Small / Medium / Large / Giant sliders with `minScale`, `maxScale`, `probability`), 1-click **Tự chuẩn hóa tổng = 1.0**, and live validation alert whenever total probability deviates from `1.0 ± 0.001`.
+  - Added live deterministic preview dots layer calling `spawnZoneAssetsDeterministic` (`mulberry32`) directly from `shared/assetSpawner.mjs` so Admin sees exact in-game density and scaled dot sizes.
+- **NPC (`STATIC` + `facing_y` / `ROAM_POLYGON`) & `WORLD_STRUCTURE` Store Canvas Tools (`WorldCanvas2D.tsx`, `AdminWorldWizardTab.tsx`):**
+  - Added Click-to-Place `STATIC` NPC with draggable `facing_y` direction handle and `safe_aura_radius_m` visual ring.
+  - Added `ROAM_POLYGON` polygon drawer/vertex editor for roaming NPCs (`roam_speed`, `safe_aura_radius_m` ring, shared self-intersection & parent-Zone containment check) and Click-to-Place `WORLD_STRUCTURE` Store tool.
+- **Persistent Admin Release Bar & Transactional Export / Import JSON (`src/components/admin/AdminReleaseBar.tsx`, `server/releaseEngine.mjs`, `server/multiplayer.mjs`):**
+  - Added sticky top **Release Bar** across `/admin` featuring Active Release version, auto-detected **`Unpublished Changes`** badge, **Playtest Draft** (`/?preview=draft` in new tab), **Validate & Publish** modal (blocks on `worldValidator.mjs` errors with jump-to-highlight), **Release History / 1-click Rollback**, and **Export / Import JSON** (`GET /api/admin/draft/export`, `POST /api/admin/draft/import` running inside a PostgreSQL transaction with `IMPORT_JSON` audit logging).
+- **Optimistic Locking Alert (`409 Conflict`) & Live Ops Tools (`src/components/admin/OptimisticLockAlert.tsx`, `AdminPage.tsx`, `server/db.mjs`):**
+  - Added shared `OptimisticLockAlert` (`409 Conflict`) banner with 1-click reload across `/admin` editors (preventing silent multi-tab overwrites).
+  - Upgraded Dashboard KPI cards with Active Release Version, added User Management **`Online`** & **`Guest`** filters, **Guest Cleanup** (`POST /api/admin/users/cleanup-guests`), sorting/pagination, and a dedicated filterable **`admin_audit_logs`** viewer tab.
+
+### Changed
+- Upgraded `shared/assetSpawner.mjs`, `server/worldMapStore.mjs`, `server/worldValidator.mjs`, and `src/data/worldManifest.ts` to support `minScale`/`maxScale` ranges in `scale_distribution` while preserving backward-compatible deterministic `mulberry32` parity.
+- Extended `GET /api/admin/overview` (with `activeRelease`), `GET /api/admin/releases` (with `hasUnpublishedChanges` and `draftManifestHash`), and `GET /api/admin/users` (with `ONLINE`/`GUEST` filters, sorting, and pagination).
+
+### Fixed
+- Prevented silent data overwrites when multiple Admin tabs edit the same Map/Zone/Asset/NPC/Store/Portal record concurrently by enforcing `expectedUpdatedAt` and surfacing `409 Optimistic Locking` alerts with reload recovery.
+
+### Database
+- No new SQL migrations or tables added (Phase 7B operates purely on existing `0001`–`0006` schema; re-verified idempotency `2×` and all 6 legacy tables intact).
+
 ## [1.7.0] - 2026-12-06
 
 ### Added

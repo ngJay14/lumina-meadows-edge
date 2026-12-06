@@ -177,7 +177,7 @@ export interface ZoneAssetSpawnDefinition {
   targetCount: number;
   frequencyWeight: number;
   minSpacingM: number;
-  scaleDistribution: Array<{ label: string; scale: number; probability: number }>;
+  scaleDistribution: Array<{ label: string; scale: number; minScale?: number; maxScale?: number; probability: number }>;
   randomRotationY: boolean;
   updatedAt?: string;
 }

@@ -19,6 +19,11 @@ import {
   saveAdminStore,
   saveAdminZoneNpcPlacement,
 } from '../../net/adminClient';
+import {
+  isOptimisticLockConflict,
+  OptimisticLockAlert,
+  OptimisticLockConflictState,
+} from './OptimisticLockAlert';
 
 type SubTab = 'NPCS' | 'PLACEMENTS' | 'STORES' | 'EVENTS';
 
@@ -31,6 +36,7 @@ export function AdminNpcsStoresEventsTab({
 }) {
   const [subTab, setSubTab] = useState<SubTab>('NPCS');
   const [loading, setLoading] = useState(false);
+  const [lockConflict, setLockConflict] = useState<OptimisticLockConflictState | null>(null);
 
   const [npcs, setNpcs] = useState<AdminNpcRecord[]>([]);
   const [placements, setPlacements] = useState<ZoneNpcPlacementDefinition[]>([]);
@@ -127,9 +133,17 @@ export function AdminNpcsStoresEventsTab({
       expectedUpdatedAt: npcUpdatedAt,
     });
     if (!res.ok) {
+      if (isOptimisticLockConflict(res)) {
+        setLockConflict({
+          entityLabel: `NPC "${npcId}"`,
+          message: res.error || 'NPC đã bị chỉnh sửa ở tab khác.',
+          currentUpdatedAt: res.currentUpdatedAt || null,
+        });
+      }
       pushToast('err', res.status === 409 ? `409 Conflict: ${res.error}` : res.error || 'Lưu NPC thất bại.');
       return;
     }
+    setLockConflict(null);
     pushToast('ok', `Đã lưu NPC "${res.data?.id || npcId}".`);
     setNpcUpdatedAt(res.data?.updatedAt ?? null);
     void reloadAll();
@@ -157,9 +171,17 @@ export function AdminNpcsStoresEventsTab({
       expectedUpdatedAt: plUpdatedAt,
     });
     if (!res.ok) {
+      if (isOptimisticLockConflict(res)) {
+        setLockConflict({
+          entityLabel: `NPC Placement "${plId}"`,
+          message: res.error || 'Vị trí NPC đã bị chỉnh sửa ở tab khác.',
+          currentUpdatedAt: res.currentUpdatedAt || null,
+        });
+      }
       pushToast('err', res.status === 409 ? `409 Conflict: ${res.error}` : res.error || 'Lưu vị trí NPC thất bại.');
       return;
     }
+    setLockConflict(null);
     pushToast('ok', `Đã lưu vị trí NPC "${res.data?.id || plId}".`);
     setPlUpdatedAt(res.data?.updatedAt ?? null);
     void reloadAll();
@@ -186,9 +208,17 @@ export function AdminNpcsStoresEventsTab({
       expectedUpdatedAt: stUpdatedAt,
     });
     if (!res.ok) {
+      if (isOptimisticLockConflict(res)) {
+        setLockConflict({
+          entityLabel: `Store "${stId}"`,
+          message: res.error || 'Cửa hàng đã bị chỉnh sửa ở tab khác.',
+          currentUpdatedAt: res.currentUpdatedAt || null,
+        });
+      }
       pushToast('err', res.status === 409 ? `409 Conflict: ${res.error}` : res.error || 'Lưu Cửa Hàng thất bại.');
       return;
     }
+    setLockConflict(null);
     pushToast('ok', `Đã lưu Cửa Hàng "${res.data?.id || stId}".`);
     setStUpdatedAt(res.data?.updatedAt ?? null);
     void reloadAll();
@@ -215,9 +245,17 @@ export function AdminNpcsStoresEventsTab({
       expectedUpdatedAt: evUpdatedAt,
     });
     if (!res.ok) {
+      if (isOptimisticLockConflict(res)) {
+        setLockConflict({
+          entityLabel: `Event "${evId}"`,
+          message: res.error || 'Sự kiện đã bị chỉnh sửa ở tab khác.',
+          currentUpdatedAt: res.currentUpdatedAt || null,
+        });
+      }
       pushToast('err', res.status === 409 ? `409 Conflict: ${res.error}` : res.error || 'Lưu Sự Kiện thất bại.');
       return;
     }
+    setLockConflict(null);
     pushToast('ok', `Đã lưu Sự Kiện "${res.data?.id || evId}".`);
     setEvUpdatedAt(res.data?.updatedAt ?? null);
     void reloadAll();
@@ -225,6 +263,15 @@ export function AdminNpcsStoresEventsTab({
 
   return (
     <section className="space-y-4">
+      <OptimisticLockAlert
+        conflict={lockConflict}
+        onReload={() => {
+          setLockConflict(null);
+          void reloadAll();
+        }}
+        onDismiss={() => setLockConflict(null)}
+        reloading={loading}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
           {(
