@@ -13,6 +13,7 @@ import { TutorialOverlay } from './components/ui/TutorialOverlay';
 import { useGameStore } from './store/useGameStore';
 import { soundEngine } from './utils/audio';
 import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
+import { fetchAndApplyLiveWorldRegions } from './data/worldRegionsStore';
 import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 
 const AdminPage = lazy(() =>
@@ -37,6 +38,7 @@ function GameApp() {
   useEffect(() => {
     soundEngine.bindGlobalUnlock();
     void fetchAndApplyLiveGameConfig();
+    void fetchAndApplyLiveWorldRegions();
     void fetchAndApplyAssetManifest();
   }, []);
 

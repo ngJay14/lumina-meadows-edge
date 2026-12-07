@@ -14,6 +14,12 @@ import {
 import { MudPuddle } from '../types/game';
 import { gameRefs } from '../store/gameRefs';
 import { GraphicsQuality } from './graphicsQuality';
+import {
+  canGrowLiveFlowersAt,
+  canGrowLiveGrassAt,
+  getLiveWorldRegionsVersion,
+  subscribeWorldRegions,
+} from '../data/worldRegionsStore';
 
 /**
  * Spatial Chunk Streaming (Lazy Map Loader)
@@ -357,6 +363,12 @@ export function clearLazyGrassCacheExcept(activeWorldKey: string): void {
   }
 }
 
+// Automatically invalidate cached grass & flower chunks whenever Admin updates rivers/lakes/regions
+subscribeWorldRegions(() => {
+  grassCacheByWorld.clear();
+  flowerCacheByWorld.clear();
+});
+
 export function getOrBuildLazyGrassChunk(
   worldKey: string,
   seed: number,
@@ -365,11 +377,12 @@ export function getOrBuildLazyGrassChunk(
   cz: number,
   densityScale: number
 ): LazyGrassChunkBuffer {
-  let worldMap = grassCacheByWorld.get(worldKey);
+  const versionedKey = `${worldKey}-r${getLiveWorldRegionsVersion()}`;
+  let worldMap = grassCacheByWorld.get(versionedKey);
   if (!worldMap) {
-    clearLazyGrassCacheExcept(worldKey);
+    clearLazyGrassCacheExcept(versionedKey);
     worldMap = new Map();
-    grassCacheByWorld.set(worldKey, worldMap);
+    grassCacheByWorld.set(versionedKey, worldMap);
   }
 
   const chunkKey = makeChunkKey(cx, cz);
@@ -400,6 +413,7 @@ export function getOrBuildLazyGrassChunk(
       const z = minZ + rng() * (maxZ - minZ);
 
       if (isOnRoad(x, z, 0.5)) continue;
+      if (!canGrowLiveGrassAt(x, z)) continue;
       if (isInShrine(x, z, 0.9)) continue;
       if (Math.hypot(x, z - 28) < 6.8) continue;
       if (Math.hypot(x - START_CHEST_POS[0], z - START_CHEST_POS[2]) < 1.9) continue;
@@ -453,11 +467,12 @@ export function getOrBuildLazyFlowerChunk(
   cx: number,
   cz: number
 ): LazyFlowerItem[] {
-  let worldMap = flowerCacheByWorld.get(worldKey);
+  const versionedKey = `${worldKey}-r${getLiveWorldRegionsVersion()}`;
+  let worldMap = flowerCacheByWorld.get(versionedKey);
   if (!worldMap) {
     flowerCacheByWorld.clear();
     worldMap = new Map();
-    flowerCacheByWorld.set(worldKey, worldMap);
+    flowerCacheByWorld.set(versionedKey, worldMap);
   }
   const chunkKey = makeChunkKey(cx, cz);
   const cached = worldMap.get(chunkKey);
@@ -480,7 +495,7 @@ export function getOrBuildLazyFlowerChunk(
     for (let i = 0; i < 14; i++) {
       const x = minX + rng() * (maxX - minX);
       const z = minZ + rng() * (maxZ - minZ);
-      if (isOnRoad(x, z, 1.4) || isInShrine(x, z, 2.2)) continue;
+      if (isOnRoad(x, z, 1.4) || !canGrowLiveFlowersAt(x, z) || isInShrine(x, z, 2.2)) continue;
       items.push({
         x,
         z,

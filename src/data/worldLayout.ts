@@ -8,6 +8,13 @@ import {
 } from '../types/game';
 import { getBossArenaCountForMode } from './difficulty';
 import { getLiveGameConfig } from './gameConfig';
+import {
+  canPlaceLiveSolidPropAt,
+  getCachedRoadSegments,
+  getLiveWorldRegions,
+  sampleLiveBiomeAt,
+} from './worldRegionsStore';
+import { distanceToRoadNetwork } from '../../shared/worldRegions.mjs';
 
 /** Legacy default constant; use getActiveWorldHalfSize() for dynamic player-scaled map width */
 export const WORLD_HALF_SIZE = 40;
@@ -42,17 +49,17 @@ export const MUD_SPAWN_SAFE_RADIUS = 6.0;
  */
 export function getWorldHalfSizeForPlayers(playerCount: number, mode: GameMode = 'SOLO'): number {
   const cfg = getLiveGameConfig().map;
+  const bounds = getLiveWorldRegions().worldBounds;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
   if (mode === 'PVP') {
     return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
   }
   if (mode === 'SOLO') {
-    return Math.max(48, Math.min(180, cfg.soloHalfSize));
+    return Math.max(100, Math.min(600, bounds?.soloHalfSize ?? cfg.soloHalfSize));
   }
-  return Math.max(
-    48,
-    Math.min(240, cfg.coopBaseHalfSize + (clamped - 1) * cfg.coopHalfSizePerPlayer)
-  );
+  const coopBase = bounds?.coopBaseHalfSize ?? cfg.coopBaseHalfSize;
+  const coopPer = bounds?.coopHalfSizePerPlayer ?? cfg.coopHalfSizePerPlayer;
+  return Math.max(100, Math.min(600, coopBase + (clamped - 1) * coopPer));
 }
 
 export function getRoadCenterX(z: number): number {
@@ -68,10 +75,34 @@ export function getRoadHalfWidth(z: number): number {
 }
 
 export function isOnRoad(x: number, z: number, extraMargin = 0): boolean {
-  if (z > 33 || z < -15.5) return false;
-  const cx = getRoadCenterX(z);
-  const half = getRoadHalfWidth(z) + extraMargin;
-  return Math.abs(x - cx) <= half;
+  if (z <= 33 && z >= -15.5) {
+    const cx = getRoadCenterX(z);
+    const half = getRoadHalfWidth(z) + extraMargin;
+    if (Math.abs(x - cx) <= half) return true;
+  }
+  const segs = getCachedRoadSegments();
+  if (segs.length > 0 && distanceToRoadNetwork(x, z, segs) <= 2.9 + extraMargin) {
+    return true;
+  }
+  return false;
+}
+
+export function isInWorldWater(x: number, z: number, footprintRadius = 1.2): boolean {
+  return !canPlaceLiveSolidPropAt(x, z, footprintRadius);
+}
+
+function passesBiomePropWeight(
+  x: number,
+  z: number,
+  key: keyof ReturnType<typeof sampleLiveBiomeAt>['primaryRegion']['propWeights'],
+  rng: () => number,
+  isPvp: boolean
+): boolean {
+  if (isPvp) return true;
+  const w = sampleLiveBiomeAt(x, z).primaryRegion.propWeights[key] ?? 1.0;
+  if (w <= 0.01) return false;
+  if (w >= 1.45) return true;
+  return rng() <= w / 1.45;
 }
 
 const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V'] as const;
@@ -150,7 +181,20 @@ export function computeBossArenasForWorld(
   const maxEdge = Math.max(20, halfSize - 18.5);
 
   let centers: [number, number][];
-  if (count === 1) {
+  const worldRegions = getLiveWorldRegions();
+  const bossRegions =
+    !tutorialMode && mode !== 'PVP'
+      ? worldRegions.regions.filter((r) => r.enabled && r.hasBossArena)
+      : [];
+
+  if (bossRegions.length > 0 && count > 1) {
+    centers = bossRegions.slice(0, Math.min(5, count)).map((r) => {
+      // Offset boss arena slightly away from region waypoint so they don't overlap
+      const bx = Math.max(-maxEdge, Math.min(maxEdge, Math.round(r.centerX + 26)));
+      const bz = Math.max(-maxEdge, Math.min(maxEdge, Math.round(r.centerZ - 22)));
+      return [bx, bz] as [number, number];
+    });
+  } else if (count === 1) {
     const northZ = tutorialMode
       ? -27.5
       : -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.56)));
@@ -848,17 +892,19 @@ function populateOpenWorldFloraAndRuins(
   const mushrooms: PropPlacement[] = [];
   const flowerBushes: PropPlacement[] = [];
 
-  const targetOaks = isPvp ? Math.min(18, Math.round(10 * Math.sqrt(areaScale))) : Math.min(92, Math.round(28 * Math.sqrt(areaScale)));
-  const targetArches = isPvp ? 0 : Math.min(18, Math.max(10, Math.round(6 * Math.sqrt(areaScale))));
-  const targetMushrooms = isPvp ? Math.min(16, Math.round(8 * Math.sqrt(areaScale))) : Math.min(64, Math.round(22 * Math.sqrt(areaScale)));
-  const targetFlowerBushes = isPvp ? Math.min(18, Math.round(10 * Math.sqrt(areaScale))) : Math.min(68, Math.round(24 * Math.sqrt(areaScale)));
+  const targetOaks = isPvp ? Math.min(18, Math.round(10 * Math.sqrt(areaScale))) : Math.min(260, Math.round(32 * Math.sqrt(areaScale)));
+  const targetArches = isPvp ? 0 : Math.min(34, Math.max(12, Math.round(6 * Math.sqrt(areaScale))));
+  const targetMushrooms = isPvp ? Math.min(16, Math.round(8 * Math.sqrt(areaScale))) : Math.min(210, Math.round(28 * Math.sqrt(areaScale)));
+  const targetFlowerBushes = isPvp ? Math.min(18, Math.round(10 * Math.sqrt(areaScale))) : Math.min(250, Math.round(32 * Math.sqrt(areaScale)));
 
   // 1. Ancient Ruin Arches (majestic landmarks along exploration corridors)
   let attempts = 0;
-  while (ruinArches.length < targetArches && attempts < targetArches * 22) {
+  while (ruinArches.length < targetArches && attempts < targetArches * 28) {
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 6);
     const z = (rng() * 2 - 1) * (maxCoord - 6);
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'ruinArch', rng, isPvp)) continue;
     if (isOnRoad(x, z, 4.5) || isInStartClearing(x, z, 5.5) || isInShrine(x, z, 6.0)) continue;
     if (!canPlaceFootprint(x, z, 3.0, 5.5, placed)) continue;
     const scale = Number((0.92 + rng() * 0.28).toFixed(2));
@@ -874,10 +920,12 @@ function populateOpenWorldFloraAndRuins(
 
   // 2. Ancient Oak Trees (lush deciduous canopy variety alongside Pine Trees)
   attempts = 0;
-  while (oakTrees.length < targetOaks && attempts < targetOaks * 16) {
+  while (oakTrees.length < targetOaks && attempts < targetOaks * 20) {
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 1.5);
     const z = (rng() * 2 - 1) * (maxCoord - 1.5);
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'oakTree', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 4.2)) continue;
     if (!isPvp && isInStartClearing(x, z, 3.6)) continue;
     if (isInShrine(x, z, 4.6)) continue;
@@ -896,10 +944,12 @@ function populateOpenWorldFloraAndRuins(
 
   // 3. Bioluminescent Meadow Mushroom Clusters (no collider — lightweight visual delight!)
   attempts = 0;
-  while (mushrooms.length < targetMushrooms && attempts < targetMushrooms * 14) {
+  while (mushrooms.length < targetMushrooms && attempts < targetMushrooms * 20) {
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 2);
     const z = (rng() * 2 - 1) * (maxCoord - 2);
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'mushroom', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 2.2)) continue;
     if (isInShrine(x, z, 2.8)) continue;
     if (!canPlaceFootprint(x, z, 0.7, 1.4, placed)) continue;
@@ -914,10 +964,12 @@ function populateOpenWorldFloraAndRuins(
 
   // 4. Wildflower Shrubs (decorative low-poly flora)
   attempts = 0;
-  while (flowerBushes.length < targetFlowerBushes && attempts < targetFlowerBushes * 14) {
+  while (flowerBushes.length < targetFlowerBushes && attempts < targetFlowerBushes * 20) {
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 2);
     const z = (rng() * 2 - 1) * (maxCoord - 2);
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'flowerBush', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 2.2)) continue;
     if (isInShrine(x, z, 2.6)) continue;
     if (!canPlaceFootprint(x, z, 0.8, 1.5, placed)) continue;
@@ -961,19 +1013,27 @@ export function generateWorldSync(
   const bushes: StealthBush[] = [];
 
   // Mobile-friendly density caps on huge Open World maps (chunk-streamed & instanced!)
-  const targetTrees = Math.min(185, Math.round((48 + Math.floor(rng() * 18)) * Math.sqrt(areaScale)));
-  const targetRocks = Math.min(90, Math.round((18 + Math.floor(rng() * 10)) * Math.sqrt(areaScale)));
-  const targetBushes = Math.min(34, Math.round((10 + Math.floor(rng() * 5)) * Math.sqrt(areaScale)));
+  const targetTrees = isPvp
+    ? Math.min(185, Math.round((48 + Math.floor(rng() * 18)) * Math.sqrt(areaScale)))
+    : Math.min(420, Math.round((50 + Math.floor(rng() * 16)) * Math.sqrt(areaScale)));
+  const targetRocks = isPvp
+    ? Math.min(90, Math.round((18 + Math.floor(rng() * 10)) * Math.sqrt(areaScale)))
+    : Math.min(220, Math.round((22 + Math.floor(rng() * 10)) * Math.sqrt(areaScale)));
+  const targetBushes = isPvp
+    ? Math.min(34, Math.round((10 + Math.floor(rng() * 5)) * Math.sqrt(areaScale)))
+    : Math.min(90, Math.round((12 + Math.floor(rng() * 5)) * Math.sqrt(areaScale)));
 
   const margin = 3.2;
   const maxCoord = halfSize - margin;
 
   // 1. Stealth Bushes first (medium-large footprint, min/max randomized scale)
   let attempts = 0;
-  while (bushes.length < targetBushes && attempts < targetBushes * 24) {
+  while (bushes.length < targetBushes && attempts < targetBushes * 26) {
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 2.5);
     const z = (rng() * 2 - 1) * (maxCoord - 2.5);
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'stealthBush', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 3.2)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.2)) continue;
     if (isInShrine(x, z, 4.2)) continue;
@@ -1010,10 +1070,12 @@ export function generateWorldSync(
 
   // 2. Mossy Rocks (placed before dense forest so every map size has balanced rocks + trees with zero overlap!)
   attempts = 0;
-  while (rocks.length < targetRocks && attempts < targetRocks * 18) {
+  while (rocks.length < targetRocks && attempts < targetRocks * 22) {
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 1.2);
     const z = (rng() * 2 - 1) * (maxCoord - 1.2);
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'rock', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 3.0)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.2)) continue;
     if (isInShrine(x, z, 3.8)) continue;
@@ -1034,10 +1096,12 @@ export function generateWorldSync(
 
   // 3. Pine Trees (strict non-overlap + >= 2.8m navigable gap from all props)
   attempts = 0;
-  while (trees.length < targetTrees && attempts < targetTrees * 14) {
+  while (trees.length < targetTrees && attempts < targetTrees * 20) {
     attempts++;
     const x = (rng() * 2 - 1) * maxCoord;
     const z = (rng() * 2 - 1) * maxCoord;
+    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!passesBiomePropWeight(x, z, 'pineTree', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 4.0)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.8)) continue;
     if (isInShrine(x, z, 4.4)) continue;

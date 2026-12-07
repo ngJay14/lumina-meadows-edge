@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getActiveForgeAltars, getActiveWorldHalfSize } from '../../data/worldLayout';
+import { getLiveWorldRegionsVersion, subscribeWorldRegions } from '../../data/worldRegionsStore';
 import { TORCH_FADE_MS } from '../../data/perks';
 import { gameRefs } from '../../store/gameRefs';
 import { useGameStore } from '../../store/useGameStore';
@@ -254,7 +255,9 @@ export function InteractiveGrass({
     };
   }, [geometry, material]);
 
-  const worldKey = `${worldVersion}-${mapSeed}-${qualityConfig.grassDensityMult}`;
+  const [regionsVer, setRegionsVer] = useState(getLiveWorldRegionsVersion);
+  useEffect(() => subscribeWorldRegions((_cfg, ver) => setRegionsVer(ver)), []);
+  const worldKey = `${worldVersion}-${mapSeed}-${qualityConfig.grassDensityMult}-r${regionsVer}`;
 
   // Lazily build/fetch ONLY the grass chunks currently near the player!
   const streamedBuffers = useMemo(

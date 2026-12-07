@@ -55,12 +55,16 @@ import {
   GameBalanceConfig,
 } from '../../data/gameConfig';
 import { PersistentPlayerProfile } from '../../net/dbClient';
+import { AdminNumericInput } from './AdminNumericInput';
 
 const AdminSkinsTab = lazy(() =>
   import('./AdminSkinsTab').then((m) => ({ default: m.AdminSkinsTab }))
 );
+const AdminWorldMapTab = lazy(() =>
+  import('./AdminWorldMapTab').then((m) => ({ default: m.AdminWorldMapTab }))
+);
 
-type AdminTab = 'USERS' | 'CONFIG' | 'SKINS' | 'ROOMS';
+type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'SKINS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -488,13 +492,13 @@ export function AdminPage() {
                 )}
 
                 <div className="flex items-center gap-2">
-                  <input
-                    type="number"
+                  <AdminNumericInput
                     min={f.min}
                     max={f.max}
                     step={f.step}
+                    allowDecimal={f.step < 1}
                     value={val}
-                    onChange={(e) => updateConfigField(section, f.key, e.target.value)}
+                    onChange={(next) => updateConfigField(section, f.key, String(next))}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-stone-950 border border-stone-700 focus:border-amber-400 focus:outline-none text-sm font-mono font-bold text-amber-100 select-text"
                   />
                   {f.unit && (
@@ -805,6 +809,19 @@ export function AdminPage() {
             {hasUnsavedConfigChanges && (
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('WORLD_MAP')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'WORLD_MAP'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <MapIcon className="w-4 h-4" />
+            Bản Đồ &amp; Vùng (Regions)
           </button>
 
           <button
@@ -1862,6 +1879,19 @@ export function AdminPage() {
               )}
             </div>
           </section>
+        )}
+
+        {/* ================= TAB 2B: DYNAMIC WORLD MAP & REGIONS EDITOR ================= */}
+        {activeTab === 'WORLD_MAP' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải trình thiết kế Bản Đồ Đa Vùng...
+              </div>
+            }
+          >
+            <AdminWorldMapTab onToast={pushToast} />
+          </Suspense>
         )}
 
         {/* ================= TAB 3: 3D SKINS & GLB VERSION MANAGER ================= */}

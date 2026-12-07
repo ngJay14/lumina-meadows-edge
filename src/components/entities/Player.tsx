@@ -4,6 +4,7 @@ import { Html } from '@react-three/drei';
 import { CapsuleCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { useGameStore } from '../../store/useGameStore';
+import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
 import { gameRefs } from '../../store/gameRefs';
 import { mobileInput } from '../../store/mobileInput';
 import { multiplayerClient } from '../../net/multiplayerClient';
@@ -1563,12 +1564,19 @@ export function Player() {
         const wx = (inX - inZ) * Math.SQRT1_2;
         const wz = (-inX - inZ) * Math.SQRT1_2;
         const len = Math.hypot(wx, wz) || 1;
-        // Combine mud slow, Wind Shrine (+35%), Wind Step (+25%), and Co-op DOWNED crawl (25%)
+        // Combine mud slow, shallow-water slow (centralized physical rules), Wind Shrine (+35%), Wind Step (+25%), and Co-op DOWNED crawl (25%)
+        const curSurface = store.mode !== 'PVP' ? evaluateLiveWorldSurface(tr.x, tr.z) : null;
+        const waterSlowMult = curSurface ? curSurface.moveSpeedMult : 1.0;
         const windMult = now < gameRefs.windBuffUntil ? 1.35 : 1.0;
         const stepMult = now < gameRefs.windStepUntil ? 1.25 : 1.0;
         const downedMult = isDowned ? 0.25 : 1.0;
         const baseMoveSpeed =
-          store.player.moveSpeed * gameRefs.mudSpeedMult * windMult * stepMult * downedMult;
+          store.player.moveSpeed *
+          gameRefs.mudSpeedMult *
+          waterSlowMult *
+          windMult *
+          stepMult *
+          downedMult;
         const speed = (attackActiveRef.current ? baseMoveSpeed * 0.42 : baseMoveSpeed) * inMag;
         targetVx = (wx / len) * speed;
         targetVz = (wz / len) * speed;
@@ -1626,6 +1634,38 @@ export function Player() {
             },
             true
           );
+        }
+      }
+    }
+
+    // Deep River & Coastal Bay smooth bank blocking via centralized physical rules (bridges allow full crossing!)
+    if (store.mode !== 'PVP' && !store.tutorialMode) {
+      const nextX = tr.x + vx * dt;
+      const nextZ = tr.z + vz * dt;
+      const nextSurface = evaluateLiveWorldSurface(nextX, nextZ);
+      if (!nextSurface.walkable) {
+        const pLen = Math.hypot(nextSurface.pushOutX, nextSurface.pushOutZ);
+        if (pLen > 1e-4) {
+          const nx = nextSurface.pushOutX / pLen;
+          const nz = nextSurface.pushOutZ / pLen;
+          const inwardDot = vx * nx + vz * nz;
+          if (inwardDot < 0) {
+            vx -= inwardDot * nx;
+            vz -= inwardDot * nz;
+            _smoothedVel.set(vx, vz);
+          }
+          // Gently keep player on dry bank if pushed deep by knockback/dodge
+          const curSurface = evaluateLiveWorldSurface(tr.x, tr.z);
+          if (!curSurface.walkable) {
+            rb.setTranslation(
+              {
+                x: tr.x + curSurface.pushOutX * 0.55,
+                y: tr.y,
+                z: tr.z + curSurface.pushOutZ * 0.55,
+              },
+              true
+            );
+          }
         }
       }
     }

@@ -70,6 +70,8 @@ import {
   OPEN_WORLD_BOSS_META,
   ZONE_LABELS,
 } from '../../data/worldLayout';
+import { getLiveWorldRegions, sampleLiveBiomeAt } from '../../data/worldRegionsStore';
+import { getOrBakeWorldBiomeAssets } from '../../utils/biomeTextureBaker';
 import { multiplayerClient } from '../../net/multiplayerClient';
 import { soundEngine } from '../../utils/audio';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
@@ -147,17 +149,39 @@ function drawMapCanvas(
 
   ctx.clearRect(0, 0, w, h);
 
-  // MOBA / Arena of Valor tactical terrain base: muted dark-emerald slate so heroes, allies & bosses pop!
-  const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.08, w * 0.5, h * 0.5, w * 0.72);
-  if (store.isNight) {
-    bgGrad.addColorStop(0, '#102124');
-    bgGrad.addColorStop(1, '#091316');
+  // Base terrain: Painted Multi-Biome World Map for Open World, MOBA dark-emerald for PvP
+  if (!isPvp) {
+    const baked = getOrBakeWorldBiomeAssets(halfSize);
+    const spanFull = baked.worldSpanHalf * 2;
+    const srcX = ((viewCenterX - halfView + baked.worldSpanHalf) / spanFull) * baked.paintedMapCanvas.width;
+    const srcY = ((viewCenterZ - halfView + baked.worldSpanHalf) / spanFull) * baked.paintedMapCanvas.height;
+    const srcW = (viewSpan / spanFull) * baked.paintedMapCanvas.width;
+    const srcH = (viewSpan / spanFull) * baked.paintedMapCanvas.height;
+    ctx.drawImage(baked.paintedMapCanvas, srcX, srcY, srcW, srcH, 0, 0, w, h);
+
+    if (store.isNight) {
+      ctx.fillStyle = 'rgba(7, 15, 28, 0.34)';
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Soft parchment edge vignette matching the painted world map aesthetic
+    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.32, w * 0.5, h * 0.5, w * 0.72);
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, 'rgba(8, 16, 18, 0.42)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
   } else {
-    bgGrad.addColorStop(0, '#173124');
-    bgGrad.addColorStop(1, '#0e2018');
+    const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.08, w * 0.5, h * 0.5, w * 0.72);
+    if (store.isNight) {
+      bgGrad.addColorStop(0, '#102124');
+      bgGrad.addColorStop(1, '#091316');
+    } else {
+      bgGrad.addColorStop(0, '#173124');
+      bgGrad.addColorStop(1, '#0e2018');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
   }
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, w, h);
 
   // Outer forest border rim (maps the perimeter visually like a MOBA arena frame)
   const [minX, minZ] = toMap(-halfSize, -halfSize);
@@ -204,6 +228,82 @@ function drawMapCanvas(
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  // Dynamic Multi-Region Waypoints & Bilingual Labels (Open World)
+  if (!isPvp) {
+    const worldRegions = getLiveWorldRegions().regions.filter((r) => r.enabled);
+    const placedLabelBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
+    for (const reg of worldRegions) {
+      const [wx, wz] = toMap(reg.waypoint.x, reg.waypoint.z);
+      const rDot = isExpanded ? Math.max(5.5, 6.8 * pxScale * 0.72) : Math.max(3.2, 4.2 * pxScale * 0.55);
+
+      // Glowing concentric waypoint ring (matching the reference world map!)
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(wx, wz, rDot + 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.fill();
+      ctx.strokeStyle = reg.waypoint.color;
+      ctx.lineWidth = isExpanded ? 2.1 : 1.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(wx, wz, Math.max(2, rDot * 0.45), 0, Math.PI * 2);
+      ctx.fillStyle = reg.waypoint.color;
+      ctx.fill();
+      ctx.restore();
+
+      // Zoom-tiered non-overlapping region title on expanded World Map
+      if (isExpanded) {
+        const label = lang === 'vi' ? reg.name.vi : reg.name.en;
+        const fontSize = Math.max(10, Math.min(13, Math.round(11 + (zoom - 1) * 1.5)));
+        ctx.save();
+        ctx.font = `700 ${fontSize}px "Georgia", serif`;
+        const tw = ctx.measureText(label).width;
+        const lx = wx;
+        const ly = wz - rDot - 7;
+        const box = { x1: lx - tw * 0.5 - 4, y1: ly - fontSize - 2, x2: lx + tw * 0.5 + 4, y2: ly + 3 };
+        const overlaps = placedLabelBoxes.some(
+          (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
+        );
+        if (!overlaps) {
+          placedLabelBoxes.push(box);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = 'rgba(10, 15, 24, 0.88)';
+          ctx.strokeText(label, lx, ly);
+          ctx.fillStyle = '#fefce8';
+          ctx.fillText(label, lx, ly);
+        }
+        ctx.restore();
+      }
+
+      if (outPois) {
+        const regName = lang === 'vi' ? reg.name.vi : reg.name.en;
+        const regSub = lang === 'vi' ? reg.subtitle.vi : reg.subtitle.en;
+        outPois.push({
+          id: `region-wp-${reg.id}`,
+          kind: 'PORTAL',
+          x: reg.waypoint.x,
+          z: reg.waypoint.z,
+          shortLabel: regName,
+          title: regName,
+          subtitle: `${regSub} • Lv.${reg.levelMin}–${reg.levelMax}`,
+          statusText: reg.isSafeZone
+            ? tr(lang, 'Vùng an toàn', 'Safe Region')
+            : tr(lang, `Cấp khuyến nghị ${reg.levelMin}–${reg.levelMax}`, `Recommended Lv.${reg.levelMin}–${reg.levelMax}`),
+          detailText: tr(
+            lang,
+            `Điểm dịch chuyển vùng ${reg.name.vi}. Kích thước ${reg.width}×${reg.height}m.`,
+            `Region waypoint for ${reg.name.en}. Region span ${reg.width}×${reg.height}m.`
+          ),
+          accentColor: reg.waypoint.color,
+        });
+      }
+    }
   }
 
   // Start Clearing Safe Sanctuary ring (non-PvP)
@@ -2290,7 +2390,19 @@ export function HUD() {
           `Fog Phase #${pvpFog.phase} • Max LV.${PVP_MAX_LEVEL}`
         ),
       }
-    : ZONE_LABELS_I18N[language][currentZone] ?? ZONE_LABELS[currentZone];
+    : (() => {
+        const curRegion = sampleLiveBiomeAt(
+          gameRefs.playerVisualPosition.x,
+          gameRefs.playerVisualPosition.z
+        ).primaryRegion;
+        if (curRegion) {
+          return {
+            title: (language === 'vi' ? curRegion.name.vi : curRegion.name.en).toUpperCase(),
+            subtitle: `${language === 'vi' ? curRegion.subtitle.vi : curRegion.subtitle.en} • Lv.${curRegion.levelMin}–${curRegion.levelMax}`,
+          };
+        }
+        return ZONE_LABELS_I18N[language][currentZone] ?? ZONE_LABELS[currentZone];
+      })();
   const meleeColor = RARITY_COLORS[player.equippedMelee.rarity];
   const bowColor = RARITY_COLORS[player.equippedBow.rarity];
 

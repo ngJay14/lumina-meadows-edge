@@ -1,0 +1,1854 @@
+import { ChangeEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Compass,
+  Download,
+  Droplets,
+  Eye,
+  EyeOff,
+  Grid,
+  Layers,
+  MapPin,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Save,
+  Trash2,
+  Undo2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  cloneDefaultWorldRegionsConfig,
+  computeWorldBridges,
+  DEFAULT_PROP_WEIGHTS,
+  RegionShape,
+  sampleRiverPolyline,
+  sanitizeWorldRegionsConfig,
+  WaterDepth,
+  WorldLakeConfig,
+  WorldRegionConfig,
+  WorldRegionsConfig,
+  WorldRiverConfig,
+} from '../../../shared/worldRegions.mjs';
+import {
+  fetchAdminWorldRegions,
+  resetAdminWorldRegions,
+  saveAdminWorldRegions,
+} from '../../net/adminClient';
+import { applyLiveWorldRegions } from '../../data/worldRegionsStore';
+import { bakeWorldBiomeAssets } from '../../utils/biomeTextureBaker';
+import { AdminNumericInput } from './AdminNumericInput';
+
+type InspectorTab = 'REGION' | 'BOUNDS' | 'WATER';
+type DragMode =
+  | { kind: 'REGION_MOVE'; regionId: string; offsetX: number; offsetZ: number }
+  | { kind: 'REGION_WIDTH'; regionId: string }
+  | { kind: 'REGION_HEIGHT'; regionId: string }
+  | { kind: 'WAYPOINT_MOVE'; regionId: string }
+  | { kind: 'LAKE_MOVE'; lakeId: string; offsetX: number; offsetZ: number }
+  | { kind: 'RIVER_POINT'; riverId: string; pointIndex: number }
+  | null;
+
+const CANVAS_SIZE = 560;
+
+export function AdminWorldMapTab({
+  onToast,
+}: {
+  onToast: (type: 'ok' | 'err', text: string) => void;
+}) {
+  const [draft, setDraft] = useState<WorldRegionsConfig>(() => cloneDefaultWorldRegionsConfig());
+  const [version, setVersion] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  const [selectedRegionId, setSelectedRegionId] = useState<string>('the_greenwood');
+  const [selectedRiverId, setSelectedRiverId] = useState<string>('main_river');
+  const [selectedLakeId, setSelectedLakeId] = useState<string>('quiet_bay');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('REGION');
+
+  const [zoom, setZoom] = useState(1.0);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showLabels, setShowLabels] = useState(true);
+
+  const [undoStack, setUndoStack] = useState<WorldRegionsConfig[]>([]);
+  const [redoStack, setRedoStack] = useState<WorldRegionsConfig[]>([]);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragRef = useRef<DragMode>(null);
+
+  const halfSize = draft.worldBounds.soloHalfSize;
+
+  // Load persisted config on mount
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      setLoading(true);
+      const res = await fetchAdminWorldRegions();
+      if (!active) return;
+      if (res?.ok && res.config) {
+        const clean = sanitizeWorldRegionsConfig(res.config);
+        setDraft(clean);
+        setVersion(res.version || 1);
+        if (clean.regions.length > 0) {
+          setSelectedRegionId(clean.regions[0].id);
+        }
+      }
+      setLoading(false);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const commitDraft = useCallback(
+    (updater: (prev: WorldRegionsConfig) => WorldRegionsConfig, recordHistory = true) => {
+      setDraft((prev) => {
+        if (recordHistory) {
+          setUndoStack((u) => [...u.slice(-24), structuredClone(prev)]);
+          setRedoStack([]);
+        }
+        const next = updater(structuredClone(prev));
+        return next;
+      });
+      setDirty(true);
+    },
+    []
+  );
+
+  const handleUndo = () => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setRedoStack((r) => [...r.slice(-24), structuredClone(draft)]);
+      setDraft(last);
+      setDirty(true);
+      return prev.slice(0, -1);
+    });
+  };
+
+  const handleRedo = () => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+      setDraft(next);
+      setDirty(true);
+      return prev.slice(0, -1);
+    });
+  };
+
+  // Pre-bake preview bitmap whenever draft changes
+  const previewBaked = useMemo(() => {
+    return bakeWorldBiomeAssets(draft, halfSize, 256);
+  }, [draft, halfSize]);
+
+  useEffect(() => {
+    return () => {
+      previewBaked.dispose();
+    };
+  }, [previewBaked]);
+
+  const autoBridges = useMemo(() => computeWorldBridges(draft), [draft]);
+
+  const selectedRegion = useMemo(
+    () => draft.regions.find((r) => r.id === selectedRegionId) ?? draft.regions[0] ?? null,
+    [draft.regions, selectedRegionId]
+  );
+
+  // Coordinate conversions between world meters and canvas pixels
+  const viewHalf = halfSize / zoom;
+  const worldToCanvas = useCallback(
+    (wx: number, wz: number): [number, number] => [
+      ((wx + viewHalf) / (viewHalf * 2)) * CANVAS_SIZE,
+      ((wz + viewHalf) / (viewHalf * 2)) * CANVAS_SIZE,
+    ],
+    [viewHalf]
+  );
+
+  const canvasToWorld = useCallback(
+    (cx: number, cz: number): [number, number] => [
+      (cx / CANVAS_SIZE) * (viewHalf * 2) - viewHalf,
+      (cz / CANVAS_SIZE) * (viewHalf * 2) - viewHalf,
+    ],
+    [viewHalf]
+  );
+
+  // Render interactive 2D map canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    ctx.fillStyle = '#091118';
+    ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+    // 1. Draw live pre-baked organic biome preview
+    const spanFull = previewBaked.worldSpanHalf * 2;
+    const srcX = ((-viewHalf + previewBaked.worldSpanHalf) / spanFull) * previewBaked.paintedMapCanvas.width;
+    const srcY = ((-viewHalf + previewBaked.worldSpanHalf) / spanFull) * previewBaked.paintedMapCanvas.height;
+    const srcW = ((viewHalf * 2) / spanFull) * previewBaked.paintedMapCanvas.width;
+    const srcH = ((viewHalf * 2) / spanFull) * previewBaked.paintedMapCanvas.height;
+    ctx.drawImage(
+      previewBaked.paintedMapCanvas,
+      srcX,
+      srcY,
+      srcW,
+      srcH,
+      0,
+      0,
+      CANVAS_SIZE,
+      CANVAS_SIZE
+    );
+
+    // 2. World Bounds perimeter frame
+    const [bMinX, bMinZ] = worldToCanvas(-halfSize, -halfSize);
+    const [bMaxX, bMaxZ] = worldToCanvas(halfSize, halfSize);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bMinX, bMinZ, bMaxX - bMinX, bMaxZ - bMinZ);
+
+    // 3. Coordinate grid
+    if (showGrid) {
+      const step = halfSize >= 300 ? 100 : 50;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let g = -halfSize; g <= halfSize; g += step) {
+        const [gx] = worldToCanvas(g, 0);
+        const [, gz] = worldToCanvas(0, g);
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, CANVAS_SIZE);
+        ctx.moveTo(0, gz);
+        ctx.lineTo(CANVAS_SIZE, gz);
+      }
+      ctx.stroke();
+    }
+
+    const mToPx = CANVAS_SIZE / (viewHalf * 2);
+
+    // 4. Region outlines, waypoints & resize handles
+    for (const r of draft.regions) {
+      const isSel = r.id === selectedRegion?.id && inspectorTab === 'REGION';
+      const [cx, cz] = worldToCanvas(r.centerX, r.centerZ);
+      const rxPx = (r.width * 0.5) * mToPx;
+      const rzPx = (r.height * 0.5) * mToPx;
+
+      ctx.save();
+      ctx.translate(cx, cz);
+      ctx.rotate(((r.rotationDeg || 0) * Math.PI) / 180);
+      ctx.setLineDash(isSel ? [6, 4] : [3, 5]);
+      ctx.strokeStyle = isSel
+        ? '#fde047'
+        : r.enabled
+        ? 'rgba(255, 255, 255, 0.36)'
+        : 'rgba(248, 113, 113, 0.45)';
+      ctx.lineWidth = isSel ? 2.4 : 1.1;
+
+      ctx.beginPath();
+      if (r.shape === 'CIRCLE') {
+        ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+      } else if (r.shape === 'ROUNDED_RECT') {
+        ctx.rect(-rxPx, -rzPx, rxPx * 2, rzPx * 2);
+      } else {
+        ctx.ellipse(0, 0, rxPx, rzPx, 0, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Waypoint dot
+      const [wx, wz] = worldToCanvas(r.waypoint.x, r.waypoint.z);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(wx, wz, isSel ? 7.5 : 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = r.waypoint.color;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(wx, wz, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = r.waypoint.color;
+      ctx.fill();
+      ctx.restore();
+
+      // Selected region interactive handles (Center, Width-East, Height-South)
+      if (isSel) {
+        // Center drag handle
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cz, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Width handle (East edge)
+        const [ex, ez] = worldToCanvas(r.centerX + r.width * 0.5, r.centerZ);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(ex - 5, ez - 5, 10, 10);
+        ctx.strokeRect(ex - 5, ez - 5, 10, 10);
+
+        // Height handle (South edge)
+        const [sx, sz] = worldToCanvas(r.centerX, r.centerZ + r.height * 0.5);
+        ctx.fillStyle = '#34d399';
+        ctx.fillRect(sx - 5, sz - 5, 10, 10);
+        ctx.strokeRect(sx - 5, sz - 5, 10, 10);
+      }
+
+      // Labels
+      if (showLabels) {
+        ctx.save();
+        ctx.font = isSel ? '700 12px Georgia, serif' : '600 11px Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(10, 14, 22, 0.9)';
+        const label = `${r.name.vi} (${Math.round(r.width)}×${Math.round(r.height)}m)`;
+        ctx.strokeText(label, wx, wz - 10);
+        ctx.fillStyle = isSel ? '#fef08a' : '#f8fafc';
+        ctx.fillText(label, wx, wz - 10);
+        ctx.restore();
+      }
+    }
+
+    // 5. River control points & lake centers when editing WATER tab
+    if (inspectorTab === 'WATER') {
+      for (const rv of draft.waterways.rivers) {
+        const isSelRv = rv.id === selectedRiverId;
+        const poly = sampleRiverPolyline(rv.points, 8);
+        if (poly.length >= 2) {
+          ctx.save();
+          ctx.strokeStyle = isSelRv ? '#fde047' : 'rgba(125, 211, 252, 0.7)';
+          ctx.lineWidth = isSelRv ? 2.5 : 1.5;
+          ctx.beginPath();
+          poly.forEach(([px, pz], idx) => {
+            const [sx, sz] = worldToCanvas(px, pz);
+            if (idx === 0) ctx.moveTo(sx, sz);
+            else ctx.lineTo(sx, sz);
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+        rv.points.forEach(([px, pz], idx) => {
+          const [sx, sz] = worldToCanvas(px, pz);
+          ctx.beginPath();
+          ctx.arc(sx, sz, isSelRv ? 6 : 4, 0, Math.PI * 2);
+          ctx.fillStyle = isSelRv ? '#fde047' : '#38bdf8';
+          ctx.fill();
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          if (isSelRv) {
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 9px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(idx + 1), sx, sz);
+          }
+        });
+      }
+
+      for (const lk of draft.waterways.lakes) {
+        const isSelLk = lk.id === selectedLakeId;
+        const [lx, lz] = worldToCanvas(lk.x, lk.z);
+        ctx.beginPath();
+        ctx.arc(lx, lz, isSelLk ? 7 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = isSelLk ? '#fb923c' : '#60a5fa';
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+  }, [
+    previewBaked,
+    draft,
+    halfSize,
+    viewHalf,
+    showGrid,
+    showLabels,
+    selectedRegion,
+    selectedRiverId,
+    selectedLakeId,
+    inspectorTab,
+    worldToCanvas,
+  ]);
+
+  const getPointerCoords = (e: ReactPointerEvent<HTMLCanvasElement>): [number, number] => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / rect.width) * CANVAS_SIZE;
+    const cz = ((e.clientY - rect.top) / rect.height) * CANVAS_SIZE;
+    return [cx, cz];
+  };
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const [cx, cz] = getPointerCoords(e);
+    const [wx, wz] = canvasToWorld(cx, cz);
+
+    if (inspectorTab === 'WATER') {
+      // Check river control points first
+      for (const rv of draft.waterways.rivers) {
+        for (let i = 0; i < rv.points.length; i++) {
+          const [px, pz] = worldToCanvas(rv.points[i][0], rv.points[i][1]);
+          if (Math.hypot(cx - px, cz - pz) <= 12) {
+            setSelectedRiverId(rv.id);
+            setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+            dragRef.current = { kind: 'RIVER_POINT', riverId: rv.id, pointIndex: i };
+            return;
+          }
+        }
+      }
+      // Check lakes
+      for (const lk of draft.waterways.lakes) {
+        const [lx, lz] = worldToCanvas(lk.x, lk.z);
+        if (Math.hypot(cx - lx, cz - lz) <= 14) {
+          setSelectedLakeId(lk.id);
+          setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+          dragRef.current = { kind: 'LAKE_MOVE', lakeId: lk.id, offsetX: lk.x - wx, offsetZ: lk.z - wz };
+          return;
+        }
+      }
+      return;
+    }
+
+    // Check selected region's resize handles first
+    if (selectedRegion) {
+      const [ex, ez] = worldToCanvas(
+        selectedRegion.centerX + selectedRegion.width * 0.5,
+        selectedRegion.centerZ
+      );
+      if (Math.hypot(cx - ex, cz - ez) <= 12) {
+        setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+        dragRef.current = { kind: 'REGION_WIDTH', regionId: selectedRegion.id };
+        return;
+      }
+
+      const [sx, sz] = worldToCanvas(
+        selectedRegion.centerX,
+        selectedRegion.centerZ + selectedRegion.height * 0.5
+      );
+      if (Math.hypot(cx - sx, cz - sz) <= 12) {
+        setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+        dragRef.current = { kind: 'REGION_HEIGHT', regionId: selectedRegion.id };
+        return;
+      }
+    }
+
+    // Check waypoints
+    for (const r of draft.regions) {
+      const [wpx, wpz] = worldToCanvas(r.waypoint.x, r.waypoint.z);
+      if (Math.hypot(cx - wpx, cz - wpz) <= 11) {
+        setSelectedRegionId(r.id);
+        setInspectorTab('REGION');
+        setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+        dragRef.current = { kind: 'WAYPOINT_MOVE', regionId: r.id };
+        return;
+      }
+    }
+
+    // Check region centers (or nearest region)
+    let bestRegion: WorldRegionConfig | null = null;
+    let bestDist = Infinity;
+    for (const r of draft.regions) {
+      const [rcx, rcz] = worldToCanvas(r.centerX, r.centerZ);
+      const d = Math.hypot(cx - rcx, cz - rcz);
+      if (d < bestDist) {
+        bestDist = d;
+        bestRegion = r;
+      }
+    }
+
+    if (bestRegion && bestDist <= 90) {
+      setSelectedRegionId(bestRegion.id);
+      setInspectorTab('REGION');
+      setUndoStack((u) => [...u.slice(-24), structuredClone(draft)]);
+      dragRef.current = {
+        kind: 'REGION_MOVE',
+        regionId: bestRegion.id,
+        offsetX: bestRegion.centerX - wx,
+        offsetZ: bestRegion.centerZ - wz,
+      };
+    }
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const mode = dragRef.current;
+    if (!mode) return;
+    const [cx, cz] = getPointerCoords(e);
+    const [wx, wz] = canvasToWorld(cx, cz);
+
+    setDraft((prev) => {
+      const next = structuredClone(prev);
+      if (mode.kind === 'REGION_MOVE') {
+        const reg = next.regions.find((r) => r.id === mode.regionId);
+        if (reg) {
+          const newCx = Math.round(Math.max(-600, Math.min(600, wx + mode.offsetX)));
+          const newCz = Math.round(Math.max(-600, Math.min(600, wz + mode.offsetZ)));
+          const dx = newCx - reg.centerX;
+          const dz = newCz - reg.centerZ;
+          reg.centerX = newCx;
+          reg.centerZ = newCz;
+          reg.waypoint.x = Math.round(reg.waypoint.x + dx);
+          reg.waypoint.z = Math.round(reg.waypoint.z + dz);
+        }
+      } else if (mode.kind === 'REGION_WIDTH') {
+        const reg = next.regions.find((r) => r.id === mode.regionId);
+        if (reg) {
+          const w = Math.round(Math.max(30, Math.min(1000, Math.abs(wx - reg.centerX) * 2)));
+          reg.width = w;
+          if (reg.shape === 'CIRCLE') reg.height = w;
+        }
+      } else if (mode.kind === 'REGION_HEIGHT') {
+        const reg = next.regions.find((r) => r.id === mode.regionId);
+        if (reg) {
+          const h = Math.round(Math.max(30, Math.min(1000, Math.abs(wz - reg.centerZ) * 2)));
+          reg.height = h;
+          if (reg.shape === 'CIRCLE') reg.width = h;
+        }
+      } else if (mode.kind === 'WAYPOINT_MOVE') {
+        const reg = next.regions.find((r) => r.id === mode.regionId);
+        if (reg) {
+          reg.waypoint.x = Math.round(Math.max(-600, Math.min(600, wx)));
+          reg.waypoint.z = Math.round(Math.max(-600, Math.min(600, wz)));
+        }
+      } else if (mode.kind === 'LAKE_MOVE') {
+        const lk = next.waterways.lakes.find((l) => l.id === mode.lakeId);
+        if (lk) {
+          lk.x = Math.round(Math.max(-600, Math.min(600, wx + mode.offsetX)));
+          lk.z = Math.round(Math.max(-600, Math.min(600, wz + mode.offsetZ)));
+        }
+      } else if (mode.kind === 'RIVER_POINT') {
+        const rv = next.waterways.rivers.find((r) => r.id === mode.riverId);
+        if (rv && rv.points[mode.pointIndex]) {
+          rv.points[mode.pointIndex] = [
+            Math.round(Math.max(-600, Math.min(600, wx))),
+            Math.round(Math.max(-600, Math.min(600, wz))),
+          ];
+        }
+      }
+      return next;
+    });
+    setDirty(true);
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    const res = await saveAdminWorldRegions(draft);
+    setSaving(false);
+    if (res.ok && res.config) {
+      setDraft(res.config);
+      setVersion(res.version || version + 1);
+      applyLiveWorldRegions(res.config, res.version);
+      setDirty(false);
+      onToast(
+        'ok',
+        `Đã lưu & đồng bộ bản đồ đa vùng (v${res.version ?? version + 1}) tới toàn bộ người chơi!`
+      );
+    } else {
+      onToast('err', res.error || 'Không thể lưu cấu hình bản đồ.');
+    }
+  };
+
+  const handleReset = async () => {
+    if (!window.confirm('Khôi phục toàn bộ bản đồ về 10 vùng sinh thái mặc định?')) return;
+    setSaving(true);
+    const res = await resetAdminWorldRegions();
+    setSaving(false);
+    if (res.ok && res.config) {
+      setDraft(res.config);
+      setVersion(res.version || version + 1);
+      applyLiveWorldRegions(res.config, res.version);
+      setDirty(false);
+      setSelectedRegionId(res.config.regions[0]?.id || '');
+      onToast('ok', 'Đã khôi phục bản đồ 10 vùng mặc định.');
+    } else {
+      onToast('err', res.error || 'Khôi phục thất bại.');
+    }
+  };
+
+  const handleAddRegion = () => {
+    const idx = draft.regions.length + 1;
+    const newId = `custom_region_${idx}`;
+    commitDraft((prev) => {
+      prev.regions.push({
+        id: newId,
+        name: { vi: `Vùng Mới ${idx}`, en: `New Region ${idx}` },
+        subtitle: { vi: 'Vùng Đất Khám Phá', en: 'Uncharted Frontier' },
+        enabled: true,
+        sortOrder: idx,
+        isSafeZone: false,
+        shape: 'ELLIPSE',
+        centerX: 0,
+        centerZ: 0,
+        width: 220,
+        height: 200,
+        rotationDeg: 0,
+        polygonPoints: [],
+        blendWidth: prev.worldBounds.defaultBlendWidth,
+        blendNoiseScale: prev.worldBounds.defaultBlendNoiseScale,
+        levelMin: 1,
+        levelMax: 5,
+        mobDensityMult: 1.0,
+        mobHpMult: 1.0,
+        mobAtkMult: 1.0,
+        hasBossArena: false,
+        bossName: `Region ${idx} Guardian`,
+        waypoint: { x: 0, z: 0, color: '#f59e0b', unlockedByDefault: false },
+        connectedRegionIds: prev.regions[0] ? [prev.regions[0].id] : [],
+        theme: {
+          groundColor: '#5c8a52',
+          groundAccentColor: '#487042',
+          mapColor: '#66995a',
+          foliageTint: '#7ec468',
+          grassTint: '#68a656',
+          fogColor: '#cde6d2',
+          skyColor: '#d4ecda',
+          sunColor: '#fff2cc',
+          ambientTint: '#f5f7e6',
+          fogDensityMult: 1.0,
+        },
+        propWeights: { ...DEFAULT_PROP_WEIGHTS },
+      });
+      return prev;
+    });
+    setSelectedRegionId(newId);
+    setInspectorTab('REGION');
+  };
+
+  const handleDeleteRegion = (id: string) => {
+    if (draft.regions.length <= 1) {
+      onToast('err', 'Bản đồ cần ít nhất 1 vùng.');
+      return;
+    }
+    commitDraft((prev) => {
+      prev.regions = prev.regions.filter((r) => r.id !== id);
+      prev.regions.forEach((r) => {
+        r.connectedRegionIds = r.connectedRegionIds.filter((c) => c !== id);
+      });
+      return prev;
+    });
+    const remaining = draft.regions.filter((r) => r.id !== id);
+    setSelectedRegionId(remaining[0]?.id || '');
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lumina-world-regions-v${version}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const clean = sanitizeWorldRegionsConfig(parsed);
+      commitDraft(() => clean);
+      setSelectedRegionId(clean.regions[0]?.id || '');
+      onToast('ok', `Đã nhập ${clean.regions.length} vùng từ JSON (bấm Lưu để đồng bộ).`);
+    } catch {
+      onToast('err', 'File JSON không hợp lệ.');
+    }
+  };
+
+  const updateSelectedRegion = (mutator: (r: WorldRegionConfig) => void) => {
+    if (!selectedRegion) return;
+    commitDraft((prev) => {
+      const target = prev.regions.find((r) => r.id === selectedRegion.id);
+      if (target) mutator(target);
+      return prev;
+    }, false);
+  };
+
+  const updateRiver = (riverId: string, mutator: (rv: WorldRiverConfig) => void) => {
+    commitDraft((prev) => {
+      const target = prev.waterways.rivers.find((r) => r.id === riverId);
+      if (target) mutator(target);
+      return prev;
+    }, false);
+  };
+
+  const updateLake = (lakeId: string, mutator: (lk: WorldLakeConfig) => void) => {
+    commitDraft((prev) => {
+      const target = prev.waterways.lakes.find((l) => l.id === lakeId);
+      if (target) mutator(target);
+      return prev;
+    }, false);
+  };
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-slate-300">
+        Đang tải cấu hình bản đồ đa vùng...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Top Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700/80 bg-slate-900/80 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <Compass className="h-5 w-5 text-amber-400" />
+            <h2 className="text-base font-bold text-white">Bản Đồ Thế Giới Đa Vùng</h2>
+          </div>
+          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-mono text-emerald-300">
+            v{version} • {halfSize * 2}×{halfSize * 2}m • {draft.regions.length} vùng
+          </span>
+          {dirty && (
+            <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-300">
+              Chưa lưu thay đổi
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            title="Hoàn tác"
+          >
+            <Undo2 className="h-3.5 w-3.5" /> Undo
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            title="Làm lại"
+          >
+            <Redo2 className="h-3.5 w-3.5" /> Redo
+          </button>
+          <button
+            type="button"
+            onClick={handleAddRegion}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/90 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+          >
+            <Plus className="h-3.5 w-3.5" /> Thêm Vùng
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <Download className="h-3.5 w-3.5" /> JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <Upload className="h-3.5 w-3.5" /> Nhập
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json"
+            onChange={handleImportJson}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={handleReset}
+            disabled={saving}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-950/50 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/60"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> 10 Vùng Mẫu
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow hover:bg-amber-400 disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" /> {saving ? 'Đang lưu...' : 'Lưu & Áp Dụng Live'}
+          </button>
+        </div>
+      </div>
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[580px_1fr]">
+        {/* Left: Interactive 2D World Map Canvas */}
+        <div className="flex flex-col gap-2 rounded-xl border border-slate-700/80 bg-slate-900/80 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            <span>
+              Kéo <b className="text-amber-300">tâm vàng</b> để di chuyển •{' '}
+              <b className="text-sky-300">nút xanh dương</b> đổi rộng (X) •{' '}
+              <b className="text-emerald-300">nút xanh lá</b> đổi cao (Z) •{' '}
+              <b>vòng màu</b> đặt Waypoint
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.2).toFixed(1))))}
+                className="rounded border border-slate-700 bg-slate-800 p-1 hover:bg-slate-700"
+                title="Thu nhỏ"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-10 text-center font-mono">{zoom.toFixed(1)}×</span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.2).toFixed(1))))}
+                className="rounded border border-slate-700 bg-slate-800 p-1 hover:bg-slate-700"
+                title="Phóng to"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGrid((v) => !v)}
+                className={`rounded border px-2 py-1 ${
+                  showGrid
+                    ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-800 text-slate-400'
+                }`}
+              >
+                <Grid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLabels((v) => !v)}
+                className={`rounded border px-2 py-1 ${
+                  showLabels
+                    ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-800 text-slate-400'
+                }`}
+              >
+                {showLabels ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="relative mx-auto w-full max-w-[560px] overflow-hidden rounded-lg border border-slate-700 bg-slate-950">
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_SIZE}
+              height={CANVAS_SIZE}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="block h-auto w-full cursor-crosshair touch-none"
+            />
+          </div>
+
+          {/* Quick Region Pills */}
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {draft.regions.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => {
+                  setSelectedRegionId(r.id);
+                  setInspectorTab('REGION');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                  r.id === selectedRegion?.id
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: r.waypoint.color }}
+                />
+                {r.name.vi}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Right: Inspector Panel */}
+        <div className="flex flex-col rounded-xl border border-slate-700/80 bg-slate-900/80">
+          {/* Sub-tabs */}
+          <div className="flex border-b border-slate-800 px-3 pt-2">
+            {(
+              [
+                ['REGION', 'Chi Tiết Vùng', MapPin],
+                ['BOUNDS', 'Kích Thước Bản Đồ', Layers],
+                ['WATER', 'Sông, Hồ & Cầu', Droplets],
+              ] as const
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setInspectorTab(key)}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+                  inspectorTab === key
+                    ? 'border-amber-400 text-amber-300'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="max-h-[640px] space-y-4 overflow-y-auto p-4 text-xs">
+            {/* TAB 1: REGION INSPECTOR */}
+            {inspectorTab === 'REGION' && selectedRegion && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-white">{selectedRegion.name.vi}</h3>
+                    <p className="font-mono text-[11px] text-slate-400">ID: {selectedRegion.id}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={selectedRegion.enabled}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.enabled = e.target.checked;
+                          })
+                        }
+                      />
+                      Kích hoạt
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRegion(selectedRegion.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-950/60 px-2 py-1 text-rose-200 hover:bg-rose-900"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Xóa
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bilingual Names */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-slate-400">Tên Tiếng Việt</span>
+                    <input
+                      type="text"
+                      value={selectedRegion.name.vi}
+                      onChange={(e) =>
+                        updateSelectedRegion((r) => {
+                          r.name.vi = e.target.value;
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400">Tên Tiếng Anh (EN)</span>
+                    <input
+                      type="text"
+                      value={selectedRegion.name.en}
+                      onChange={(e) =>
+                        updateSelectedRegion((r) => {
+                          r.name.en = e.target.value;
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400">Mô tả ngắn (VI)</span>
+                    <input
+                      type="text"
+                      value={selectedRegion.subtitle.vi}
+                      onChange={(e) =>
+                        updateSelectedRegion((r) => {
+                          r.subtitle.vi = e.target.value;
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400">Mô tả ngắn (EN)</span>
+                    <input
+                      type="text"
+                      value={selectedRegion.subtitle.en}
+                      onChange={(e) =>
+                        updateSelectedRegion((r) => {
+                          r.subtitle.en = e.target.value;
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                    />
+                  </label>
+                </div>
+
+                {/* Position & Dimensions */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+                  <div className="font-semibold text-amber-300">Vị Trí, Hình Dạng & Độ Rộng (mét)</div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Hình dạng</span>
+                      <select
+                        value={selectedRegion.shape}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.shape = e.target.value as RegionShape;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      >
+                        <option value="ELLIPSE">Ellipse</option>
+                        <option value="CIRCLE">Circle</option>
+                        <option value="ROUNDED_RECT">Rounded Rect</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Tâm X (m)</span>
+                      <AdminNumericInput
+                        min={-650}
+                        max={650}
+                        value={selectedRegion.centerX}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.centerX = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Tâm Z (m)</span>
+                      <AdminNumericInput
+                        min={-650}
+                        max={650}
+                        value={selectedRegion.centerZ}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.centerZ = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-sky-300">Độ rộng X (m)</span>
+                      <AdminNumericInput
+                        min={30}
+                        max={1200}
+                        value={selectedRegion.width}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.width = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-emerald-300">Độ rộng Z (m)</span>
+                      <AdminNumericInput
+                        min={30}
+                        max={1200}
+                        value={selectedRegion.height}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.height = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Độ mềm viền (m)</span>
+                      <AdminNumericInput
+                        min={4}
+                        max={150}
+                        value={selectedRegion.blendWidth}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.blendWidth = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Góc xoay (°)</span>
+                      <AdminNumericInput
+                        min={-180}
+                        max={180}
+                        value={selectedRegion.rotationDeg}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.rotationDeg = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Waypoint X</span>
+                      <AdminNumericInput
+                        min={-650}
+                        max={650}
+                        value={selectedRegion.waypoint.x}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.waypoint.x = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Waypoint Z</span>
+                      <AdminNumericInput
+                        min={-650}
+                        max={650}
+                        value={selectedRegion.waypoint.z}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.waypoint.z = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Theme Colors */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-amber-300">Bảng Màu 3D & Khí Quyển</div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {(
+                      [
+                        ['groundColor', 'Màu Đất'],
+                        ['groundAccentColor', 'Đất Phụ'],
+                        ['mapColor', 'Màu Bản Đồ'],
+                        ['foliageTint', 'Tán Cây'],
+                        ['fogColor', 'Sương Mù'],
+                        ['skyColor', 'Bầu Trời'],
+                        ['sunColor', 'Ánh Nắng'],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <label key={field} className="flex items-center justify-between gap-1.5 rounded border border-slate-800 bg-slate-900 px-2 py-1">
+                        <span className="text-slate-300">{label}</span>
+                        <input
+                          type="color"
+                          value={selectedRegion.theme[field]}
+                          onChange={(e) =>
+                            updateSelectedRegion((r) => {
+                              r.theme[field] = e.target.value;
+                            })
+                          }
+                          className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent"
+                        />
+                      </label>
+                    ))}
+                    <label className="flex items-center justify-between gap-1.5 rounded border border-slate-800 bg-slate-900 px-2 py-1">
+                      <span className="text-slate-300">Waypoint</span>
+                      <input
+                        type="color"
+                        value={selectedRegion.waypoint.color}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.waypoint.color = e.target.value;
+                          })
+                        }
+                        className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Gameplay & Boss */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-amber-300">Cấp Độ, Quái & Boss</div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Lv Min</span>
+                      <AdminNumericInput
+                        min={1}
+                        max={99}
+                        value={selectedRegion.levelMin}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.levelMin = v;
+                            if (r.levelMax < v) r.levelMax = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Lv Max</span>
+                      <AdminNumericInput
+                        min={selectedRegion.levelMin}
+                        max={99}
+                        value={selectedRegion.levelMax}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.levelMax = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">HP Quái (×)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.1}
+                        min={0.2}
+                        max={10}
+                        value={selectedRegion.mobHpMult}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.mobHpMult = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">ATK Quái (×)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.1}
+                        min={0.2}
+                        max={10}
+                        value={selectedRegion.mobAtkMult}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.mobAtkMult = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 pt-1">
+                    <label className="inline-flex items-center gap-1.5 text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={selectedRegion.isSafeZone}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.isSafeZone = e.target.checked;
+                          })
+                        }
+                      />
+                      Vùng An Toàn (Safe Zone)
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={selectedRegion.hasBossArena}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.hasBossArena = e.target.checked;
+                          })
+                        }
+                      />
+                      Có Đấu Trường Boss
+                    </label>
+                  </div>
+                </div>
+
+                {/* Prop Density Weights */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-amber-300">Mật Độ Cảnh Quan & Tài Nguyên (0 – 3×)</div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                    {(
+                      [
+                        ['pineTree', 'Cây Thông / Trúc'],
+                        ['oakTree', 'Cây Sồi / Anh Đào'],
+                        ['rock', 'Đá Tảng'],
+                        ['mushroom', 'Cụm Nấm'],
+                        ['flowerBush', 'Bụi Hoa Dại'],
+                        ['ruinArch', 'Cổng Tàn Tích'],
+                        ['stealthBush', 'Bụi Ẩn Nấp'],
+                        ['mudPuddle', 'Vũng Bùn'],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <label key={k} className="space-y-0.5">
+                        <div className="flex justify-between text-slate-300">
+                          <span>{label}</span>
+                          <span className="font-mono text-amber-300">
+                            {selectedRegion.propWeights[k].toFixed(1)}×
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3}
+                          step={0.1}
+                          value={selectedRegion.propWeights[k]}
+                          onChange={(e) =>
+                            updateSelectedRegion((r) => {
+                              r.propWeights[k] = Number(e.target.value);
+                            })
+                          }
+                          className="w-full accent-amber-400"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Trail Connections */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-amber-300">
+                    Đường Mòn Kết Nối Vùng (tự động xây cầu khi cắt sông lớn)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {draft.regions
+                      .filter((r) => r.id !== selectedRegion.id)
+                      .map((other) => {
+                        const connected = selectedRegion.connectedRegionIds.includes(other.id);
+                        return (
+                          <button
+                            key={other.id}
+                            type="button"
+                            onClick={() =>
+                              updateSelectedRegion((r) => {
+                                if (r.connectedRegionIds.includes(other.id)) {
+                                  r.connectedRegionIds = r.connectedRegionIds.filter(
+                                    (c) => c !== other.id
+                                  );
+                                } else {
+                                  r.connectedRegionIds.push(other.id);
+                                }
+                              })
+                            }
+                            className={`rounded-full border px-2.5 py-1 text-xs ${
+                              connected
+                                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-400'
+                            }`}
+                          >
+                            {connected ? '✓ ' : '+ '}
+                            {other.name.vi}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* TAB 2: WORLD BOUNDS */}
+            {inspectorTab === 'BOUNDS' && (
+              <div className="space-y-3">
+                <p className="text-slate-400">
+                  Điều chỉnh tổng độ rộng bản đồ thế giới và độ mượt biên giới chung giữa các vùng.
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-slate-300">
+                      Bán kính Solo (100–600m → {draft.worldBounds.soloHalfSize * 2}×
+                      {draft.worldBounds.soloHalfSize * 2}m)
+                    </span>
+                    <AdminNumericInput
+                      min={100}
+                      max={600}
+                      value={draft.worldBounds.soloHalfSize}
+                      onChange={(v) =>
+                        commitDraft((prev) => {
+                          prev.worldBounds.soloHalfSize = v;
+                          return prev;
+                        }, false)
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-300">
+                      Bán kính Co-op Cơ Bản (100–600m)
+                    </span>
+                    <AdminNumericInput
+                      min={100}
+                      max={600}
+                      value={draft.worldBounds.coopBaseHalfSize}
+                      onChange={(v) =>
+                        commitDraft((prev) => {
+                          prev.worldBounds.coopBaseHalfSize = v;
+                          return prev;
+                        }, false)
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-300">Mở rộng mỗi người chơi Co-op (+m)</span>
+                    <AdminNumericInput
+                      min={0}
+                      max={60}
+                      value={draft.worldBounds.coopHalfSizePerPlayer}
+                      onChange={(v) =>
+                        commitDraft((prev) => {
+                          prev.worldBounds.coopHalfSizePerPlayer = v;
+                          return prev;
+                        }, false)
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-300">Độ mềm viền mặc định (m)</span>
+                    <AdminNumericInput
+                      min={4}
+                      max={120}
+                      value={draft.worldBounds.defaultBlendWidth}
+                      onChange={(v) =>
+                        commitDraft((prev) => {
+                          prev.worldBounds.defaultBlendWidth = v;
+                          return prev;
+                        }, false)
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-slate-300">
+                      Độ gợn hữu cơ của đường biên ({draft.worldBounds.defaultBlendNoiseScale})
+                    </span>
+                    <input
+                      type="range"
+                      min={0.004}
+                      max={0.05}
+                      step={0.002}
+                      value={draft.worldBounds.defaultBlendNoiseScale}
+                      onChange={(e) =>
+                        commitDraft((prev) => {
+                          prev.worldBounds.defaultBlendNoiseScale = Number(e.target.value);
+                          return prev;
+                        }, false)
+                      }
+                      className="w-full accent-amber-400"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: WATERWAYS & BRIDGES */}
+            {inspectorTab === 'WATER' && (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-sky-500/30 bg-sky-950/30 p-2.5 text-sky-200">
+                  Mẹo: Khi đang ở tab này, bạn có thể kéo trực tiếp các điểm uốn của <b>Sông</b> và tâm của <b>Hồ</b> ngay trên bản đồ bên trái.
+                </div>
+
+                {/* Water Animation Controls */}
+                <div className="rounded-lg border border-cyan-500/35 bg-slate-950/80 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-cyan-300">
+                      Hiệu Ứng Chuyển Động Nước (Water Animation)
+                    </span>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={draft.waterways.waterAnimation.enabled}
+                        onChange={(e) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.enabled = e.target.checked;
+                            return prev;
+                          }, false)
+                        }
+                      />
+                      Bật Animation
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Tốc độ dòng chảy (0–3)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.05}
+                        min={0}
+                        max={3}
+                        value={draft.waterways.waterAnimation.flowSpeed}
+                        onChange={(v) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.flowSpeed = v;
+                            return prev;
+                          }, false)
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Mật độ sóng (0.3–3)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.05}
+                        min={0.3}
+                        max={3}
+                        value={draft.waterways.waterAnimation.waveScale}
+                        onChange={(v) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.waveScale = v;
+                            return prev;
+                          }, false)
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Độ lấp lánh (0–1.5)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.05}
+                        min={0}
+                        max={1.5}
+                        value={draft.waterways.waterAnimation.shimmerStrength}
+                        onChange={(v) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.shimmerStrength = v;
+                            return prev;
+                          }, false)
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Bọt sóng ven bờ (0–0.35)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.01}
+                        min={0}
+                        max={0.35}
+                        value={draft.waterways.waterAnimation.foamWidth}
+                        onChange={(v) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.foamWidth = v;
+                            return prev;
+                          }, false)
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Độ đục nước sâu (0.4–1)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.02}
+                        min={0.4}
+                        max={1}
+                        value={draft.waterways.waterAnimation.deepOpacity}
+                        onChange={(v) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.deepOpacity = v;
+                            return prev;
+                          }, false)
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Độ đục nước nông (0.3–0.95)</span>
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.02}
+                        min={0.3}
+                        max={0.95}
+                        value={draft.waterways.waterAnimation.shallowOpacity}
+                        onChange={(v) =>
+                          commitDraft((prev) => {
+                            prev.waterways.waterAnimation.shallowOpacity = v;
+                            return prev;
+                          }, false)
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Rivers */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-amber-300">
+                      Sông & Suối ({draft.waterways.rivers.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nid = `river_${draft.waterways.rivers.length + 1}`;
+                        commitDraft((prev) => {
+                          prev.waterways.rivers.push({
+                            id: nid,
+                            name: { vi: `Suối Mới ${prev.waterways.rivers.length + 1}`, en: `New Stream` },
+                            depth: 'SHALLOW',
+                            width: 8,
+                            slowFactor: 0.72,
+                            color: '#3b8299',
+                            points: [
+                              [-80, -80],
+                              [0, 0],
+                              [80, 80],
+                            ],
+                          });
+                          return prev;
+                        });
+                        setSelectedRiverId(nid);
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-500"
+                    >
+                      <Plus className="h-3 w-3" /> Thêm Sông
+                    </button>
+                  </div>
+
+                  {draft.waterways.rivers.map((rv) => (
+                    <div
+                      key={rv.id}
+                      onClick={() => setSelectedRiverId(rv.id)}
+                      className={`space-y-2 rounded-lg border p-2.5 ${
+                        rv.id === selectedRiverId
+                          ? 'border-amber-400 bg-slate-950'
+                          : 'border-slate-800 bg-slate-950/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={rv.name.vi}
+                          onChange={(e) =>
+                            updateRiver(rv.id, (r) => {
+                              r.name.vi = e.target.value;
+                            })
+                          }
+                          className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-semibold text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitDraft((prev) => {
+                              prev.waterways.rivers = prev.waterways.rivers.filter(
+                                (r) => r.id !== rv.id
+                              );
+                              return prev;
+                            })
+                          }
+                          className="text-rose-400 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">Độ sâu</span>
+                          <select
+                            value={rv.depth}
+                            onChange={(e) =>
+                              updateRiver(rv.id, (r) => {
+                                r.depth = e.target.value as WaterDepth;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          >
+                            <option value="SHALLOW">Nông (Lội qua)</option>
+                            <option value="DEEP">Sâu (Qua cầu)</option>
+                          </select>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">Rộng (m)</span>
+                          <AdminNumericInput
+                            min={3}
+                            max={45}
+                            value={rv.width}
+                            onChange={(v) =>
+                              updateRiver(rv.id, (r) => {
+                                r.width = v;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">Làm chậm (×)</span>
+                          <AdminNumericInput
+                            allowDecimal
+                            step={0.05}
+                            min={0.35}
+                            max={1}
+                            value={rv.slowFactor}
+                            onChange={(v) =>
+                              updateRiver(rv.id, (r) => {
+                                r.slowFactor = v;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Lakes & Bays */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-amber-300">
+                      Hồ Nước & Vịnh Biển ({draft.waterways.lakes.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nid = `lake_${draft.waterways.lakes.length + 1}`;
+                        commitDraft((prev) => {
+                          prev.waterways.lakes.push({
+                            id: nid,
+                            name: { vi: `Hồ Mới ${prev.waterways.lakes.length + 1}`, en: `New Pond` },
+                            x: 0,
+                            z: 0,
+                            radiusX: 22,
+                            radiusZ: 16,
+                            rotationDeg: 0,
+                            depth: 'SHALLOW',
+                            slowFactor: 0.74,
+                            color: '#2f7a96',
+                          });
+                          return prev;
+                        });
+                        setSelectedLakeId(nid);
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-500"
+                    >
+                      <Plus className="h-3 w-3" /> Thêm Hồ
+                    </button>
+                  </div>
+
+                  {draft.waterways.lakes.map((lk) => (
+                    <div
+                      key={lk.id}
+                      onClick={() => setSelectedLakeId(lk.id)}
+                      className={`space-y-2 rounded-lg border p-2.5 ${
+                        lk.id === selectedLakeId
+                          ? 'border-amber-400 bg-slate-950'
+                          : 'border-slate-800 bg-slate-950/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={lk.name.vi}
+                          onChange={(e) =>
+                            updateLake(lk.id, (l) => {
+                              l.name.vi = e.target.value;
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-semibold text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitDraft((prev) => {
+                              prev.waterways.lakes = prev.waterways.lakes.filter(
+                                (l) => l.id !== lk.id
+                              );
+                              return prev;
+                            })
+                          }
+                          className="text-rose-400 hover:text-rose-300"
+                          title="Xóa hồ"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">Độ sâu</span>
+                          <select
+                            value={lk.depth}
+                            onChange={(e) =>
+                              updateLake(lk.id, (l) => {
+                                l.depth = e.target.value as WaterDepth;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          >
+                            <option value="SHALLOW">Nông (Lội qua)</option>
+                            <option value="DEEP">Sâu (Chặn)</option>
+                          </select>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-sky-300">Bán kính X (m)</span>
+                          <AdminNumericInput
+                            min={4}
+                            max={240}
+                            value={lk.radiusX}
+                            onChange={(v) =>
+                              updateLake(lk.id, (l) => {
+                                l.radiusX = v;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-emerald-300">Bán kính Z (m)</span>
+                          <AdminNumericInput
+                            min={4}
+                            max={240}
+                            value={lk.radiusZ}
+                            onChange={(v) =>
+                              updateLake(lk.id, (l) => {
+                                l.radiusZ = v;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">Làm chậm (×)</span>
+                          <AdminNumericInput
+                            allowDecimal
+                            step={0.05}
+                            min={0.35}
+                            max={1}
+                            value={lk.slowFactor}
+                            onChange={(v) =>
+                              updateLake(lk.id, (l) => {
+                                l.slowFactor = v;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Auto-generated Bridges summary */}
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-2.5 text-emerald-200">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Cầu Tự Động Qua Sông Lớn: {autoBridges.length} cây cầu
+                  </div>
+                  <p className="mt-1 text-[11px] text-emerald-200/80">
+                    Hệ thống tự động đặt cầu gỗ/đá tại mọi điểm đường mòn kết nối vùng cắt qua sông sâu.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

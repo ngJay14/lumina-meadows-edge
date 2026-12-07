@@ -13,6 +13,11 @@ import {
   sanitizeSkinTransform,
   validateGlbBuffer,
 } from './assetCatalog.mjs';
+import {
+  cloneDefaultWorldRegionsConfig,
+  sanitizeWorldRegionsConfig,
+  validateWorldRegionsConfig,
+} from '../shared/worldRegions.mjs';
 
 const { Pool, Client } = pg;
 
@@ -234,6 +239,14 @@ CREATE TABLE IF NOT EXISTS player_open_world_saves (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS world_map_configs (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES players(profile_id) ON DELETE CASCADE,
@@ -348,6 +361,7 @@ export async function initDatabase() {
 
     await ensureAdminAccount();
     await loadPersistedGameConfig();
+    await loadPersistedWorldRegions();
     await loadActiveAssetManifest();
 
     if (!chatFlushTimer) {
@@ -1488,6 +1502,113 @@ export async function savePersistedGameConfig(rawConfig, updatedBy = 'admin') {
 
 export async function resetPersistedGameConfig(updatedBy = 'admin') {
   return savePersistedGameConfig(cloneDefaultGameConfig(), updatedBy);
+}
+
+// ============================================================================
+// Dynamic Multi-Region World Map Configuration (PostgreSQL JSONB)
+// ============================================================================
+let activeWorldRegionsConfig = cloneDefaultWorldRegionsConfig();
+let activeWorldRegionsVersion = 1;
+
+export function getActiveWorldRegions() {
+  return activeWorldRegionsConfig;
+}
+
+export function getActiveWorldRegionsVersion() {
+  return activeWorldRegionsVersion;
+}
+
+export async function loadPersistedWorldRegions() {
+  if (!dbReady || !pool) {
+    return { config: activeWorldRegionsConfig, version: activeWorldRegionsVersion };
+  }
+  try {
+    const res = await pool.query(
+      `SELECT config_json, version FROM world_map_configs WHERE id = 'default'`
+    );
+    if (res.rowCount > 0 && res.rows[0].config_json && Object.keys(res.rows[0].config_json).length > 0) {
+      activeWorldRegionsConfig = sanitizeWorldRegionsConfig(res.rows[0].config_json);
+      activeWorldRegionsVersion = Number(res.rows[0].version) || 1;
+      return { config: activeWorldRegionsConfig, version: activeWorldRegionsVersion };
+    }
+    const defaults = cloneDefaultWorldRegionsConfig();
+    await pool.query(
+      `INSERT INTO world_map_configs (id, config_json, version, updated_by, updated_at)
+       VALUES ('default', $1::jsonb, 1, 'system', NOW())
+       ON CONFLICT (id) DO NOTHING`,
+      [JSON.stringify(defaults)]
+    );
+    activeWorldRegionsConfig = defaults;
+    activeWorldRegionsVersion = 1;
+    return { config: activeWorldRegionsConfig, version: activeWorldRegionsVersion };
+  } catch (err) {
+    console.warn('[Lumina DB] loadPersistedWorldRegions failed:', err.message);
+    return { config: activeWorldRegionsConfig, version: activeWorldRegionsVersion };
+  }
+}
+
+export async function savePersistedWorldRegions(rawConfig, updatedBy = 'admin') {
+  const sanitized = sanitizeWorldRegionsConfig(rawConfig);
+  const check = validateWorldRegionsConfig(sanitized);
+  if (!check.valid) {
+    return {
+      ok: false,
+      persisted: false,
+      config: activeWorldRegionsConfig,
+      version: activeWorldRegionsVersion,
+      error: check.errors.join(' '),
+    };
+  }
+  activeWorldRegionsConfig = sanitized;
+  activeWorldRegionsVersion += 1;
+
+  if (!dbReady || !pool) {
+    return {
+      ok: true,
+      persisted: false,
+      config: activeWorldRegionsConfig,
+      version: activeWorldRegionsVersion,
+    };
+  }
+  try {
+    const res = await pool.query(
+      `INSERT INTO world_map_configs (id, config_json, version, updated_by, updated_at)
+       VALUES ('default', $1::jsonb, $2, $3, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         config_json = EXCLUDED.config_json,
+         version = world_map_configs.version + 1,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       RETURNING version`,
+      [
+        JSON.stringify(sanitized),
+        activeWorldRegionsVersion,
+        String(updatedBy || 'admin').slice(0, 40),
+      ]
+    );
+    if (res.rowCount > 0 && res.rows[0].version) {
+      activeWorldRegionsVersion = Number(res.rows[0].version) || activeWorldRegionsVersion;
+    }
+    return {
+      ok: true,
+      persisted: true,
+      config: activeWorldRegionsConfig,
+      version: activeWorldRegionsVersion,
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] savePersistedWorldRegions failed:', err.message);
+    return {
+      ok: false,
+      persisted: false,
+      config: activeWorldRegionsConfig,
+      version: activeWorldRegionsVersion,
+      error: 'Lưu DB thất bại (chỉ áp dụng RAM).',
+    };
+  }
+}
+
+export async function resetPersistedWorldRegions(updatedBy = 'admin') {
+  return savePersistedWorldRegions(cloneDefaultWorldRegionsConfig(), updatedBy);
 }
 
 // ============================================================================

@@ -1,4 +1,5 @@
 import { GameBalanceConfig } from '../data/gameConfig';
+import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
 import { AssetCatalogItem, AssetKey, AssetOverrideEntry } from '../data/assetCatalog';
 import { PersistentPlayerProfile } from './dbClient';
 
@@ -305,6 +306,63 @@ export async function resetAdminGameConfig(): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Lỗi kết nối khi đặt lại mặc định.' };
+  }
+}
+
+export async function fetchAdminWorldRegions(): Promise<{
+  ok: boolean;
+  config: WorldRegionsConfig;
+  version: number;
+  defaults: WorldRegionsConfig;
+} | null> {
+  try {
+    const res = await fetch('/api/admin/world-regions', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAdminWorldRegions(
+  config: WorldRegionsConfig
+): Promise<{
+  ok: boolean;
+  persisted?: boolean;
+  config?: WorldRegionsConfig;
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/world-regions', {
+      method: 'PUT',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ config }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Lỗi kết nối khi lưu cấu hình bản đồ.' };
+  }
+}
+
+export async function resetAdminWorldRegions(): Promise<{
+  ok: boolean;
+  config?: WorldRegionsConfig;
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/world-regions/reset', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Lỗi kết nối khi đặt lại bản đồ mặc định.' };
   }
 }
 

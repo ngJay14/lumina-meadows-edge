@@ -23,6 +23,7 @@ import {
   SavedPlayerProgress,
 } from './dbClient';
 import { applyLiveGameConfig } from '../data/gameConfig';
+import { applyLiveWorldRegions } from '../data/worldRegionsStore';
 import { applyAssetManifest } from '../store/useAssetStore';
 import { AssetOverrideEntry } from '../data/assetCatalog';
 import { soundEngine } from '../utils/audio';
@@ -449,6 +450,12 @@ class MultiplayerClient {
         if (msg.gameConfig) {
           applyLiveGameConfig(msg.gameConfig);
         }
+        if (msg.worldRegions) {
+          applyLiveWorldRegions(
+            msg.worldRegions,
+            typeof msg.worldRegionsVersion === 'number' ? msg.worldRegionsVersion : undefined
+          );
+        }
         if (msg.assetManifest && typeof msg.assetManifest === 'object') {
           applyAssetManifest(msg.assetManifest as Record<string, AssetOverrideEntry>);
         }
@@ -472,6 +479,16 @@ class MultiplayerClient {
       case 'GAME_CONFIG_UPDATED': {
         if (msg.config) {
           applyLiveGameConfig(msg.config);
+        }
+        break;
+      }
+
+      case 'WORLD_REGIONS_UPDATED': {
+        if (msg.config) {
+          applyLiveWorldRegions(
+            msg.config,
+            typeof msg.version === 'number' ? msg.version : undefined
+          );
         }
         break;
       }

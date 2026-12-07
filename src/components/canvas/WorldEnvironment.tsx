@@ -28,6 +28,8 @@ import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { InteractiveGrass } from './InteractiveGrass';
+import { BiomeGroundMesh, WorldWaterwaysAndBridges } from './WorldBiomeTerrainAndWater';
+import { sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 import { tr } from '../../i18n/translations';
 import {
   getOrBuildLazyFlowerChunk,
@@ -177,6 +179,7 @@ function InstancedChunkParts({
   receiveShadow,
   boundingRadius = MAP_CHUNK_SIZE * 0.92,
   frustumCulled = true,
+  biomeTint = false,
 }: {
   parts: ExtractedMeshPart[];
   transforms: InstancedTransform[];
@@ -186,6 +189,7 @@ function InstancedChunkParts({
   receiveShadow: boolean;
   boundingRadius?: number;
   frustumCulled?: boolean;
+  biomeTint?: boolean;
 }) {
   const meshRefs = useRef<(THREE.InstancedMesh | null)[]>([]);
 
@@ -193,6 +197,8 @@ function InstancedChunkParts({
     if (transforms.length === 0) return;
     const dummy = new THREE.Object3D();
     const composed = new THREE.Matrix4();
+    const white = new THREE.Color('#ffffff');
+    const tmpColor = new THREE.Color();
     const sphere = new THREE.Sphere(
       new THREE.Vector3(centerX, 3.0, centerZ),
       boundingRadius
@@ -211,12 +217,22 @@ function InstancedChunkParts({
         dummy.updateMatrix();
         composed.multiplyMatrices(dummy.matrix, localMat);
         imesh.setMatrixAt(i, composed);
+
+        if (biomeTint) {
+          const b = sampleLiveBiomeAt(trItem.position[0], trItem.position[2]);
+          tmpColor.set(b.primaryRegion.theme.foliageTint || '#ffffff');
+          tmpColor.lerp(white, 0.42);
+          imesh.setColorAt(i, tmpColor);
+        }
       }
       imesh.count = transforms.length;
       imesh.instanceMatrix.needsUpdate = true;
+      if (biomeTint && imesh.instanceColor) {
+        imesh.instanceColor.needsUpdate = true;
+      }
       imesh.boundingSphere = sphere;
     }
-  }, [parts, transforms, centerX, centerZ, boundingRadius]);
+  }, [parts, transforms, centerX, centerZ, boundingRadius, biomeTint]);
 
   if (transforms.length === 0) return null;
 
@@ -1008,6 +1024,7 @@ function WorldChunkRenderer({
         centerZ={chunk.centerZ}
         castShadow={propCastShadow}
         receiveShadow={shadowsEnabled}
+        biomeTint
       />
       <InstancedChunkParts
         parts={oakParts}
@@ -1016,6 +1033,7 @@ function WorldChunkRenderer({
         centerZ={chunk.centerZ}
         castShadow={propCastShadow}
         receiveShadow={shadowsEnabled}
+        biomeTint
       />
       <InstancedChunkParts
         parts={rockParts}
@@ -1040,6 +1058,7 @@ function WorldChunkRenderer({
         centerZ={chunk.centerZ}
         castShadow={false}
         receiveShadow={false}
+        biomeTint
       />
       <InstancedChunkParts
         parts={flowerBushParts}
@@ -1048,6 +1067,7 @@ function WorldChunkRenderer({
         centerZ={chunk.centerZ}
         castShadow={false}
         receiveShadow={shadowsEnabled}
+        biomeTint
       />
       <InstancedChunkParts
         parts={fenceParts}
@@ -1448,12 +1468,16 @@ export function WorldEnvironment() {
           />
         ))}
 
-        {/* Unified Seamless Extended Meadow Ground Plane (zero harsh square edge seam!) */}
-        <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow={qualityConfig.shadows}>
-          <planeGeometry args={[(halfSize + 150) * 2, (halfSize + 150) * 2]} />
-          <meshStandardMaterial color="#6ab04c" roughness={0.95} />
-        </mesh>
+        {/* Pre-Baked Multi-Biome Seamless Terrain Ground Plane (Single Texture Lookup, 60 FPS) */}
+        <BiomeGroundMesh
+          halfSize={halfSize}
+          shadows={qualityConfig.shadows}
+          isPvp={isPvp}
+        />
       </RigidBody>
+
+      {/* Dynamic Rivers, Lakes, Coastal Sea Bay, Bridges & Region Waypoint Pads */}
+      <WorldWaterwaysAndBridges isPvp={isPvp} />
 
       {/* Seamless Natural Mountain, Forest & Boulder Perimeter Border (0 physics cost, 5 instanced batches) */}
       <PerimeterBorderRing

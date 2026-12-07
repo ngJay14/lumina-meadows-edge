@@ -20,6 +20,8 @@ import {
   deleteClosedRoomFromDb,
   deletePlayerOpenWorldSave,
   getActiveAssetManifest,
+  getActiveWorldRegions,
+  getActiveWorldRegionsVersion,
   getAssetSkinBinary,
   getDbStatus,
   getLeaderboard,
@@ -37,13 +39,16 @@ import {
   recordCompletedMatch,
   registerUser,
   resetPersistedGameConfig,
+  resetPersistedWorldRegions,
   sanitizeProfileId,
   savePersistedGameConfig,
+  savePersistedWorldRegions,
   upsertActiveRoom,
   upsertPlayerOpenWorldSave,
   upsertPlayerProfile,
 } from './db.mjs';
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
+import { DEFAULT_WORLD_REGIONS_CONFIG } from '../shared/worldRegions.mjs';
 import { MAX_GLB_UPLOAD_BYTES } from './assetCatalog.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
@@ -102,15 +107,14 @@ function randomMapSeed(previousSeed = 0) {
 
 function getWorldHalfSizeForPlayers(playerCount, roomMode = 'COOP') {
   const cfg = getActiveGameConfig().map;
+  const bounds = getActiveWorldRegions().worldBounds;
   const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
   if (roomMode === 'PVP') {
     return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
   }
-  // Open World Co-op uses admin-configurable coopBaseHalfSize + coopHalfSizePerPlayer
-  return Math.max(
-    48,
-    Math.min(240, cfg.coopBaseHalfSize + (clamped - 1) * cfg.coopHalfSizePerPlayer)
-  );
+  const baseHalf = bounds?.coopBaseHalfSize ?? cfg.coopBaseHalfSize ?? 360;
+  const perPlayer = bounds?.coopHalfSizePerPlayer ?? cfg.coopHalfSizePerPlayer ?? 20;
+  return Math.max(100, Math.min(600, baseHalf + (clamped - 1) * perPlayer));
 }
 
 const DIFFICULTY_PRESETS = {
@@ -471,6 +475,19 @@ export function startMultiplayerServer(port = PORT) {
 
   function broadcastGameConfigToAll(config) {
     const raw = JSON.stringify({ type: 'GAME_CONFIG_UPDATED', config });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function broadcastWorldRegionsToAll(config, version) {
+    const raw = JSON.stringify({ type: 'WORLD_REGIONS_UPDATED', config, version });
     for (const c of connectedClients) {
       if (c.ws && c.ws.readyState === WebSocket.OPEN) {
         try {
@@ -884,6 +901,15 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/world-regions' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        config: getActiveWorldRegions(),
+        version: getActiveWorldRegionsVersion(),
+      });
+      return;
+    }
+
     if (pathname === '/api/assets/manifest' && req.method === 'GET') {
       sendHttpJson(res, 200, {
         ok: true,
@@ -1114,6 +1140,49 @@ export function startMultiplayerServer(port = PORT) {
       if (!admin) return;
       const result = await resetPersistedGameConfig(admin.username || admin.displayName || 'admin');
       broadcastGameConfigToAll(result.config);
+      sendHttpJson(res, result.ok ? 200 : 500, result);
+      return;
+    }
+
+    // 0c-bis. Admin Dynamic World Regions & Map Layout (/api/admin/world-regions*)
+    if (pathname === '/api/admin/world-regions' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      sendHttpJson(res, 200, {
+        ok: true,
+        config: getActiveWorldRegions(),
+        version: getActiveWorldRegionsVersion(),
+        defaults: DEFAULT_WORLD_REGIONS_CONFIG,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/world-regions' && (req.method === 'PUT' || req.method === 'POST')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 2 * 1024 * 1024);
+        const result = await savePersistedWorldRegions(
+          body.config ?? body,
+          admin.username || admin.displayName || 'admin'
+        );
+        if (result.ok) {
+          broadcastWorldRegionsToAll(result.config, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/world-regions/reset' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await resetPersistedWorldRegions(admin.username || admin.displayName || 'admin');
+      if (result.ok) {
+        broadcastWorldRegionsToAll(result.config, result.version);
+      }
       sendHttpJson(res, result.ok ? 200 : 500, result);
       return;
     }
@@ -1510,6 +1579,8 @@ export function startMultiplayerServer(port = PORT) {
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       rooms: getPublicRoomList(),
       gameConfig: getActiveGameConfig(),
+      worldRegions: getActiveWorldRegions(),
+      worldRegionsVersion: getActiveWorldRegionsVersion(),
       assetManifest: getActiveAssetManifest(),
       serverStats: {
         activeRooms: rooms.size,

@@ -7,6 +7,7 @@ import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { TORCH_FADE_MS } from '../../data/perks';
 import { getLiveGameConfig } from '../../data/gameConfig';
+import { sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 
 // Module-level pre-allocated colors & vectors (zero allocations in useFrame)
 const SUN_OFFSET = new THREE.Vector3(24, 34, 18);
@@ -36,6 +37,11 @@ const _targetAmb = new THREE.Color();
 const _targetHemiSky = new THREE.Color();
 const _targetHemiGnd = new THREE.Color();
 const _targetPersonal = new THREE.Color();
+const _biomeSky = new THREE.Color('#cce8d4');
+const _biomeSun = new THREE.Color('#fff1cc');
+const _biomeAmb = new THREE.Color('#fff7e6');
+const _biomeGnd = new THREE.Color('#487535');
+const _biomeTmp = new THREE.Color();
 
 export function LightingAndSky() {
   const { gl } = useThree();
@@ -145,6 +151,21 @@ export function LightingAndSky() {
     const focusPos =
       specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
 
+    // Smoothly lerp biome atmosphere colors (zero allocation in useFrame)
+    if (!isPvp) {
+      const bSample = sampleLiveBiomeAt(focusPos.x, focusPos.z);
+      const th = bSample.primaryRegion.theme;
+      const lerpAlpha = 1 - Math.exp(-2.4 * dt);
+      _biomeTmp.set(th.skyColor || '#cce8d4');
+      _biomeSky.lerp(_biomeTmp, lerpAlpha);
+      _biomeTmp.set(th.sunColor || '#fff1cc');
+      _biomeSun.lerp(_biomeTmp, lerpAlpha);
+      _biomeTmp.set(th.ambientTint || '#fff7e6');
+      _biomeAmb.lerp(_biomeTmp, lerpAlpha);
+      _biomeTmp.set(th.groundColor || '#487535');
+      _biomeGnd.lerp(_biomeTmp, lerpAlpha);
+    }
+
     // Evaluate active torch strength (20s burn, smooth 2s fade-out at end!)
     let torchStrength = 0;
     if (specTarget && specTarget.alive) {
@@ -166,7 +187,7 @@ export function LightingAndSky() {
         dirLightRef.current.target.updateMatrixWorld();
       }
 
-      const daySunColor = shrineLit ? LIT_SUN : DAY_SUN;
+      const daySunColor = shrineLit ? LIT_SUN : isPvp ? DAY_SUN : _biomeSun;
       _targetSun.copy(daySunColor).lerp(NIGHT_MOON, nf);
       dirLightRef.current.color.copy(_targetSun);
       const dayIntensity = shrineLit ? 2.5 : 1.95;
@@ -176,7 +197,7 @@ export function LightingAndSky() {
     // 4. Blend Hemisphere Light
     if (hemiLightRef.current) {
       _targetHemiSky.copy(DAY_HEMI_SKY).lerp(NIGHT_HEMI_SKY, nf);
-      _targetHemiGnd.copy(DAY_HEMI_GROUND).lerp(NIGHT_HEMI_GROUND, nf);
+      _targetHemiGnd.copy(isPvp ? DAY_HEMI_GROUND : _biomeGnd).lerp(NIGHT_HEMI_GROUND, nf);
       hemiLightRef.current.color.copy(_targetHemiSky);
       hemiLightRef.current.groundColor.copy(_targetHemiGnd);
       const dayHemi = shrineLit ? 1.1 : 0.85;
@@ -185,7 +206,7 @@ export function LightingAndSky() {
 
     // 5. Blend Ambient Light
     if (ambientRef.current) {
-      _targetAmb.copy(DAY_AMBIENT).lerp(NIGHT_AMBIENT, nf);
+      _targetAmb.copy(isPvp ? DAY_AMBIENT : _biomeAmb).lerp(NIGHT_AMBIENT, nf);
       ambientRef.current.color.copy(_targetAmb);
       const dayAmb = shrineLit ? 0.55 : 0.38;
       ambientRef.current.intensity = THREE.MathUtils.lerp(dayAmb, 0.14, nf);
@@ -194,7 +215,7 @@ export function LightingAndSky() {
     // 6. Blend Sky Background & Camera-Distance-Calibrated Night Fog
     // NOTE: Isometric camera sits ~27m from the player, so night fog MUST start past ~28.5m
     // (otherwise fog swallows the player themselves!) and push far out when Torch is lit.
-    const baseSky = shrineLit ? LIT_SKY : DAY_SKY;
+    const baseSky = shrineLit ? LIT_SKY : isPvp ? DAY_SKY : _biomeSky;
     _targetSky.copy(baseSky).lerp(NIGHT_SKY, nf);
     if (bgRef.current) {
       bgRef.current.copy(_targetSky);
