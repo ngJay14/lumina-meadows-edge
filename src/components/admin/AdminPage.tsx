@@ -14,6 +14,7 @@ import {
   Flame,
   Info,
   KeyRound,
+  Layers,
   Lock,
   LogOut,
   Map as MapIcon,
@@ -63,8 +64,11 @@ const AdminSkinsTab = lazy(() =>
 const AdminWorldMapTab = lazy(() =>
   import('./AdminWorldMapTab').then((m) => ({ default: m.AdminWorldMapTab }))
 );
+const AdminMapAssetsTab = lazy(() =>
+  import('./AdminMapAssetsTab').then((m) => ({ default: m.AdminMapAssetsTab }))
+);
 
-type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'SKINS' | 'ROOMS';
+type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'MAP_ASSETS' | 'SKINS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
@@ -822,6 +826,19 @@ export function AdminPage() {
           >
             <MapIcon className="w-4 h-4" />
             Bản Đồ &amp; Vùng (Regions)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('MAP_ASSETS')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+              activeTab === 'MAP_ASSETS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            Kho Asset Bản Đồ
           </button>
 
           <button
@@ -1891,6 +1908,19 @@ export function AdminPage() {
             }
           >
             <AdminWorldMapTab onToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 2c: MAP ASSET LIBRARY ================= */}
+        {activeTab === 'MAP_ASSETS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Kho Asset Bản Đồ...
+              </div>
+            }
+          >
+            <AdminMapAssetsTab pushToast={pushToast} />
           </Suspense>
         )}
 

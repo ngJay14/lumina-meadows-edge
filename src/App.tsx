@@ -15,6 +15,7 @@ import { soundEngine } from './utils/audio';
 import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
 import { fetchAndApplyLiveWorldRegions } from './data/worldRegionsStore';
 import { fetchAndApplyAssetManifest } from './store/useAssetStore';
+import { fetchAndApplyLiveMapAssets } from './store/useMapAssetStore';
 
 const AdminPage = lazy(() =>
   import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
@@ -40,6 +41,7 @@ function GameApp() {
     void fetchAndApplyLiveGameConfig();
     void fetchAndApplyLiveWorldRegions();
     void fetchAndApplyAssetManifest();
+    void fetchAndApplyLiveMapAssets();
   }, []);
 
   // Dynamically switch strictly mutually-exclusive BGM (Boss > Victory > Night Eerie > Meadow Day)

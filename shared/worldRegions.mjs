@@ -3,6 +3,11 @@
  * 100% Data-Driven & Deterministic (mulberry32 + organic 2D noise SDF blending).
  */
 
+import {
+  buildDefaultAssetSpawnsFromWeights,
+  sanitizeRegionAssetSpawns,
+} from './mapAssetTypes.mjs';
+
 export function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
@@ -724,6 +729,13 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
   },
 };
 
+// Populate default dynamic assetSpawns for every default region from its biome propWeights
+for (const reg of DEFAULT_WORLD_REGIONS_CONFIG.regions) {
+  if (!Array.isArray(reg.assetSpawns)) {
+    reg.assetSpawns = buildDefaultAssetSpawnsFromWeights(reg.propWeights, reg);
+  }
+}
+
 export function cloneDefaultWorldRegionsConfig() {
   return JSON.parse(JSON.stringify(DEFAULT_WORLD_REGIONS_CONFIG));
 }
@@ -842,6 +854,23 @@ export function sanitizeWorldRegionsConfig(raw) {
         stealthBush: clampFloat(pw.stealthBush, fallback.propWeights.stealthBush, 0, 3.5, 2),
         mudPuddle: clampFloat(pw.mudPuddle, fallback.propWeights.mudPuddle, 0, 3.5, 2),
       },
+      assetSpawns: sanitizeRegionAssetSpawns(
+        r.assetSpawns,
+        {
+          pineTree: clampFloat(pw.pineTree, fallback.propWeights.pineTree, 0, 3.5, 2),
+          oakTree: clampFloat(pw.oakTree, fallback.propWeights.oakTree, 0, 3.5, 2),
+          rock: clampFloat(pw.rock, fallback.propWeights.rock, 0, 3.5, 2),
+          mushroom: clampFloat(pw.mushroom, fallback.propWeights.mushroom, 0, 3.5, 2),
+          flowerBush: clampFloat(pw.flowerBush, fallback.propWeights.flowerBush, 0, 3.5, 2),
+          ruinArch: clampFloat(pw.ruinArch, fallback.propWeights.ruinArch, 0, 3.5, 2),
+          stealthBush: clampFloat(pw.stealthBush, fallback.propWeights.stealthBush, 0, 3.5, 2),
+          mudPuddle: clampFloat(pw.mudPuddle, fallback.propWeights.mudPuddle, 0, 3.5, 2),
+        },
+        {
+          width: clampFloat(r.width, fallback.width, 30, 1200, 1),
+          height: clampFloat(r.height, fallback.height, 30, 1200, 1),
+        }
+      ),
     });
   }
 
@@ -1235,6 +1264,38 @@ export function distanceToRoadNetwork(x, z, roadSegments) {
   return minD;
 }
 
+export const BRIDGE_DECK_TOP_Y = 0.34;
+
+export function getBridgeSurfaceAt(x, z, bridges) {
+  if (!Array.isArray(bridges) || bridges.length === 0) {
+    return { onBridge: false, elevationY: 0, bridge: null, localX: 0, localZ: 0 };
+  }
+  for (let i = 0; i < bridges.length; i++) {
+    const b = bridges[i];
+    const dx = x - b.x;
+    const dz = z - b.z;
+    const cos = Math.cos(-b.angle);
+    const sin = Math.sin(-b.angle);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    const halfL = b.length * 0.5 + 0.45;
+    const halfW = Math.max(1.2, b.width * 0.5 - 0.12);
+    if (Math.abs(lx) <= halfL && Math.abs(lz) <= halfW) {
+      const distFromEnd = halfL - Math.abs(lx);
+      const ramp = clamp(distFromEnd / 1.8, 0, 1);
+      const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+      return {
+        onBridge: true,
+        elevationY: BRIDGE_DECK_TOP_Y * smoothRamp,
+        bridge: b,
+        localX: lx,
+        localZ: lz,
+      };
+    }
+  }
+  return { onBridge: false, elevationY: 0, bridge: null, localX: 0, localZ: 0 };
+}
+
 export function isPointOnBridge(x, z, bridges, extraMargin = 0) {
   for (let i = 0; i < bridges.length; i++) {
     const b = bridges[i];
@@ -1256,14 +1317,23 @@ export function isPointOnBridge(x, z, bridges, extraMargin = 0) {
 
 /**
  * Queries water state at (x, z):
- * - On bridge -> { inWater: false, onBridge: true, depth: 'NONE', slowFactor: 1, pushOutX: 0, pushOutZ: 0 }
- * - In SHALLOW river/lake -> { inWater: true, onBridge: false, depth: 'SHALLOW', slowFactor, pushOutX: 0, pushOutZ: 0 }
- * - In DEEP river/lake -> { inWater: true, onBridge: false, depth: 'DEEP', slowFactor: 1, pushOutX, pushOutZ }
+ * - On bridge -> { inWater: false, onBridge: true, depth: 'NONE', slowFactor: 1, pushOutX: 0, pushOutZ: 0, bridgeElevationY }
+ * - In SHALLOW river/lake -> { inWater: true, onBridge: false, depth: 'SHALLOW', slowFactor, pushOutX: 0, pushOutZ: 0, bridgeElevationY: 0 }
+ * - In DEEP river/lake -> { inWater: true, onBridge: false, depth: 'DEEP', slowFactor: 1, pushOutX, pushOutZ, bridgeElevationY: 0 }
  */
 export function sampleWaterAt(x, z, config, cachedPolylines, cachedBridges) {
   const bridges = cachedBridges || computeWorldBridges(config);
-  if (isPointOnBridge(x, z, bridges, 0.35)) {
-    return { inWater: false, onBridge: true, depth: 'NONE', slowFactor: 1.0, pushOutX: 0, pushOutZ: 0 };
+  const bridgeHit = getBridgeSurfaceAt(x, z, bridges);
+  if (bridgeHit.onBridge) {
+    return {
+      inWater: false,
+      onBridge: true,
+      depth: 'NONE',
+      slowFactor: 1.0,
+      pushOutX: 0,
+      pushOutZ: 0,
+      bridgeElevationY: bridgeHit.elevationY,
+    };
   }
 
   const rivers = config?.waterways?.rivers || [];

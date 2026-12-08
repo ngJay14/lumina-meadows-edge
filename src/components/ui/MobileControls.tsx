@@ -275,6 +275,7 @@ export function MobileControls() {
   const torches = useGameStore((s) => s.player.torches);
   const tacticalItems = useGameStore((s) => s.player.tacticalItems);
   const isDowned = useGameStore((s) => s.playerState === 'DOWNED');
+  const isSwimming = useGameStore((s) => s.isSwimming);
   const nearbyLootId = useGameStore((s) => s.nearbyLootId);
   const nearbyChest = useGameStore((s) => s.nearbyChest);
   const nearbyForge = useGameStore((s) => s.nearbyForge);
@@ -471,6 +472,7 @@ export function MobileControls() {
   if (!visible) return null;
 
   const isAimReady = (kind: 'MELEE' | 'BOW' | 'ART'): boolean => {
+    if (gameRefs.isSwimmingLocal) return false;
     const s = useGameStore.getState();
     const ts = performance.now();
     if (kind === 'MELEE') return ts >= gameRefs.attackCooldownUntil;
@@ -680,8 +682,8 @@ export function MobileControls() {
               onPointerMove={moveAimPointer}
               onPointerUp={(e) => releaseAimPointer(e, true)}
               onPointerCancel={(e) => releaseAimPointer(e, false)}
-              className={`absolute bottom-[74px] right-[140px] w-[52px] h-[52px] rounded-full bg-stone-950/88 border-2 flex flex-col items-center justify-center shadow-xl touch-none select-none ${
-                artRemMs > 0 ? 'opacity-60' : ''
+              className={`absolute bottom-[74px] right-[140px] w-[52px] h-[52px] rounded-full bg-stone-950/88 border-2 flex flex-col items-center justify-center shadow-xl touch-none select-none transition-opacity ${
+                isSwimming ? 'opacity-35 grayscale' : artRemMs > 0 ? 'opacity-60' : ''
               }`}
               style={{
                 borderColor: activeArt.art.colorHex,
@@ -831,8 +833,8 @@ export function MobileControls() {
             onPointerMove={moveAimPointer}
             onPointerUp={(e) => releaseAimPointer(e, true)}
             onPointerCancel={(e) => releaseAimPointer(e, false)}
-            className={`absolute bottom-0 right-[76px] w-16 h-16 rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[2.5px] flex flex-col items-center justify-center shadow-[0_0_18px_rgba(168,85,247,0.35)] touch-none select-none ${
-              bowShotRemMs > 0 || arrows <= 0 ? 'opacity-65' : ''
+            className={`absolute bottom-0 right-[76px] w-16 h-16 rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[2.5px] flex flex-col items-center justify-center shadow-[0_0_18px_rgba(168,85,247,0.35)] touch-none select-none transition-opacity ${
+              isSwimming ? 'opacity-35 grayscale' : bowShotRemMs > 0 || arrows <= 0 ? 'opacity-65' : ''
             }`}
             style={{
               borderColor: bowColor,
@@ -875,7 +877,9 @@ export function MobileControls() {
             onPointerMove={moveAimPointer}
             onPointerUp={(e) => releaseAimPointer(e, true)}
             onPointerCancel={(e) => releaseAimPointer(e, false)}
-            className="absolute bottom-0 right-0 w-[68px] h-[68px] rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[3px] flex flex-col items-center justify-center shadow-[0_0_22px_rgba(245,158,11,0.4)] touch-none select-none overflow-hidden"
+            className={`absolute bottom-0 right-0 w-[68px] h-[68px] rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[3px] flex flex-col items-center justify-center shadow-[0_0_22px_rgba(245,158,11,0.4)] touch-none select-none overflow-hidden transition-opacity ${
+              isSwimming ? 'opacity-35 grayscale' : ''
+            }`}
             style={{
               borderColor: meleeColor,
               WebkitTapHighlightColor: 'transparent',

@@ -653,6 +653,8 @@ function canPlaceMudPuddle(
   mudPuddles: MudPuddle[],
   placed: PlacedFootprint[]
 ): boolean {
+  // Never overlap rivers, lakes, shorelines, or bridges
+  if (!isPvp && isInWorldWater(x, z, radius + 0.6)) return false;
   // Never overlap Meadow Road (margin scales with puddle radius so large puddles stay clear)
   if (isOnRoad(x, z, 1.8 + radius)) return false;
   // Never spawn in Start Clearing or within 6m of player spawn in PvE
@@ -777,6 +779,7 @@ function generateInteractiveLandmarks(
   const targetForges = isPvp ? (maxCoord >= 56 ? 3 : 2) : maxCoord >= 95 ? 4 : 2;
   for (const [fx, fz] of forgeCandidates) {
     if (forgeAltars.length >= targetForges) break;
+    if (!isPvp && isInWorldWater(fx, fz, 2.2)) continue;
     if (isInShrine(fx, fz, 4.5)) continue;
     if (!farFromSpawns(fx, fz, 5.0)) continue;
     if (!canPlaceFootprint(fx, fz, 1.8, 2.2, placed)) continue;
@@ -794,6 +797,7 @@ function generateInteractiveLandmarks(
     attempts++;
     const x = (rng() * 2 - 1) * Math.min(18, maxCoord - 4);
     const z = -10 + rng() * 26;
+    if (!isPvp && isInWorldWater(x, z, 2.2)) continue;
     if (isOnRoad(x, z, 2.2) || isInShrine(x, z, 4.8) || !farFromSpawns(x, z, 5.0)) continue;
     if (!canPlaceFootprint(x, z, 1.8, 2.0, placed)) continue;
     forgeAltars.push({
@@ -814,6 +818,7 @@ function generateInteractiveLandmarks(
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 3.5);
     const z = (rng() * 2 - 1) * (maxCoord - 3.5);
+    if (!isPvp && isInWorldWater(x, z, 1.8)) continue;
     if (!isPvp && isOnRoad(x, z, 3.0)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.5)) continue;
     if (isInShrine(x, z, 4.8)) continue;
@@ -857,6 +862,7 @@ function generateInteractiveLandmarks(
       z = (rng() * 2 - 1) * (maxCoord - 3.0);
     }
     if (Math.abs(x) > maxCoord - 2.5 || Math.abs(z) > maxCoord - 2.5) continue;
+    if (!isPvp && isInWorldWater(x, z, 1.4)) continue;
     if (!isPvp && isOnRoad(x, z, 2.2)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.5)) continue;
     if (isInShrine(x, z, 4.5)) continue;
@@ -903,7 +909,7 @@ function populateOpenWorldFloraAndRuins(
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 6);
     const z = (rng() * 2 - 1) * (maxCoord - 6);
-    if (!isPvp && isInWorldWater(x, z)) continue;
+    if (!isPvp && isInWorldWater(x, z, 3.4)) continue;
     if (!passesBiomePropWeight(x, z, 'ruinArch', rng, isPvp)) continue;
     if (isOnRoad(x, z, 4.5) || isInStartClearing(x, z, 5.5) || isInShrine(x, z, 6.0)) continue;
     if (!canPlaceFootprint(x, z, 3.0, 5.5, placed)) continue;
@@ -931,6 +937,7 @@ function populateOpenWorldFloraAndRuins(
     if (isInShrine(x, z, 4.6)) continue;
     const scale = Number((0.88 + rng() * 0.52).toFixed(2));
     const r = 1.95 * scale;
+    if (!isPvp && isInWorldWater(x, z, r)) continue;
     if (!canPlaceFootprint(x, z, r, 3.1, placed)) continue;
     oakTrees.push({
       id: `oak-${seed}-${oakTrees.length}`,
@@ -1040,6 +1047,7 @@ export function generateWorldSync(
 
     const scale = Number((BUSH_MIN_SCALE + rng() * (BUSH_MAX_SCALE - BUSH_MIN_SCALE)).toFixed(2));
     const radius = Number((BUSH_BASE_RADIUS * scale).toFixed(2));
+    if (!isPvp && isInWorldWater(x, z, radius)) continue;
 
     // Generous gap between bushes & any landmark
     if (!canPlaceFootprint(x, z, radius, 3.6, placed)) continue;
@@ -1082,6 +1090,7 @@ export function generateWorldSync(
 
     const scale = Number((0.68 + rng() * 0.78).toFixed(2));
     const rockRadius = 1.05 * scale;
+    if (!isPvp && isInWorldWater(x, z, rockRadius)) continue;
     if (!canPlaceFootprint(x, z, rockRadius, 2.6, placed)) continue;
 
     rocks.push({
@@ -1109,6 +1118,7 @@ export function generateWorldSync(
 
     const scale = Number((0.82 + rng() * 0.6).toFixed(2));
     const canopyRadius = 1.55 * scale;
+    if (!isPvp && isInWorldWater(x, z, canopyRadius)) continue;
     if (!canPlaceFootprint(x, z, canopyRadius, 2.8, placed)) continue;
 
     trees.push({
@@ -1209,12 +1219,14 @@ export async function generateDynamicWorldAsync(
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 2.5);
     const z = (rng() * 2 - 1) * (maxCoord - 2.5);
+    if (!passesBiomePropWeight(x, z, 'stealthBush', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 3.2)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.2)) continue;
     if (isInShrine(x, z, 4.2)) continue;
 
     const scale = Number((BUSH_MIN_SCALE + rng() * (BUSH_MAX_SCALE - BUSH_MIN_SCALE)).toFixed(2));
     const radius = Number((BUSH_BASE_RADIUS * scale).toFixed(2));
+    if (!isPvp && isInWorldWater(x, z, radius)) continue;
     if (!canPlaceFootprint(x, z, radius, 3.6, placed)) continue;
 
     bushes.push({
@@ -1249,12 +1261,14 @@ export async function generateDynamicWorldAsync(
     attempts++;
     const x = (rng() * 2 - 1) * (maxCoord - 1.2);
     const z = (rng() * 2 - 1) * (maxCoord - 1.2);
+    if (!passesBiomePropWeight(x, z, 'rock', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 3.0)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.2)) continue;
     if (isInShrine(x, z, 3.8)) continue;
 
     const scale = Number((0.68 + rng() * 0.78).toFixed(2));
     const rockRadius = 1.05 * scale;
+    if (!isPvp && isInWorldWater(x, z, rockRadius)) continue;
     if (!canPlaceFootprint(x, z, rockRadius, 2.6, placed)) continue;
 
     rocks.push({
@@ -1281,6 +1295,7 @@ export async function generateDynamicWorldAsync(
     attempts++;
     const x = (rng() * 2 - 1) * maxCoord;
     const z = (rng() * 2 - 1) * maxCoord;
+    if (!passesBiomePropWeight(x, z, 'pineTree', rng, isPvp)) continue;
     if (!isPvp && isOnRoad(x, z, 4.0)) continue;
     if (!isPvp && isInStartClearing(x, z, 2.8)) continue;
     if (isInShrine(x, z, 4.4)) continue;
@@ -1288,6 +1303,7 @@ export async function generateDynamicWorldAsync(
 
     const scale = Number((0.82 + rng() * 0.6).toFixed(2));
     const canopyRadius = 1.55 * scale;
+    if (!isPvp && isInWorldWater(x, z, canopyRadius)) continue;
     if (!canPlaceFootprint(x, z, canopyRadius, 2.8, placed)) continue;
 
     trees.push({

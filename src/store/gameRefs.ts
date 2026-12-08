@@ -125,6 +125,7 @@ export const gameRefs = {
   mudSpeedMult: 1,
   inMudSlow: false,
   inBossMud: false,
+  isSwimmingLocal: false,
   lastBossMudDotAt: 0,
   rootedUntil: 0,
   windBuffUntil: 0,
@@ -219,6 +220,11 @@ export const gameRefs = {
   renderedFrameCount: 0,
   networkPingMs: null as number | null,
   lastPongAt: 0,
+
+  // Dynamic Map Asset runtime impulse & animation trigger timestamps (zero React re-renders!)
+  dynamicAssetBounceImpulse: new THREE.Vector3(),
+  dynamicAssetTriggerAt: new Map<string, number>(),
+  dynamicAssetCooldownUntil: new Map<string, number>(),
 
   remotePlayers: new Map<string, RemotePlayerRuntime>(),
 };

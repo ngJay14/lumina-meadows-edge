@@ -25,6 +25,8 @@ import {
 import { applyLiveGameConfig } from '../data/gameConfig';
 import { applyLiveWorldRegions } from '../data/worldRegionsStore';
 import { applyAssetManifest } from '../store/useAssetStore';
+import { applyLiveMapAssets } from '../store/useMapAssetStore';
+import { MapAssetDefinition } from '../../shared/mapAssetTypes.mjs';
 import { AssetOverrideEntry } from '../data/assetCatalog';
 import { soundEngine } from '../utils/audio';
 
@@ -496,6 +498,16 @@ class MultiplayerClient {
       case 'ASSET_MANIFEST_UPDATED': {
         if (msg.overrides && typeof msg.overrides === 'object') {
           applyAssetManifest(msg.overrides as Record<string, AssetOverrideEntry>);
+        }
+        break;
+      }
+
+      case 'MAP_ASSETS_UPDATED': {
+        if (Array.isArray(msg.assets)) {
+          applyLiveMapAssets(
+            msg.assets as MapAssetDefinition[],
+            typeof msg.version === 'number' ? msg.version : undefined
+          );
         }
         break;
       }

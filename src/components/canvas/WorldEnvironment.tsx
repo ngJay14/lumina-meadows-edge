@@ -29,6 +29,8 @@ import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import { useMobileEnv } from '../../utils/mobile';
 import { InteractiveGrass } from './InteractiveGrass';
 import { BiomeGroundMesh, WorldWaterwaysAndBridges } from './WorldBiomeTerrainAndWater';
+import { DynamicMapAssetsRenderer } from './DynamicMapAssetsRenderer';
+import { useMapAssetStore } from '../../store/useMapAssetStore';
 import { sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 import { tr } from '../../i18n/translations';
 import {
@@ -1416,6 +1418,9 @@ export function WorldEnvironment() {
   const bossArenas = useMemo(() => getActiveBossArenas(), [worldVersion, mapSeed]);
   const halfSize = useMemo(() => getActiveWorldHalfSize(), [worldVersion, mapSeed]);
   const isPvp = mode === 'PVP';
+  const tutorialMode = useGameStore((s) => s.tutorialMode);
+  const dynamicAssetsLoaded = useMapAssetStore((s) => s.loaded && s.assets.length > 0);
+  const useDynamicRegionAssets = !isPvp && !tutorialMode && dynamicAssetsLoaded;
 
   const worldKey = `${worldVersion}-${mapSeed}`;
 
@@ -1502,8 +1507,11 @@ export function WorldEnvironment() {
       {/* Lazily Streamed Interactive Grass (ONLY builds & renders chunks near the player!) */}
       <InteractiveGrass activeChunks={activeChunks} />
 
-      {/* Lazily Streamed Spatial Map Chunks (Visual Ring vs Tighter Mobile Rapier Physics Ring!) */}
-      {(() => {
+      {/* Data-Driven Dynamic Map Asset Library Renderer (Open World) */}
+      {useDynamicRegionAssets && <DynamicMapAssetsRenderer />}
+
+      {/* Lazily Streamed Spatial Map Chunks (Legacy props used in PvP / Tutorial / pre-load fallback) */}
+      {!useDynamicRegionAssets && (() => {
         const [fx, fz] = getStreamFocusXZ();
         const physSq = (streamCfg.physicsRadius + MAP_CHUNK_SIZE * 0.65) ** 2;
         return activeChunks.map((chunk) => {

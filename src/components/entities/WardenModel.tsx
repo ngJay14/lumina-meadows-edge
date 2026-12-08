@@ -18,6 +18,7 @@ const COLOR_DODGE = new THREE.Color('#60a5fa');
 const COLOR_DOWNED_RED = new THREE.Color('#ff2d55');
 const COLOR_DOWNED_GOLD = new THREE.Color('#fbbf24');
 const SHARED_SHADOW_DISC_GEO = new THREE.CircleGeometry(0.58, 12);
+const SHARED_SWIM_RIPPLE_GEO = new THREE.RingGeometry(0.42, 0.56, 24);
 const SHARED_DOWNED_RING_GEO = new THREE.RingGeometry(0.84, 1.06, 24);
 const SHARED_DOWNED_PULSE_GEO = new THREE.RingGeometry(0.88, 1.0, 24);
 const SHARED_DOWNED_PILLAR_GEO = new THREE.CylinderGeometry(0.18, 0.42, 2.2, 10, 1, true);
@@ -40,6 +41,7 @@ export interface WardenAnimInput {
   dodgeProgress: number;
   hurtFlash: boolean;
   isStealthed: boolean;
+  isSwimming?: boolean;
   isSpawnProtected?: boolean;
   isDowned?: boolean;
   torchActive?: boolean;
@@ -107,7 +109,14 @@ export function WardenModel({
   const torchScene = useResolvedAssetScene('torch');
 
   const runPhaseRef = useRef(0);
+  const swimPhaseRef = useRef(0);
   const wasDodgingRef = useRef(false);
+  const shadowDiscRef = useRef<THREE.Mesh>(null);
+  const swimRippleGroupRef = useRef<THREE.Group>(null);
+  const swimRipple1Ref = useRef<THREE.Mesh>(null);
+  const swimRipple1MatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const swimRipple2Ref = useRef<THREE.Mesh>(null);
+  const swimRipple2MatRef = useRef<THREE.MeshBasicMaterial>(null);
   const downedBeaconRef = useRef<THREE.Group>(null);
   const downedRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const downedPulseRef = useRef<THREE.Mesh>(null);
@@ -271,9 +280,14 @@ export function WardenModel({
 
     const { body, head, armL, armR, weapon, legL, legR, bowHolder, bodyBaseY } = rig;
 
-    // Toggle sword vs bow visibility on Arm_R
-    if (weapon) weapon.visible = !input.usingBow;
-    bowHolder.visible = input.usingBow;
+    const isSwimming = Boolean(input.isSwimming) && input.state !== 'DEAD';
+
+    // Toggle sword vs bow visibility on Arm_R (completely hidden while swimming!)
+    if (weapon) weapon.visible = !input.usingBow && !isSwimming;
+    bowHolder.visible = input.usingBow && !isSwimming;
+    if (shadowDiscRef.current) {
+      shadowDiscRef.current.visible = !isSwimming;
+    }
 
     // Normalize Body.rotation.x right when exiting Dodge Roll so it settles cleanly back to 0 without unwinding
     if (wasDodgingRef.current && input.state !== 'DODGE' && body) {
@@ -298,6 +312,66 @@ export function WardenModel({
       if (armR) {
         armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, 0, 10, dt);
         armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.35, 10, dt);
+      }
+    } else if (isSwimming) {
+      // Swimming procedural animation: forward strokes when moving, gentle water-treading when idle
+      const isMovingInWater = input.speedRatio > 0.12;
+      if (isMovingInWater) {
+        swimPhaseRef.current += dt * (6.5 + Math.min(1.2, input.speedRatio) * 5.0);
+        const st = swimPhaseRef.current;
+        if (body) {
+          body.position.y = THREE.MathUtils.damp(
+            body.position.y,
+            bodyBaseY + Math.sin(st * 2.0) * 0.045,
+            12,
+            dt
+          );
+          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.46, 10, dt);
+          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, Math.sin(st) * 0.12, 10, dt);
+          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, Math.sin(st) * 0.14, 10, dt);
+        }
+        if (head) {
+          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.34, 10, dt);
+          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0, 10, dt);
+        }
+        if (armL) {
+          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.25 + Math.sin(st) * 0.85, 14, dt);
+          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.58 + Math.cos(st) * 0.34, 14, dt);
+        }
+        if (armR) {
+          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -1.25 - Math.sin(st) * 0.85, 14, dt);
+          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.58 + Math.cos(st) * 0.34, 14, dt);
+        }
+        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, 0.35 + Math.sin(st * 1.8) * 0.42, 14, dt);
+        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, 0.35 - Math.sin(st * 1.8) * 0.42, 14, dt);
+      } else {
+        swimPhaseRef.current += dt * 3.4;
+        const st = swimPhaseRef.current;
+        if (body) {
+          body.position.y = THREE.MathUtils.damp(
+            body.position.y,
+            bodyBaseY + Math.sin(st) * 0.055,
+            10,
+            dt
+          );
+          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.08, 10, dt);
+          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0, 10, dt);
+          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, Math.sin(st * 0.7) * 0.04, 10, dt);
+        }
+        if (head) {
+          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.05, 10, dt);
+          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0, 10, dt);
+        }
+        if (armL) {
+          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -0.32 + Math.sin(st) * 0.25, 10, dt);
+          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.65 + Math.cos(st) * 0.22, 10, dt);
+        }
+        if (armR) {
+          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -0.32 - Math.sin(st) * 0.25, 10, dt);
+          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.65 - Math.cos(st) * 0.22, 10, dt);
+        }
+        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(st) * 0.24, 10, dt);
+        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -Math.sin(st) * 0.24, 10, dt);
       }
     } else if (input.state === 'DODGE') {
       // 4. Dodge / Roll: rapid forward somersault 0 -> 2π around X on Body
@@ -449,7 +523,7 @@ export function WardenModel({
 
     // Torch attachment visibility & Flame flicker animation (zero allocations!)
     const torchStrength = input.torchActive ? Math.max(0, Math.min(1, input.torchStrength ?? 1)) : 0;
-    rig.torchHolder.visible = torchStrength > 0.01 && input.state !== 'DEAD';
+    rig.torchHolder.visible = torchStrength > 0.01 && input.state !== 'DEAD' && !isSwimming;
     if (rig.torchHolder.visible && rig.torchFlame) {
       const flickY = 1 + Math.sin(t * 16.5) * 0.16 + Math.cos(t * 25.0) * 0.08;
       const flickXZ = 1 + Math.cos(t * 14.0) * 0.1;
@@ -507,6 +581,30 @@ export function WardenModel({
       mat.emissiveIntensity = targetEmissiveIntensity;
     }
 
+    // Animate concentric water-surface ripple rings ONLY while swimming (zero cost otherwise)
+    if (swimRippleGroupRef.current) {
+      swimRippleGroupRef.current.visible = isSwimming;
+      if (isSwimming) {
+        const rate = input.speedRatio > 0.12 ? 1.15 : 0.62;
+        const p1 = (t * rate) % 1;
+        const p2 = (t * rate + 0.5) % 1;
+        if (swimRipple1Ref.current) {
+          const s1 = 0.85 + p1 * 1.45;
+          swimRipple1Ref.current.scale.set(s1, s1, 1);
+        }
+        if (swimRipple1MatRef.current) {
+          swimRipple1MatRef.current.opacity = (1 - p1) * 0.68;
+        }
+        if (swimRipple2Ref.current) {
+          const s2 = 0.85 + p2 * 1.45;
+          swimRipple2Ref.current.scale.set(s2, s2, 1);
+        }
+        if (swimRipple2MatRef.current) {
+          swimRipple2MatRef.current.opacity = (1 - p2) * 0.68;
+        }
+      }
+    }
+
     // Toggle & animate 3D Rescue Beacon Rings + Pillar ONLY when downed (zero cost otherwise)
     if (downedBeaconRef.current) {
       downedBeaconRef.current.visible = isDowned;
@@ -533,14 +631,50 @@ export function WardenModel({
 
   return (
     <group>
-      {/* Ground contact shadow disc */}
+      {/* Ground contact shadow disc (hidden while swimming in water) */}
       <mesh
+        ref={shadowDiscRef}
         position={[0, 0.04, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         geometry={SHARED_SHADOW_DISC_GEO}
       >
         <meshBasicMaterial color="#1a2e12" transparent opacity={0.35} />
       </mesh>
+
+      {/* Concentric water-surface ripple rings (visible only while swimming) */}
+      <group ref={swimRippleGroupRef} visible={false} position={[0, 0.64, 0]}>
+        <mesh
+          ref={swimRipple1Ref}
+          rotation={[-Math.PI / 2, 0, 0]}
+          geometry={SHARED_SWIM_RIPPLE_GEO}
+          renderOrder={3}
+        >
+          <meshBasicMaterial
+            ref={swimRipple1MatRef}
+            color="#e0f2fe"
+            transparent
+            opacity={0.62}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+        <mesh
+          ref={swimRipple2Ref}
+          position={[0, 0.005, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          geometry={SHARED_SWIM_RIPPLE_GEO}
+          renderOrder={3}
+        >
+          <meshBasicMaterial
+            ref={swimRipple2MatRef}
+            color="#bae6fd"
+            transparent
+            opacity={0.62}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
 
       {/* Blinking 3D SOS Rescue Beacon (visible only while DOWNED awaiting teammate revive) */}
       <group ref={downedBeaconRef} visible={false} position={[0, 0.36, 0]}>

@@ -1,0 +1,118 @@
+/**
+ * Zero-DOM Server-Side GLB (glTF 2.0 Binary) Header Inspector.
+ * Parses the JSON chunk directly in Node.js to validate structure and extract:
+ * - meshCount, triangleCount, nodeNames
+ * - all embedded AnimationClip names, durations (seconds), and channel counts
+ */
+
+import { MAX_MAP_ASSET_GLB_BYTES } from '../shared/mapAssetTypes.mjs';
+
+const GLB_MAGIC = 0x46546c67; // "glTF"
+const CHUNK_TYPE_JSON = 0x4e4f534a; // "JSON"
+
+function getAccessorMaxTime(gltf, accessorIndex) {
+  if (!Number.isInteger(accessorIndex)) return 0;
+  const acc = gltf.accessors?.[accessorIndex];
+  if (!acc) return 0;
+  if (Array.isArray(acc.max) && acc.max.length > 0 && Number.isFinite(Number(acc.max[0]))) {
+    return Math.max(0, Number(acc.max[0]));
+  }
+  return 0;
+}
+
+export function inspectGlbBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 20) {
+    return { ok: false, error: 'File .glb không hợp lệ hoặc bị rỗng.' };
+  }
+  if (buf.length > MAX_MAP_ASSET_GLB_BYTES) {
+    return {
+      ok: false,
+      error: `File .glb vượt quá giới hạn ${(MAX_MAP_ASSET_GLB_BYTES / (1024 * 1024)).toFixed(0)} MB.`,
+    };
+  }
+
+  const magic = buf.readUInt32LE(0);
+  const version = buf.readUInt32LE(4);
+  const declaredLength = buf.readUInt32LE(8);
+  if (magic !== GLB_MAGIC || version !== 2) {
+    return { ok: false, error: 'File không đúng định dạng glTF 2.0 Binary (.glb).' };
+  }
+  if (declaredLength > buf.length + 16) {
+    return { ok: false, error: 'Header .glb bị lỗi kích thước (file có thể bị cắt ngang).' };
+  }
+
+  const chunk0Length = buf.readUInt32LE(12);
+  const chunk0Type = buf.readUInt32LE(16);
+  if (chunk0Type !== CHUNK_TYPE_JSON || 20 + chunk0Length > buf.length) {
+    return { ok: false, error: 'Không tìm thấy JSON chunk hợp lệ trong file .glb.' };
+  }
+
+  let gltf;
+  try {
+    const jsonText = buf.subarray(20, 20 + chunk0Length).toString('utf8').replace(/\0+$/, '').trim();
+    gltf = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: 'Không thể giải mã JSON metadata bên trong file .glb.' };
+  }
+
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const accessors = Array.isArray(gltf.accessors) ? gltf.accessors : [];
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const animationsRaw = Array.isArray(gltf.animations) ? gltf.animations : [];
+
+  let triangleCount = 0;
+  for (const mesh of meshes) {
+    const primitives = Array.isArray(mesh?.primitives) ? mesh.primitives : [];
+    for (const prim of primitives) {
+      const mode = prim?.mode ?? 4; // 4 = TRIANGLES
+      if (mode !== 4 && mode !== 5 && mode !== 6) continue;
+      if (Number.isInteger(prim.indices) && accessors[prim.indices]) {
+        const count = Number(accessors[prim.indices].count || 0);
+        triangleCount += mode === 4 ? Math.floor(count / 3) : Math.max(0, count - 2);
+      } else if (Number.isInteger(prim?.attributes?.POSITION) && accessors[prim.attributes.POSITION]) {
+        const count = Number(accessors[prim.attributes.POSITION].count || 0);
+        triangleCount += mode === 4 ? Math.floor(count / 3) : Math.max(0, count - 2);
+      }
+    }
+  }
+
+  const nodeNames = [];
+  for (let i = 0; i < nodes.length && nodeNames.length < 64; i++) {
+    const n = nodes[i]?.name;
+    if (typeof n === 'string' && n.trim()) {
+      nodeNames.push(n.trim().slice(0, 64));
+    }
+  }
+
+  const animations = [];
+  for (let i = 0; i < animationsRaw.length && animations.length < 64; i++) {
+    const anim = animationsRaw[i];
+    const name =
+      typeof anim?.name === 'string' && anim.name.trim()
+        ? anim.name.trim().slice(0, 80)
+        : `Clip_${i + 1}`;
+    const samplers = Array.isArray(anim?.samplers) ? anim.samplers : [];
+    const channels = Array.isArray(anim?.channels) ? anim.channels : [];
+    let maxDur = 0;
+    for (const smp of samplers) {
+      const dur = getAccessorMaxTime(gltf, smp?.input);
+      if (dur > maxDur) maxDur = dur;
+    }
+    animations.push({
+      name,
+      durationSec: Math.round(maxDur * 100) / 100,
+      channelCount: channels.length,
+    });
+  }
+
+  return {
+    ok: true,
+    meta: {
+      meshCount: meshes.length,
+      triangleCount,
+      nodeNames,
+      animations,
+      sizeBytes: buf.length,
+    },
+  };
+}

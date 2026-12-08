@@ -33,13 +33,21 @@ import {
   WorldRiverConfig,
 } from '../../../shared/worldRegions.mjs';
 import {
+  fetchAdminMapAssets,
   fetchAdminWorldRegions,
   resetAdminWorldRegions,
   saveAdminWorldRegions,
 } from '../../net/adminClient';
+import {
+  ASSET_BEHAVIOR_META,
+  buildDefaultAssetSpawnsFromWeights,
+  MapAssetDefinition,
+  RegionAssetSpawnRule,
+} from '../../../shared/mapAssetTypes.mjs';
 import { applyLiveWorldRegions } from '../../data/worldRegionsStore';
 import { bakeWorldBiomeAssets } from '../../utils/biomeTextureBaker';
 import { AdminNumericInput } from './AdminNumericInput';
+import { FieldHelpLabel } from './FieldHelpLabel';
 
 type InspectorTab = 'REGION' | 'BOUNDS' | 'WATER';
 type DragMode =
@@ -69,6 +77,12 @@ export function AdminWorldMapTab({
   const [selectedLakeId, setSelectedLakeId] = useState<string>('quiet_bay');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('REGION');
 
+  // Dynamic Map Asset Library integration
+  const [mapAssets, setMapAssets] = useState<MapAssetDefinition[]>([]);
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [assetPickerQuery, setAssetPickerQuery] = useState('');
+  const [placingRuleId, setPlacingRuleId] = useState<string | null>(null);
+
   const [zoom, setZoom] = useState(1.0);
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
@@ -82,13 +96,19 @@ export function AdminWorldMapTab({
 
   const halfSize = draft.worldBounds.soloHalfSize;
 
-  // Load persisted config on mount
+  // Load persisted config + Map Asset Library on mount
   useEffect(() => {
     let active = true;
     (async () => {
       setLoading(true);
-      const res = await fetchAdminWorldRegions();
+      const [res, assetsRes] = await Promise.all([
+        fetchAdminWorldRegions(),
+        fetchAdminMapAssets(),
+      ]);
       if (!active) return;
+      if (assetsRes?.ok && Array.isArray(assetsRes.assets)) {
+        setMapAssets(assetsRes.assets);
+      }
       if (res?.ok && res.config) {
         const clean = sanitizeWorldRegionsConfig(res.config);
         setDraft(clean);
@@ -103,6 +123,12 @@ export function AdminWorldMapTab({
       active = false;
     };
   }, []);
+
+  const mapAssetsById = useMemo(() => {
+    const m: Record<string, MapAssetDefinition> = {};
+    for (const a of mapAssets) m[a.id] = a;
+    return m;
+  }, [mapAssets]);
 
   const commitDraft = useCallback(
     (updater: (prev: WorldRegionsConfig) => WorldRegionsConfig, recordHistory = true) => {
@@ -366,6 +392,26 @@ export function AdminWorldMapTab({
         ctx.stroke();
       }
     }
+
+    // Draw FIXED_PLACEMENTS asset pins for selected region
+    if (selectedRegion && Array.isArray(selectedRegion.assetSpawns)) {
+      for (const rule of selectedRegion.assetSpawns) {
+        if (!rule.enabled || rule.placementMode !== 'FIXED_PLACEMENTS') continue;
+        const asset = mapAssetsById[rule.assetId];
+        const color = asset ? ASSET_BEHAVIOR_META[asset.behaviorType]?.badgeColor || '#f59e0b' : '#f59e0b';
+        const isPlacingThis = placingRuleId === rule.id;
+        for (const pt of rule.fixedPoints) {
+          const [px, pz] = worldToCanvas(pt.x, pt.z);
+          ctx.beginPath();
+          ctx.arc(px, pz, isPlacingThis ? 6.5 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.strokeStyle = isPlacingThis ? '#ffffff' : '#0f172a';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+    }
   }, [
     previewBaked,
     draft,
@@ -378,6 +424,8 @@ export function AdminWorldMapTab({
     selectedLakeId,
     inspectorTab,
     worldToCanvas,
+    mapAssetsById,
+    placingRuleId,
   ]);
 
   const getPointerCoords = (e: ReactPointerEvent<HTMLCanvasElement>): [number, number] => {
@@ -391,6 +439,26 @@ export function AdminWorldMapTab({
     e.currentTarget.setPointerCapture(e.pointerId);
     const [cx, cz] = getPointerCoords(e);
     const [wx, wz] = canvasToWorld(cx, cz);
+
+    // Click-to-place FIXED_PLACEMENTS pin mode
+    if (placingRuleId && selectedRegion) {
+      commitDraft((prev) => {
+        const reg = prev.regions.find((r) => r.id === selectedRegion.id);
+        const rule = reg?.assetSpawns?.find((s) => s.id === placingRuleId);
+        if (rule) {
+          rule.fixedPoints.push({
+            x: Number(wx.toFixed(1)),
+            z: Number(wz.toFixed(1)),
+            rotationYDeg: 0,
+            scale: 1.0,
+          });
+          rule.targetCount = rule.fixedPoints.length;
+        }
+        return prev;
+      });
+      onToast('ok', `Đã chấm vị trí (${wx.toFixed(1)}, ${wz.toFixed(1)}) trên bản đồ.`);
+      return;
+    }
 
     if (inspectorTab === 'WATER') {
       // Check river control points first
@@ -619,6 +687,7 @@ export function AdminWorldMapTab({
           fogDensityMult: 1.0,
         },
         propWeights: { ...DEFAULT_PROP_WEIGHTS },
+        assetSpawns: buildDefaultAssetSpawnsFromWeights(DEFAULT_PROP_WEIGHTS, { width: 170, height: 150 }),
       });
       return prev;
     });
@@ -1268,44 +1337,337 @@ export function AdminWorldMapTab({
                   </div>
                 </div>
 
-                {/* Prop Density Weights */}
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
-                  <div className="font-semibold text-amber-300">Mật Độ Cảnh Quan & Tài Nguyên (0 – 3×)</div>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-2">
-                    {(
-                      [
-                        ['pineTree', 'Cây Thông / Trúc'],
-                        ['oakTree', 'Cây Sồi / Anh Đào'],
-                        ['rock', 'Đá Tảng'],
-                        ['mushroom', 'Cụm Nấm'],
-                        ['flowerBush', 'Bụi Hoa Dại'],
-                        ['ruinArch', 'Cổng Tàn Tích'],
-                        ['stealthBush', 'Bụi Ẩn Nấp'],
-                        ['mudPuddle', 'Vũng Bùn'],
-                      ] as const
-                    ).map(([k, label]) => (
-                      <label key={k} className="space-y-0.5">
-                        <div className="flex justify-between text-slate-300">
-                          <span>{label}</span>
-                          <span className="font-mono text-amber-300">
-                            {selectedRegion.propWeights[k].toFixed(1)}×
-                          </span>
+                {/* Dynamic Region Asset Spawns from Map Asset Library */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-amber-300">
+                        Asset trong Vùng ({selectedRegion.assetSpawns?.length || 0} loại)
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Thêm, bớt, xóa, sửa số lượng hoặc chấm tọa độ cố định từ Kho Asset.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAssetPickerOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/60 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/30"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Thêm Asset từ Kho
+                    </button>
+                  </div>
+
+                  {placingRuleId && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] text-cyan-200">
+                      <span>
+                        Đang ở chế độ <strong>Chấm vị trí trên bản đồ 2D</strong> — hãy click vào bản đồ bên trái để đặt asset!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPlacingRuleId(null)}
+                        className="rounded bg-cyan-500/30 px-2 py-0.5 font-bold text-white hover:bg-cyan-500/50"
+                      >
+                        Xong
+                      </button>
+                    </div>
+                  )}
+
+                  {assetPickerOpen && (
+                    <div className="rounded-xl border border-amber-500/40 bg-slate-900/95 p-2.5 space-y-2">
+                      <input
+                        type="text"
+                        value={assetPickerQuery}
+                        onChange={(e) => setAssetPickerQuery(e.target.value)}
+                        placeholder="Tìm asset trong kho theo tên hoặc loại..."
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-400"
+                      />
+                      <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+                        {mapAssets
+                          .filter((a) => {
+                            const q = assetPickerQuery.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              a.name.vi.toLowerCase().includes(q) ||
+                              a.name.en.toLowerCase().includes(q) ||
+                              ASSET_BEHAVIOR_META[a.behaviorType].name.vi.toLowerCase().includes(q)
+                            );
+                          })
+                          .map((asset) => {
+                            const bMeta = ASSET_BEHAVIOR_META[asset.behaviorType];
+                            return (
+                              <button
+                                key={asset.id}
+                                type="button"
+                                onClick={() => {
+                                  const isStation =
+                                    asset.behaviorType === 'SHOP_FORGE' ||
+                                    asset.behaviorType === 'PORTAL_WAYPOINT' ||
+                                    asset.behaviorType === 'HEAL_REST';
+                                  const newRule: RegionAssetSpawnRule = {
+                                    id: `spawn_${asset.id}_${Date.now().toString(36).slice(-4)}`,
+                                    assetId: asset.id,
+                                    enabled: true,
+                                    placementMode: isStation ? 'FIXED_PLACEMENTS' : 'PROCEDURAL_REGION',
+                                    targetCount: isStation ? 1 : 12,
+                                    minSpacing: asset.placement.defaultMinSpacing || 6,
+                                    scaleMin: asset.transform.scaleMin || 0.85,
+                                    scaleMax: asset.transform.scaleMax || 1.25,
+                                    randomRotationY: asset.transform.randomRotationY !== false,
+                                    fixedPoints: isStation
+                                      ? [
+                                          {
+                                            x: Number(selectedRegion.centerX.toFixed(1)),
+                                            z: Number(selectedRegion.centerZ.toFixed(1)),
+                                            rotationYDeg: 0,
+                                            scale: 1.0,
+                                          },
+                                        ]
+                                      : [],
+                                  };
+                                  updateSelectedRegion((r) => {
+                                    if (!Array.isArray(r.assetSpawns)) r.assetSpawns = [];
+                                    r.assetSpawns.unshift(newRule);
+                                  });
+                                  setAssetPickerOpen(false);
+                                  setAssetPickerQuery('');
+                                  onToast('ok', `Đã thêm "${asset.name.vi}" vào vùng ${selectedRegion.name.vi}.`);
+                                }}
+                                className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1.5 text-left hover:border-amber-400/60"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-slate-100 truncate">
+                                    {asset.name.vi}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 truncate">
+                                    {bMeta.name.vi}
+                                  </div>
+                                </div>
+                                <span
+                                  className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold text-slate-950"
+                                  style={{ backgroundColor: bMeta.badgeColor }}
+                                >
+                                  + Thêm
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                    {(selectedRegion.assetSpawns || []).length === 0 && (
+                      <div className="rounded-lg border border-dashed border-slate-800 py-5 text-center text-xs text-slate-400">
+                        Chưa có asset nào trong vùng này. Bấm &ldquo;+ Thêm Asset từ Kho&rdquo; để bắt đầu.
+                      </div>
+                    )}
+
+                    {(selectedRegion.assetSpawns || []).map((rule) => {
+                      const asset = mapAssetsById[rule.assetId];
+                      const bMeta = asset ? ASSET_BEHAVIOR_META[asset.behaviorType] : null;
+                      const isPlacingThis = placingRuleId === rule.id;
+
+                      return (
+                        <div
+                          key={rule.id}
+                          className={`rounded-xl border p-2.5 space-y-2 ${
+                            rule.enabled
+                              ? 'border-slate-700/90 bg-slate-900/75'
+                              : 'border-slate-800 bg-slate-950/40 opacity-60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                onChange={(e) =>
+                                  updateSelectedRegion((r) => {
+                                    const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                    if (item) item.enabled = e.target.checked;
+                                  })
+                                }
+                                className="accent-amber-400"
+                              />
+                              <span className="text-xs font-bold text-slate-100 truncate">
+                                {asset ? asset.name.vi : rule.assetId}
+                              </span>
+                              {bMeta && (
+                                <span
+                                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold text-slate-950"
+                                  style={{ backgroundColor: bMeta.badgeColor }}
+                                >
+                                  {bMeta.name.vi.split('/')[0].trim()}
+                                </span>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (placingRuleId === rule.id) setPlacingRuleId(null);
+                                updateSelectedRegion((r) => {
+                                  r.assetSpawns = r.assetSpawns.filter((s) => s.id !== rule.id);
+                                });
+                              }}
+                              title="Xóa asset này khỏi vùng"
+                              className="rounded-lg p-1 text-rose-400 hover:bg-rose-500/20"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div className="col-span-2 space-y-1">
+                              <FieldHelpLabel
+                                label="Chế độ đặt"
+                                helpKey="placementMode"
+                                showInlineHint={false}
+                              />
+                              <select
+                                value={rule.placementMode}
+                                onChange={(e) => {
+                                  const nextMode = e.target.value as 'PROCEDURAL_REGION' | 'FIXED_PLACEMENTS';
+                                  if (nextMode !== 'FIXED_PLACEMENTS' && placingRuleId === rule.id) {
+                                    setPlacingRuleId(null);
+                                  }
+                                  updateSelectedRegion((r) => {
+                                    const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                    if (item) item.placementMode = nextMode;
+                                  });
+                                }}
+                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
+                              >
+                                <option value="PROCEDURAL_REGION">Rải tự động trong vùng (theo số lượng)</option>
+                                <option value="FIXED_PLACEMENTS">Đặt tọa độ cố định trên bản đồ 2D</option>
+                              </select>
+                            </div>
+
+                            {rule.placementMode === 'PROCEDURAL_REGION' ? (
+                              <>
+                                <div className="space-y-1">
+                                  <FieldHelpLabel label="Số lượng" helpKey="targetCount" showInlineHint={false} />
+                                  <AdminNumericInput
+                                    value={rule.targetCount}
+                                    min={0}
+                                    max={400}
+                                    step={1}
+                                    onChange={(v) =>
+                                      updateSelectedRegion((r) => {
+                                        const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                        if (item) item.targetCount = Math.round(v);
+                                      })
+                                    }
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <FieldHelpLabel
+                                    label="Khoảng cách (m)"
+                                    helpKey="defaultMinSpacing"
+                                    showInlineHint={false}
+                                  />
+                                  <AdminNumericInput
+                                    value={rule.minSpacing}
+                                    min={0.5}
+                                    max={120}
+                                    step={0.5}
+                                    onChange={(v) =>
+                                      updateSelectedRegion((r) => {
+                                        const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                        if (item) item.minSpacing = v;
+                                      })
+                                    }
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <FieldHelpLabel label="Scale Min" helpKey="scaleRange" showInlineHint={false} />
+                                  <AdminNumericInput
+                                    value={rule.scaleMin}
+                                    min={0.1}
+                                    max={8}
+                                    step={0.05}
+                                    onChange={(v) =>
+                                      updateSelectedRegion((r) => {
+                                        const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                        if (item) {
+                                          item.scaleMin = v;
+                                          item.scaleMax = Math.max(v, item.scaleMax);
+                                        }
+                                      })
+                                    }
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <FieldHelpLabel label="Scale Max" helpKey="scaleRange" showInlineHint={false} />
+                                  <AdminNumericInput
+                                    value={rule.scaleMax}
+                                    min={rule.scaleMin}
+                                    max={8}
+                                    step={0.05}
+                                    onChange={(v) =>
+                                      updateSelectedRegion((r) => {
+                                        const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                        if (item) item.scaleMax = v;
+                                      })
+                                    }
+                                  />
+                                </div>
+                              </>
+                            ) : (
+                              <div className="col-span-2 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] text-slate-300">
+                                    Điểm cố định: <strong className="text-amber-300">{rule.fixedPoints.length}</strong>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPlacingRuleId(isPlacingThis ? null : rule.id)}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                                      isPlacingThis
+                                        ? 'border-cyan-400 bg-cyan-500/30 text-white'
+                                        : 'border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                                    }`}
+                                  >
+                                    <MapPin className="w-3 h-3" />
+                                    {isPlacingThis ? 'Đang chấm... (Click Map)' : 'Chấm vị trí trên Map 2D'}
+                                  </button>
+                                </div>
+                                {rule.fixedPoints.length > 0 && (
+                                  <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
+                                    {rule.fixedPoints.map((pt, pIdx) => (
+                                      <div
+                                        key={pIdx}
+                                        className="flex items-center justify-between gap-1.5 rounded bg-slate-950/80 px-2 py-1 text-[10px] font-mono text-slate-300"
+                                      >
+                                        <span>
+                                          #{pIdx + 1}: ({pt.x}, {pt.z}) • {pt.scale}×
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateSelectedRegion((r) => {
+                                              const item = r.assetSpawns.find((s) => s.id === rule.id);
+                                              if (item) {
+                                                item.fixedPoints = item.fixedPoints.filter((_, idx) => idx !== pIdx);
+                                                item.targetCount = item.fixedPoints.length;
+                                              }
+                                            })
+                                          }
+                                          className="text-rose-400 hover:text-rose-300"
+                                        >
+                                          Xóa
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={3}
-                          step={0.1}
-                          value={selectedRegion.propWeights[k]}
-                          onChange={(e) =>
-                            updateSelectedRegion((r) => {
-                              r.propWeights[k] = Number(e.target.value);
-                            })
-                          }
-                          className="w-full accent-amber-400"
-                        />
-                      </label>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 

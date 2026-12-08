@@ -18,13 +18,18 @@ import {
   adminUploadAssetSkin,
   closeDatabase,
   deleteClosedRoomFromDb,
+  deleteMapAsset,
   deletePlayerOpenWorldSave,
   getActiveAssetManifest,
+  getActiveMapAssets,
+  getActiveMapAssetsVersion,
   getActiveWorldRegions,
   getActiveWorldRegionsVersion,
+  getAssetBlobBySha256,
   getAssetSkinBinary,
   getDbStatus,
   getLeaderboard,
+  getMapAssetStorageStats,
   getPlayerOpenWorldSave,
   getPlayerOpenWorldSaves,
   getPlayerProfile,
@@ -35,6 +40,7 @@ import {
   loginAdmin,
   loginUser,
   logoutSession,
+  pruneOrphanAssetBlobs,
   queueChatLog,
   recordCompletedMatch,
   registerUser,
@@ -43,13 +49,17 @@ import {
   sanitizeProfileId,
   savePersistedGameConfig,
   savePersistedWorldRegions,
+  storeMapAssetGlbBlob,
   upsertActiveRoom,
+  upsertMapAsset,
   upsertPlayerOpenWorldSave,
   upsertPlayerProfile,
 } from './db.mjs';
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
 import { DEFAULT_WORLD_REGIONS_CONFIG } from '../shared/worldRegions.mjs';
+import { MAX_MAP_ASSET_GLB_BYTES } from '../shared/mapAssetTypes.mjs';
 import { MAX_GLB_UPLOAD_BYTES } from './assetCatalog.mjs';
+import { GLTF_TEMPLATE_PRESETS, generateGltfTemplate } from './gltfTemplateGenerator.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -512,6 +522,19 @@ export function startMultiplayerServer(port = PORT) {
     }
   }
 
+  function broadcastMapAssetsToAll(assets = getActiveMapAssets(), version = getActiveMapAssetsVersion()) {
+    const raw = JSON.stringify({ type: 'MAP_ASSETS_UPDATED', assets, version });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   async function requireAdmin(req, res) {
     const token = extractBearerToken(req);
     if (!token) {
@@ -918,6 +941,45 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/map-assets' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        assets: getActiveMapAssets(),
+        version: getActiveMapAssetsVersion(),
+      });
+      return;
+    }
+
+    const blobShaMatch = pathname.match(/^\/api\/blobs\/([a-f0-9]{64})$/);
+    if (blobShaMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const sha = blobShaMatch[1];
+      const blob = await getAssetBlobBySha256(sha);
+      if (!blob) {
+        sendHttpJson(res, 404, { ok: false, error: 'Asset blob not found.' });
+        return;
+      }
+      const etag = `"${sha}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': blob.mimeType || 'model/gltf-binary',
+        'Content-Length': blob.buffer.length,
+        ETag: etag,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(blob.buffer);
+      return;
+    }
+
     const assetBinaryMatch = pathname.match(/^\/api\/assets\/v\/(\d+)\.glb$/);
     if (assetBinaryMatch && (req.method === 'GET' || req.method === 'HEAD')) {
       const versionId = Number(assetBinaryMatch[1]);
@@ -1184,6 +1246,109 @@ export function startMultiplayerServer(port = PORT) {
         broadcastWorldRegionsToAll(result.config, result.version);
       }
       sendHttpJson(res, result.ok ? 200 : 500, result);
+      return;
+    }
+
+    // 0c-ter. Admin Map Asset Library & .gltf Template Exporter (/api/admin/map-assets*, /api/admin/templates/*)
+    const templateMatch = pathname.match(/^\/api\/admin\/templates\/([a-z0-9_]+)\.gltf$/);
+    if (templateMatch && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const preset = templateMatch[1];
+      const { filename, json } = generateGltfTemplate(preset);
+      const buf = Buffer.from(json, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'model/gltf+json; charset=utf-8',
+        'Content-Length': buf.length,
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(buf);
+      return;
+    }
+
+    if (pathname === '/api/admin/map-assets' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const storage = await getMapAssetStorageStats();
+      sendHttpJson(res, 200, {
+        ok: true,
+        assets: getActiveMapAssets(),
+        version: getActiveMapAssetsVersion(),
+        storage,
+        templates: GLTF_TEMPLATE_PRESETS,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/map-assets/upload-glb' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_MAP_ASSET_GLB_BYTES + 1024);
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'model.glb'));
+        const result = await storeMapAssetGlbBlob(buffer, rawName);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/map-assets' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const result = await upsertMapAsset(
+          body.asset ?? body,
+          admin.username || admin.displayName || 'admin'
+        );
+        if (result.ok) {
+          broadcastMapAssetsToAll(result.assets, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminMapAssetIdMatch = pathname.match(/^\/api\/admin\/map-assets\/([a-z0-9_-]+)$/);
+    if (adminMapAssetIdMatch && req.method === 'PUT') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const payload = { ...(body.asset ?? body), id: adminMapAssetIdMatch[1] };
+        const result = await upsertMapAsset(payload, admin.username || admin.displayName || 'admin');
+        if (result.ok) {
+          broadcastMapAssetsToAll(result.assets, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (adminMapAssetIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await deleteMapAsset(adminMapAssetIdMatch[1]);
+      if (result.ok) {
+        broadcastMapAssetsToAll(result.assets, result.version);
+      }
+      sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/blobs/prune' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await pruneOrphanAssetBlobs();
+      const storage = await getMapAssetStorageStats();
+      sendHttpJson(res, result.ok ? 200 : 500, { ...result, storage });
       return;
     }
 

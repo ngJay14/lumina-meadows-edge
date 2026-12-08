@@ -18,6 +18,11 @@ import {
   sanitizeWorldRegionsConfig,
   validateWorldRegionsConfig,
 } from '../shared/worldRegions.mjs';
+import {
+  DEFAULT_SEED_MAP_ASSETS,
+  sanitizeMapAssetInput,
+} from './mapAssets.mjs';
+import { inspectGlbBuffer } from './glbInspector.mjs';
 
 const { Pool, Client } = pg;
 
@@ -247,6 +252,39 @@ CREATE TABLE IF NOT EXISTS world_map_configs (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS asset_blobs (
+  sha256 TEXT PRIMARY KEY,
+  mime_type TEXT NOT NULL DEFAULT 'model/gltf-binary',
+  byte_size INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 5242880),
+  filename TEXT NOT NULL DEFAULT 'model.glb',
+  data BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS map_assets (
+  id TEXT PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  name_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  description_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  lore_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  behavior_type TEXT NOT NULL DEFAULT 'DECORATIVE_SOLID',
+  tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  default_model_path TEXT NOT NULL DEFAULT '/models/prop_rock.glb',
+  blob_sha256 TEXT REFERENCES asset_blobs(sha256) ON DELETE SET NULL,
+  model_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  transform_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  animation_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  collider_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  placement_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  behavior_config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_builtin BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_map_assets_behavior_type ON map_assets (behavior_type);
+CREATE INDEX IF NOT EXISTS idx_map_assets_blob_sha256 ON map_assets (blob_sha256) WHERE blob_sha256 IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES players(profile_id) ON DELETE CASCADE,
@@ -362,6 +400,7 @@ export async function initDatabase() {
     await ensureAdminAccount();
     await loadPersistedGameConfig();
     await loadPersistedWorldRegions();
+    await seedAndLoadMapAssets();
     await loadActiveAssetManifest();
 
     if (!chatFlushTimer) {
@@ -2284,6 +2323,405 @@ export async function deletePlayerOpenWorldSave(profileId, mode = 'SOLO') {
   } catch (err) {
     console.warn('[Lumina DB] deletePlayerOpenWorldSave failed:', err.message);
     return { ok: false, error: 'Không thể xóa tiến trình đã lưu.' };
+  }
+}
+
+// =============================================================================
+// MAP ASSET LIBRARY & HARDENED SHA-256 BLOB STORAGE (32MB Server LRU)
+// =============================================================================
+
+const BLOB_LRU_MAX_BYTES = 32 * 1024 * 1024;
+const blobLruMap = new Map(); // sha256 -> { buffer, mimeType, filename, byteSize }
+let blobLruCurrentBytes = 0;
+
+let activeMapAssetsList = DEFAULT_SEED_MAP_ASSETS.map((a) => ({
+  ...a,
+  modelUrl: a.blobSha256 ? `/api/blobs/${a.blobSha256}` : a.defaultModelPath,
+}));
+let activeMapAssetsVersion = 1;
+
+function putBlobInLru(sha256, entry) {
+  if (!entry?.buffer) return;
+  if (blobLruMap.has(sha256)) {
+    const old = blobLruMap.get(sha256);
+    blobLruCurrentBytes -= old.byteSize;
+    blobLruMap.delete(sha256);
+  }
+  while (blobLruCurrentBytes + entry.byteSize > BLOB_LRU_MAX_BYTES && blobLruMap.size > 0) {
+    const oldestKey = blobLruMap.keys().next().value;
+    const oldestVal = blobLruMap.get(oldestKey);
+    blobLruCurrentBytes -= oldestVal.byteSize;
+    blobLruMap.delete(oldestKey);
+  }
+  blobLruMap.set(sha256, entry);
+  blobLruCurrentBytes += entry.byteSize;
+}
+
+function getBlobFromLru(sha256) {
+  const entry = blobLruMap.get(sha256);
+  if (!entry) return null;
+  // Refresh LRU order
+  blobLruMap.delete(sha256);
+  blobLruMap.set(sha256, entry);
+  return entry;
+}
+
+function mapAssetRowToDto(row) {
+  const raw = {
+    id: row.id,
+    slug: row.slug,
+    name: row.name_i18n,
+    description: row.description_i18n,
+    lore: row.lore_i18n,
+    behaviorType: row.behavior_type,
+    tags: row.tags,
+    defaultModelPath: row.default_model_path,
+    blobSha256: row.blob_sha256 || null,
+    modelMeta: row.model_meta_json,
+    transform: row.transform_json,
+    animation: row.animation_json,
+    collider: row.collider_json,
+    placement: row.placement_json,
+    behaviorConfig: row.behavior_config_json,
+    isBuiltin: Boolean(row.is_builtin),
+  };
+  const clean = sanitizeMapAssetInput(raw, { id: row.id, isBuiltin: Boolean(row.is_builtin) });
+  return {
+    ...clean,
+    updatedBy: row.updated_by || null,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  };
+}
+
+export function getActiveMapAssets() {
+  return activeMapAssetsList;
+}
+
+export function getActiveMapAssetsVersion() {
+  return activeMapAssetsVersion;
+}
+
+export async function seedAndLoadMapAssets() {
+  if (!dbReady || !pool) return activeMapAssetsList;
+  try {
+    for (const seed of DEFAULT_SEED_MAP_ASSETS) {
+      await pool.query(
+        `INSERT INTO map_assets (
+           id, slug, name_i18n, description_i18n, lore_i18n,
+           behavior_type, tags, default_model_path, blob_sha256,
+           model_meta_json, transform_json, animation_json,
+           collider_json, placement_json, behavior_config_json,
+           is_builtin, updated_by, updated_at
+         )
+         VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7::jsonb,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,TRUE,'system',NOW())
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          seed.id,
+          seed.slug,
+          JSON.stringify(seed.name),
+          JSON.stringify(seed.description),
+          JSON.stringify(seed.lore),
+          seed.behaviorType,
+          JSON.stringify(seed.tags),
+          seed.defaultModelPath,
+          seed.blobSha256,
+          JSON.stringify(seed.modelMeta),
+          JSON.stringify(seed.transform),
+          JSON.stringify(seed.animation),
+          JSON.stringify(seed.collider),
+          JSON.stringify(seed.placement),
+          JSON.stringify(seed.behaviorConfig),
+        ]
+      );
+    }
+    const res = await pool.query(
+      `SELECT id, slug, name_i18n, description_i18n, lore_i18n,
+              behavior_type, tags, default_model_path, blob_sha256,
+              model_meta_json, transform_json, animation_json,
+              collider_json, placement_json, behavior_config_json,
+              is_builtin, updated_by, updated_at
+       FROM map_assets
+       ORDER BY is_builtin DESC, updated_at DESC, id ASC`
+    );
+    activeMapAssetsList = res.rows.map(mapAssetRowToDto);
+    activeMapAssetsVersion += 1;
+    return activeMapAssetsList;
+  } catch (err) {
+    console.warn('[Lumina DB] seedAndLoadMapAssets failed:', err.message);
+    return activeMapAssetsList;
+  }
+}
+
+export async function storeMapAssetGlbBlob(buffer, filename = 'model.glb') {
+  const inspected = inspectGlbBuffer(buffer);
+  if (!inspected.ok) {
+    return { ok: false, error: inspected.error };
+  }
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const cleanFilename = String(filename || 'model.glb')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 100);
+  const modelMeta = {
+    ...inspected.meta,
+    filename: cleanFilename,
+  };
+
+  putBlobInLru(sha256, {
+    buffer,
+    mimeType: 'model/gltf-binary',
+    filename: cleanFilename,
+    byteSize: buffer.length,
+  });
+
+  if (dbReady && pool) {
+    try {
+      await pool.query(
+        `INSERT INTO asset_blobs (sha256, mime_type, byte_size, filename, data)
+         VALUES ($1, 'model/gltf-binary', $2, $3, $4)
+         ON CONFLICT (sha256) DO NOTHING`,
+        [sha256, buffer.length, cleanFilename, buffer]
+      );
+    } catch (err) {
+      console.warn('[Lumina DB] storeMapAssetGlbBlob failed:', err.message);
+      return { ok: false, error: 'Không thể lưu file .glb vào database.' };
+    }
+  }
+
+  return {
+    ok: true,
+    sha256,
+    url: `/api/blobs/${sha256}`,
+    byteSize: buffer.length,
+    filename: cleanFilename,
+    modelMeta,
+  };
+}
+
+export async function getAssetBlobBySha256(sha256) {
+  if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  const cached = getBlobFromLru(sha256);
+  if (cached) return cached;
+  if (!dbReady || !pool) return null;
+  try {
+    const res = await pool.query(
+      `SELECT sha256, mime_type, byte_size, filename, data
+       FROM asset_blobs
+       WHERE sha256 = $1
+       LIMIT 1`,
+      [sha256]
+    );
+    if (res.rowCount === 0) return null;
+    const row = res.rows[0];
+    const entry = {
+      buffer: row.data,
+      mimeType: row.mime_type || 'model/gltf-binary',
+      filename: row.filename || 'model.glb',
+      byteSize: Number(row.byte_size || row.data?.length || 0),
+    };
+    putBlobInLru(sha256, entry);
+    return entry;
+  } catch (err) {
+    console.warn('[Lumina DB] getAssetBlobBySha256 failed:', err.message);
+    return null;
+  }
+}
+
+export async function getMapAssetStorageStats() {
+  if (!dbReady || !pool) {
+    let bytes = 0;
+    for (const v of blobLruMap.values()) bytes += v.byteSize;
+    return {
+      totalBlobs: blobLruMap.size,
+      totalBytes: bytes,
+      orphanBlobs: 0,
+      dbConnected: false,
+    };
+  }
+  try {
+    const res = await pool.query(`
+      SELECT
+        COUNT(*)::int AS total_blobs,
+        COALESCE(SUM(byte_size), 0)::bigint AS total_bytes,
+        COUNT(*) FILTER (
+          WHERE NOT EXISTS (
+            SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
+          )
+        )::int AS orphan_blobs
+      FROM asset_blobs
+    `);
+    const row = res.rows[0] || {};
+    return {
+      totalBlobs: Number(row.total_blobs || 0),
+      totalBytes: Number(row.total_bytes || 0),
+      orphanBlobs: Number(row.orphan_blobs || 0),
+      dbConnected: true,
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] getMapAssetStorageStats failed:', err.message);
+    return { totalBlobs: 0, totalBytes: 0, orphanBlobs: 0, dbConnected: false };
+  }
+}
+
+export async function upsertMapAsset(rawInput, adminName = 'admin') {
+  const existing = activeMapAssetsList.find(
+    (a) => a.id === rawInput?.id || (rawInput?.slug && a.slug === String(rawInput.slug).trim().toLowerCase())
+  );
+  const clean = sanitizeMapAssetInput(rawInput, existing || null);
+
+  if (dbReady && pool) {
+    try {
+      // Check slug collision with a different ID
+      const slugCheck = await pool.query(
+        `SELECT id FROM map_assets WHERE slug = $1 AND id <> $2 LIMIT 1`,
+        [clean.slug, clean.id]
+      );
+      if (slugCheck.rowCount > 0) {
+        return { ok: false, error: `Mã slug "${clean.slug}" đã tồn tại ở asset khác.` };
+      }
+
+      const res = await pool.query(
+        `INSERT INTO map_assets (
+           id, slug, name_i18n, description_i18n, lore_i18n,
+           behavior_type, tags, default_model_path, blob_sha256,
+           model_meta_json, transform_json, animation_json,
+           collider_json, placement_json, behavior_config_json,
+           is_builtin, updated_by, updated_at
+         )
+         VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7::jsonb,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,$16,$17,NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           name_i18n = EXCLUDED.name_i18n,
+           description_i18n = EXCLUDED.description_i18n,
+           lore_i18n = EXCLUDED.lore_i18n,
+           behavior_type = EXCLUDED.behavior_type,
+           tags = EXCLUDED.tags,
+           default_model_path = EXCLUDED.default_model_path,
+           blob_sha256 = EXCLUDED.blob_sha256,
+           model_meta_json = EXCLUDED.model_meta_json,
+           transform_json = EXCLUDED.transform_json,
+           animation_json = EXCLUDED.animation_json,
+           collider_json = EXCLUDED.collider_json,
+           placement_json = EXCLUDED.placement_json,
+           behavior_config_json = EXCLUDED.behavior_config_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()
+         RETURNING id, slug, name_i18n, description_i18n, lore_i18n,
+                   behavior_type, tags, default_model_path, blob_sha256,
+                   model_meta_json, transform_json, animation_json,
+                   collider_json, placement_json, behavior_config_json,
+                   is_builtin, updated_by, updated_at`,
+        [
+          clean.id,
+          clean.slug,
+          JSON.stringify(clean.name),
+          JSON.stringify(clean.description),
+          JSON.stringify(clean.lore),
+          clean.behaviorType,
+          JSON.stringify(clean.tags),
+          clean.defaultModelPath,
+          clean.blobSha256,
+          JSON.stringify(clean.modelMeta),
+          JSON.stringify(clean.transform),
+          JSON.stringify(clean.animation),
+          JSON.stringify(clean.collider),
+          JSON.stringify(clean.placement),
+          JSON.stringify(clean.behaviorConfig),
+          Boolean(clean.isBuiltin),
+          String(adminName || 'admin').slice(0, 64),
+        ]
+      );
+      const saved = mapAssetRowToDto(res.rows[0]);
+      await seedAndLoadMapAssets();
+      return {
+        ok: true,
+        asset: saved,
+        assets: activeMapAssetsList,
+        version: activeMapAssetsVersion,
+      };
+    } catch (err) {
+      console.warn('[Lumina DB] upsertMapAsset failed:', err.message);
+      return { ok: false, error: `Không thể lưu asset: ${err.message}` };
+    }
+  }
+
+  // In-memory fallback
+  const saved = {
+    ...clean,
+    updatedBy: String(adminName || 'admin'),
+    updatedAt: new Date().toISOString(),
+  };
+  const idx = activeMapAssetsList.findIndex((a) => a.id === saved.id);
+  if (idx >= 0) activeMapAssetsList[idx] = saved;
+  else activeMapAssetsList.unshift(saved);
+  activeMapAssetsVersion += 1;
+  return {
+    ok: true,
+    asset: saved,
+    assets: activeMapAssetsList,
+    version: activeMapAssetsVersion,
+  };
+}
+
+export async function deleteMapAsset(assetId) {
+  const id = String(assetId || '').trim().toLowerCase();
+  if (!id) return { ok: false, error: 'Thiếu ID asset.' };
+
+  const target = activeMapAssetsList.find((a) => a.id === id);
+  if (target?.isBuiltin) {
+    return {
+      ok: false,
+      error: 'Không thể xóa Asset gốc mặc định (bạn vẫn có thể sửa model/thông số hoặc gỡ khỏi vùng bản đồ).',
+    };
+  }
+
+  if (dbReady && pool) {
+    try {
+      const res = await pool.query('DELETE FROM map_assets WHERE id = $1 AND is_builtin = FALSE RETURNING id', [id]);
+      if (res.rowCount === 0) {
+        return { ok: false, error: 'Không tìm thấy asset hoặc đây là asset mặc định.' };
+      }
+      await seedAndLoadMapAssets();
+      return { ok: true, assets: activeMapAssetsList, version: activeMapAssetsVersion };
+    } catch (err) {
+      console.warn('[Lumina DB] deleteMapAsset failed:', err.message);
+      return { ok: false, error: 'Không thể xóa asset khỏi database.' };
+    }
+  }
+
+  activeMapAssetsList = activeMapAssetsList.filter((a) => a.id !== id);
+  activeMapAssetsVersion += 1;
+  return { ok: true, assets: activeMapAssetsList, version: activeMapAssetsVersion };
+}
+
+export async function pruneOrphanAssetBlobs() {
+  if (!dbReady || !pool) {
+    return { ok: true, deletedCount: 0, freedBytes: 0 };
+  }
+  try {
+    const res = await pool.query(`
+      DELETE FROM asset_blobs
+      WHERE NOT EXISTS (
+        SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
+      )
+      RETURNING sha256, byte_size
+    `);
+    let freedBytes = 0;
+    for (const row of res.rows) {
+      freedBytes += Number(row.byte_size || 0);
+      if (blobLruMap.has(row.sha256)) {
+        const old = blobLruMap.get(row.sha256);
+        blobLruCurrentBytes -= old.byteSize;
+        blobLruMap.delete(row.sha256);
+      }
+    }
+    return {
+      ok: true,
+      deletedCount: res.rowCount || 0,
+      freedBytes,
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] pruneOrphanAssetBlobs failed:', err.message);
+    return { ok: false, error: 'Không thể dọn dẹp blob mồ côi.' };
   }
 }
 

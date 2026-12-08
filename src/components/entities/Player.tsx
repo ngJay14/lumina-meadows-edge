@@ -30,6 +30,12 @@ import {
 } from '../../data/perks';
 import { getLiveGameConfig } from '../../data/gameConfig';
 import { buildOpenWorldPortals } from '../../data/portals';
+import {
+  findDynamicStealthCoverAt,
+  isNearDynamicPortal,
+  isNearDynamicShopForge,
+  sampleDynamicSlowZoneAt,
+} from '../../data/dynamicMapAssets';
 import { soundEngine } from '../../utils/audio';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
@@ -82,7 +88,10 @@ export function Player() {
     dodgeProgress: 0,
     hurtFlash: false,
     isStealthed: false,
+    isSwimming: false,
   });
+
+  const surfaceOffsetYRef = useRef(0);
 
   // Local high-frequency combat timers (all refs — zero React setState inside useFrame)
   const attackActiveRef = useRef(false);
@@ -144,6 +153,9 @@ export function Player() {
     gameRefs.mudSpeedMult = 1;
     gameRefs.inMudSlow = false;
     gameRefs.inBossMud = false;
+    gameRefs.isSwimmingLocal = false;
+    surfaceOffsetYRef.current = 0;
+    useGameStore.getState().setIsSwimming(false);
     gameRefs.lastBossMudDotAt = 0;
   }, [resetCounter]);
 
@@ -224,6 +236,7 @@ export function Player() {
   };
 
   const performMeleeAttack = (useTouchAutoAim = false, overrideYaw?: number) => {
+    if (gameRefs.isSwimmingLocal) return;
     const store = useGameStore.getState();
     if (
       !store.started ||
@@ -294,6 +307,7 @@ export function Player() {
   };
 
   const performBowAttack = (useTouchAutoAim = false, overrideYaw?: number) => {
+    if (gameRefs.isSwimmingLocal) return;
     const store = useGameStore.getState();
     if (
       !store.started ||
@@ -382,6 +396,7 @@ export function Player() {
   };
 
   const performWeaponArt = (useTouchAutoAim = false, overrideYaw?: number) => {
+    if (gameRefs.isSwimmingLocal) return;
     const store = useGameStore.getState();
     if (
       !store.started ||
@@ -470,6 +485,9 @@ export function Player() {
         const cx = startX + dirX * dist;
         const cz = startZ + dirZ * dist;
         if (isPointBlockedBySolidObstacle(cx, cz, 0.55)) break;
+        if (store.mode !== 'PVP' && !store.tutorialMode && !evaluateLiveWorldSurface(cx, cz).walkable) {
+          break;
+        }
         if (
           gameRefs.isLockedInBossArena &&
           lockedBoss &&
@@ -757,6 +775,7 @@ export function Player() {
 
   useEffect(() => {
     const canBeginAim = (): boolean => {
+      if (gameRefs.isSwimmingLocal) return false;
       const s = useGameStore.getState();
       return (
         s.started &&
@@ -947,7 +966,7 @@ export function Player() {
       } else if (code === 'KeyG') {
         storeNow.useNextTacticalItem();
       } else if (code === 'KeyT') {
-        storeNow.useTorch();
+        if (!gameRefs.isSwimmingLocal) storeNow.useTorch();
       } else if (code === 'KeyB') {
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
           resetAllInputs();
@@ -1039,7 +1058,9 @@ export function Player() {
     mobileInput.triggerInteract = performInteract;
     mobileInput.triggerWeaponArt = (overrideYaw?: number) => performWeaponArt(true, overrideYaw);
     mobileInput.triggerTactical = () => useGameStore.getState().useNextTacticalItem();
-    mobileInput.triggerTorch = () => useGameStore.getState().useTorch();
+    mobileInput.triggerTorch = () => {
+      if (!gameRefs.isSwimmingLocal) useGameStore.getState().useTorch();
+    };
 
     // PC Hold-to-Aim on mousedown -> Release-to-Attack on mouseup!
     const onMouseDown = (e: MouseEvent) => {
@@ -1262,9 +1283,40 @@ export function Player() {
     vis.z = THREE.MathUtils.damp(vis.z, tr.z, 22, dt);
 
     const isDowned = store.playerState === 'DOWNED';
+    const curSurface =
+      store.mode !== 'PVP' && !store.tutorialMode
+        ? evaluateLiveWorldSurface(tr.x, tr.z)
+        : null;
+    const isSwimming = Boolean(curSurface?.isSwimming) && !isDowned;
+    gameRefs.isSwimmingLocal = isSwimming;
+    store.setIsSwimming(isSwimming);
+
+    if (isSwimming) {
+      if (attackActiveRef.current) attackActiveRef.current = false;
+      if (bowVisualUntilRef.current > 0) bowVisualUntilRef.current = 0;
+      if (pcAimKindRef.current) {
+        pcAimKindRef.current = null;
+        pcAimSourceRef.current = null;
+      }
+      if (mobileInput.aimActive) mobileInput.aimActive = false;
+      if (gameRefs.aimPreview.active) gameRefs.aimPreview.active = false;
+    }
+
+    const targetSurfaceOffsetY = isSwimming ? -0.58 : (curSurface?.elevationY ?? 0);
+    surfaceOffsetYRef.current = THREE.MathUtils.damp(
+      surfaceOffsetYRef.current,
+      targetSurfaceOffsetY,
+      16,
+      dt
+    );
+
     if (visualGroupRef.current) {
       visualGroupRef.current.visible = !store.isSpectating;
-      visualGroupRef.current.position.set(vis.x, vis.y - (isDowned ? 1.18 : 0.86), vis.z);
+      visualGroupRef.current.position.set(
+        vis.x,
+        vis.y - (isDowned ? 1.18 : 0.86) + surfaceOffsetYRef.current,
+        vis.z
+      );
     }
 
     if (now - lastCleanupRef.current >= 250) {
@@ -1358,15 +1410,16 @@ export function Player() {
     const zone = getZoneForPosition(tr.x, tr.z);
     store.setZone(zone);
 
-    // Stealth detection covers BOTH Stealth Bushes AND active Smoke Bomb Clouds!
-    const coverId = getStealthCoverIdAt(tr.x, tr.z);
+    // Stealth detection covers Stealth Bushes, Smoke Bomb Clouds, AND Dynamic STEALTH_HIDE Map Assets!
+    const coverId = getStealthCoverIdAt(tr.x, tr.z) ?? findDynamicStealthCoverAt(tr.x, tr.z);
     gameRefs.localBushId = coverId;
     const isStealthBroken = now < gameRefs.stealthBrokenUntil;
     const isActuallyStealthed = Boolean(coverId) && !isStealthBroken;
     store.setInStealthBush(isActuallyStealthed);
 
-    // 2D XZ Sensor check for natural mud puddles + temporary Boss Mire Spit puddles (walk-through, no solid collision)
+    // 2D XZ Sensor check for natural mud puddles, Boss Mire Spit puddles, AND Dynamic SLOW_ZONE Map Assets
     const inNaturalMud = isPointInNaturalMud(tr.x, tr.z);
+    const dynamicSlow = sampleDynamicSlowZoneAt(tr.x, tr.z);
     let inBossMud = false;
     const bossMuds = store.bossMudPuddles;
     for (let i = 0; i < bossMuds.length; i++) {
@@ -1380,13 +1433,18 @@ export function Player() {
         break;
       }
     }
-    const inAnyMud = inNaturalMud || inBossMud;
+    const inAnyMud = inNaturalMud || inBossMud || dynamicSlow.inSlow;
     gameRefs.inMudSlow = inAnyMud;
     gameRefs.inBossMud = inBossMud;
     store.setMudStatus(inAnyMud, inBossMud);
 
-    // Perk: Mud Resist reduces slow penalty by 70% (0.55 -> 0.865)
-    const mudTargetSpeed = store.player.perks.includes('MUD_RESIST') ? 0.865 : 0.55;
+    // Perk: Mud Resist reduces slow penalty by 70%
+    const rawSlowTarget = dynamicSlow.inSlow
+      ? Math.min(inNaturalMud || inBossMud ? 0.55 : 1.0, dynamicSlow.slowMultiplier)
+      : 0.55;
+    const mudTargetSpeed = store.player.perks.includes('MUD_RESIST')
+      ? 1 - (1 - rawSlowTarget) * 0.3
+      : rawSlowTarget;
     gameRefs.mudSpeedMult = THREE.MathUtils.damp(
       gameRefs.mudSpeedMult,
       inAnyMud ? mudTargetSpeed : 1.0,
@@ -1400,33 +1458,38 @@ export function Player() {
       store.applyBossMudDotDamage(4, 'BOSS_MUD');
     }
 
-    // Proximity checks: Forge Altars (3.2m), Unopened Airdrops (2.6m), & Co-op DOWNED teammates (2.2m)
+    // Proximity checks: Forge Altars (3.2m), Dynamic SHOP_FORGE assets, Unopened Airdrops, & Co-op DOWNED teammates
     const forgeAltars = getActiveForgeAltars();
-    let nearForge = false;
-    for (let i = 0; i < forgeAltars.length; i++) {
-      if (Math.hypot(tr.x - forgeAltars[i].x, tr.z - forgeAltars[i].z) <= 3.2) {
-        nearForge = true;
-        break;
+    let nearForge = isNearDynamicShopForge(tr.x, tr.z);
+    if (!nearForge) {
+      for (let i = 0; i < forgeAltars.length; i++) {
+        if (Math.hypot(tr.x - forgeAltars[i].x, tr.z - forgeAltars[i].z) <= 3.2) {
+          nearForge = true;
+          break;
+        }
       }
     }
     store.setNearbyForge(!isDowned && nearForge);
 
-    // Proximity check for unlocked Open World Boss Teleport Portals (Solo & Co-op)
+    // Proximity check for unlocked Open World Boss Teleport Portals & Dynamic PORTAL_WAYPOINT assets
     let nearPortalId: string | null = null;
     if (!isDowned && store.mode !== 'PVP' && !store.tutorialMode) {
-      const portals = buildOpenWorldPortals(
-        store.mode,
-        store.tutorialMode,
-        store.bossArenas,
-        store.bosses,
-        store.unlockedPortals
-      );
-      for (let i = 0; i < portals.length; i++) {
-        const pt = portals[i];
-        if (!pt.visibleInWorld) continue;
-        if (Math.hypot(tr.x - pt.x, tr.z - pt.z) <= 3.4) {
-          nearPortalId = pt.id;
-          break;
+      nearPortalId = isNearDynamicPortal(tr.x, tr.z);
+      if (!nearPortalId) {
+        const portals = buildOpenWorldPortals(
+          store.mode,
+          store.tutorialMode,
+          store.bossArenas,
+          store.bosses,
+          store.unlockedPortals
+        );
+        for (let i = 0; i < portals.length; i++) {
+          const pt = portals[i];
+          if (!pt.visibleInWorld) continue;
+          if (Math.hypot(tr.x - pt.x, tr.z - pt.z) <= 3.4) {
+            nearPortalId = pt.id;
+            break;
+          }
         }
       }
     }
@@ -1565,7 +1628,6 @@ export function Player() {
         const wz = (-inX - inZ) * Math.SQRT1_2;
         const len = Math.hypot(wx, wz) || 1;
         // Combine mud slow, shallow-water slow (centralized physical rules), Wind Shrine (+35%), Wind Step (+25%), and Co-op DOWNED crawl (25%)
-        const curSurface = store.mode !== 'PVP' ? evaluateLiveWorldSurface(tr.x, tr.z) : null;
         const waterSlowMult = curSurface ? curSurface.moveSpeedMult : 1.0;
         const windMult = now < gameRefs.windBuffUntil ? 1.35 : 1.0;
         const stepMult = now < gameRefs.windStepUntil ? 1.25 : 1.0;
@@ -1638,7 +1700,7 @@ export function Player() {
       }
     }
 
-    // Deep River & Coastal Bay smooth bank blocking via centralized physical rules (bridges allow full crossing!)
+    // Deep River & Coastal Bay smooth bank blocking via centralized physical rules (bridges allow full crossing with side guardrails!)
     if (store.mode !== 'PVP' && !store.tutorialMode) {
       const nextX = tr.x + vx * dt;
       const nextZ = tr.z + vz * dt;
@@ -1654,9 +1716,8 @@ export function Player() {
             vz -= inwardDot * nz;
             _smoothedVel.set(vx, vz);
           }
-          // Gently keep player on dry bank if pushed deep by knockback/dodge
-          const curSurface = evaluateLiveWorldSurface(tr.x, tr.z);
-          if (!curSurface.walkable) {
+          // Only push back to dry bank if NOT standing on a bridge (prevents bridge-to-shore teleporting)
+          if (curSurface && curSurface.surface !== 'BRIDGE' && !curSurface.walkable) {
             rb.setTranslation(
               {
                 x: tr.x + curSurface.pushOutX * 0.55,
@@ -1668,6 +1729,18 @@ export function Player() {
           }
         }
       }
+    }
+
+    // Apply & decay BOUNCE_PAD impulse smoothly (zero allocation)
+    const bi = gameRefs.dynamicAssetBounceImpulse;
+    if (bi.lengthSq() > 0.04) {
+      vx += bi.x;
+      vz += bi.z;
+      const decay = Math.exp(-7.5 * dt);
+      bi.x *= decay;
+      bi.z *= decay;
+    } else if (bi.x !== 0 || bi.z !== 0) {
+      bi.set(0, 0, 0);
     }
 
     const curVelY = rb.linvel().y;
@@ -1907,6 +1980,7 @@ export function Player() {
       : 0;
     animIn.hurtFlash = now < gameRefs.playerHurtFlashUntil;
     animIn.isStealthed = isActuallyStealthed;
+    animIn.isSwimming = isSwimming;
     animIn.isSpawnProtected = now < gameRefs.spawnProtectionUntil;
     animIn.isDowned = isDowned;
     const torchRemMs = gameRefs.torchUntil - now;

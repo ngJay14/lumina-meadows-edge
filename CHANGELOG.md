@@ -2,6 +2,24 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.2.0] - 2026-12-08
+
+### Added
+- **Map Asset Library & Hardened SHA-256 Blob Storage (`server/migrations/0002_map_asset_library.sql`, `server/db.mjs`, `server/mapAssets.mjs`, `server/multiplayer.mjs`)**: Added PostgreSQL `asset_blobs` (SHA-256 deduplicated `.glb` storage up to 5MB with 32MB server LRU, `ETag` + `immutable` caching, and Orphan Blob GC) and `map_assets` table auto-seeded with 12 built-in world props; added full REST CRUD (`/api/map-assets`, `/api/blobs/:sha256`, `/api/admin/map-assets*`, `/api/admin/blobs/prune`) and live WebSocket `MAP_ASSETS_UPDATED` broadcasting.
+- **Zero-DOM Server GLB Inspector & Blender-Ready `.gltf` Template Generator (`server/glbInspector.mjs`, `server/gltfTemplateGenerator.mjs`)**: Automatically parses uploaded `.glb` binary headers on Node.js to extract mesh count, triangle count, node names, and all embedded `AnimationClip` tracks/durations; serves 3 downloadable `.gltf` 2.0 templates (`prop_static.gltf`, `prop_interactive.gltf`, `prop_shop_station.gltf`) with canonical `PropRig` sockets and sample animations.
+- **12 Data-Driven Asset Behavior Types & Unified Runtime Engine (`shared/mapAssetTypes.mjs`, `src/data/dynamicMapAssets.ts`, `src/components/canvas/DynamicMapAssetsRenderer.tsx`, `src/components/entities/Player.tsx`)**: Implemented reusable `EffectTrigger` handling for `DECORATIVE_SOLID`, `STEALTH_HIDE`, `SLOW_ZONE`, `SHOP_FORGE`, `SPEED_BOOST`, `HEAL_REST`, `DAMAGE_HAZARD`, `BOUNCE_PAD`, `RESOURCE_NODE`, `PORTAL_WAYPOINT`, `EXPLOSIVE_BARREL`, and `LIGHT_BEACON`, combining `InstancedMesh` batching (with biome foliage tinting) and `SkeletonUtils.clone()` + `THREE.AnimationMixer` clip playback + primitive Rapier colliders.
+- **Admin Map Assets Tab & Interactive Help UX (`src/components/admin/AdminMapAssetsTab.tsx`, `src/components/admin/FieldHelpLabel.tsx`, `src/components/admin/GlbPreview3D.tsx`)**: Added lazy-loaded **Kho Asset Bản Đồ** tab in `/admin` with live 3D + AnimationClip playback in `GlbPreview3D`, detailed Behavior Info Cards (trigger mechanism, gameplay impact, real examples, recommended presets), and clickable `?` help popovers explaining usage, game logic, and examples for every parameter.
+- **Dynamic Region Asset Spawns in World Map Editor (`shared/worldRegions.mjs`, `src/components/admin/AdminWorldMapTab.tsx`)**: Replaced hardcoded 8-prop sliders with dynamic `region.assetSpawns[]` sourced directly from the Map Asset Library — supporting adding, editing, toggling, and deleting any asset per region with exact `targetCount` (`PROCEDURAL_REGION`) or click-to-place coordinates directly on the 2D map canvas (`FIXED_PLACEMENTS`), while auto-migrating legacy `propWeights` seamlessly.
+
+## [1.1.1] - 2026-12-08
+
+### Fixed
+- **Zero Trees/Props on Rivers & Lakes (`src/data/worldLayout.ts`, `shared/worldPhysicalRules.mjs`)**: Added full water & shoreline clearance checks (`isInWorldWater(x, z, radius)`) using each prop's actual canopy/visual radius across `generateDynamicWorldAsync`, `generateWorldSync`, mud puddles, and landmarks; increased `propWaterClearanceM` to `2.2m`.
+- **Larger, Crisp & Decluttered World Map (`src/components/ui/HUD.tsx`)**: Expanded `BẢN ĐỒ THẾ GIỚI` modal to `max-w-4xl` with up to `720×720px` HiDPI (`devicePixelRatio`) canvas and enlarged corner minimap (`176px` desktop / `120px` compact). Eliminated duplicate region labels, fixed oversized font scaling, and added zoom-tiered AABB collision culling.
+- **Removed 3D Ground Waypoint Circles (`src/components/canvas/WorldBiomeTerrainAndWater.tsx`)**: Removed the flat colored ring & beige disc markers on the 3D ground while keeping waypoint coordinates for roads and the 2D World Map.
+- **Bridge Deck Elevation & Side Guardrails (`shared/worldRegions.mjs`, `shared/worldPhysicalRules.mjs`, `src/components/canvas/WorldBiomeTerrainAndWater.tsx`, `src/components/entities/Player.tsx`, `src/components/entities/RemotePlayers.tsx`)**: Added smooth ramp elevation (`+0.34m`) on bridges so characters walk cleanly on top of planks without sinking, added solid Rapier side guardrail colliders + timber approach ramps to every bridge, and prevented walking or dashing sideways off bridges into deep rivers (eliminating unintended shore teleports).
+- **Lake Swimming & Complete Weapon Lockout (`src/components/entities/Player.tsx`, `src/components/entities/WardenModel.tsx`, `src/components/entities/RemotePlayers.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/MobileControls.tsx`)**: Characters entering walkable lakes/streams smoothly submerge (`-0.58m`) with animated concentric water-ripple rings, procedural swimming/treading animations, hidden ground shadow disc, hidden held weapons/torch, complete melee/bow/weapon-art/aim lockout, and a bilingual HUD swimming status indicator.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

@@ -6,6 +6,7 @@ import { RoomPlayerMeta } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { canObserverSeeTarget } from '../../data/worldLayout';
+import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
 import { getStreamConfig } from '../../utils/mapStreamer';
@@ -38,6 +39,7 @@ const RemoteWarden = memo(function RemoteWarden({
   const downedBadgeRef = useRef<HTMLDivElement>(null);
   const attackCycleRef = useRef(0);
   const dodgeCycleRef = useRef(0);
+  const surfaceOffsetYRef = useRef(0);
   const netVelRef = useRef(new THREE.Vector2(0, 0));
 
   // Cached DOM state refs to avoid 60Hz unnecessary style/text DOM mutations per player
@@ -169,10 +171,20 @@ const RemoteWarden = memo(function RemoteWarden({
       canObserverSeeTarget(obs.x, obs.z, rp.currentPos.x, rp.currentPos.z, rp.stealthBroken);
     const canSee = (!isPvp || !isDead) && inVisionRange && canSeeBush;
 
+    const remoteSurface = !isPvp ? evaluateLiveWorldSurface(rp.currentPos.x, rp.currentPos.z) : null;
+    const remoteSwimming = Boolean(remoteSurface?.isSwimming) && !isDead && !isDowned;
+    const targetRemoteOffsetY = remoteSwimming ? -0.58 : (remoteSurface?.elevationY ?? 0);
+    surfaceOffsetYRef.current = THREE.MathUtils.damp(
+      surfaceOffsetYRef.current,
+      targetRemoteOffsetY,
+      16,
+      dt
+    );
+
     groupRef.current.visible = canSee;
     groupRef.current.position.set(
       rp.currentPos.x,
-      rp.currentPos.y - (isDowned ? 1.18 : 0.86),
+      rp.currentPos.y - (isDowned ? 1.18 : 0.86) + surfaceOffsetYRef.current,
       rp.currentPos.z
     );
     slerpYaw(groupRef.current.quaternion, rp.currentYaw, 16, dt);
@@ -218,6 +230,7 @@ const RemoteWarden = memo(function RemoteWarden({
     animIn.dodgeProgress = dodgeCycleRef.current;
     animIn.hurtFlash = rp.hurtFlash;
     animIn.isStealthed = false;
+    animIn.isSwimming = remoteSwimming;
     animIn.isSpawnProtected = rp.isSpawnProtected;
     animIn.isDowned = isDowned;
     animIn.torchActive = rp.torchActive && !isDead;

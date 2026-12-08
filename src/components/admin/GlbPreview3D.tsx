@@ -3,12 +3,18 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { AlertTriangle, RotateCw } from 'lucide-react';
+import { AlertTriangle, Film, Pause, Play, RotateCw } from 'lucide-react';
+
+export interface GlbInspectAnimation {
+  name: string;
+  durationSec: number;
+}
 
 export interface GlbInspectStats {
   meshCount: number;
   triangleCount: number;
   nodeNames: string[];
+  animations?: GlbInspectAnimation[];
 }
 
 interface GlbPreview3DProps {
@@ -17,6 +23,8 @@ interface GlbPreview3DProps {
   offsetY: number;
   rotationYDeg: number;
   label?: string;
+  preferredClipName?: string;
+  animSpeed?: number;
   onStats?: (stats: GlbInspectStats | null) => void;
 }
 
@@ -36,26 +44,62 @@ function disposeObject3D(root: THREE.Object3D): void {
 
 function LoadedPreviewMesh({
   scene,
+  clips,
+  activeClipName,
+  isPlaying,
+  playbackSpeed,
   scale,
   offsetY,
   rotationYDeg,
   autoRotate,
 }: {
   scene: THREE.Object3D;
+  clips: THREE.AnimationClip[];
+  activeClipName: string;
+  isPlaying: boolean;
+  playbackSpeed: number;
   scale: number;
   offsetY: number;
   rotationYDeg: number;
   autoRotate: boolean;
 }) {
   const spinRef = useRef<THREE.Group>(null);
+  const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const rotYRad = (rotationYDeg * Math.PI) / 180;
 
+  useEffect(() => {
+    if (!clips || clips.length === 0 || !activeClipName) {
+      mixerRef.current = null;
+      return;
+    }
+    const clip = clips.find((c) => c.name === activeClipName);
+    if (!clip) {
+      mixerRef.current = null;
+      return;
+    }
+    const mixer = new THREE.AnimationMixer(scene);
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.play();
+    mixerRef.current = mixer;
+
+    return () => {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(scene);
+      mixerRef.current = null;
+    };
+  }, [scene, clips, activeClipName]);
+
   useFrame((_, rawDelta) => {
-    if (!spinRef.current || !autoRotate) return;
-    spinRef.current.rotation.y += Math.min(rawDelta, 0.05) * 0.55;
+    const dt = Math.min(rawDelta, 0.05);
+    if (spinRef.current && autoRotate) {
+      spinRef.current.rotation.y += dt * 0.55;
+    }
+    if (mixerRef.current && isPlaying) {
+      mixerRef.current.update(dt * playbackSpeed);
+    }
   });
 
-  // Reset spin when switching models
   useEffect(() => {
     if (spinRef.current) spinRef.current.rotation.y = 0;
   }, [scene]);
@@ -75,13 +119,29 @@ export function GlbPreview3D({
   offsetY,
   rotationYDeg,
   label,
+  preferredClipName,
+  animSpeed = 1.0,
   onStats,
 }: GlbPreview3DProps) {
   const [loadedScene, setLoadedScene] = useState<THREE.Object3D | null>(null);
+  const [loadedClips, setLoadedClips] = useState<THREE.AnimationClip[]>([]);
+  const [activeClipName, setActiveClipName] = useState<string>('');
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [playbackSpeed, setPlaybackSpeed] = useState(animSpeed);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(true);
   const [cameraDist, setCameraDist] = useState(4.2);
+
+  useEffect(() => {
+    setPlaybackSpeed(animSpeed);
+  }, [animSpeed]);
+
+  useEffect(() => {
+    if (preferredClipName && loadedClips.some((c) => c.name === preferredClipName)) {
+      setActiveClipName(preferredClipName);
+    }
+  }, [preferredClipName, loadedClips]);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,7 +163,7 @@ export function GlbPreview3D({
         const nodeNames: string[] = [];
 
         gltf.scene.traverse((obj) => {
-          if (obj.name && nodeNames.length < 30) nodeNames.push(obj.name);
+          if (obj.name && nodeNames.length < 40) nodeNames.push(obj.name);
           const m = obj as THREE.Mesh;
           if (m.isMesh) {
             meshCount += 1;
@@ -118,7 +178,12 @@ export function GlbPreview3D({
           }
         });
 
-        // Compute comfortable framing distance based on unscaled bounding sphere
+        const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
+        const animStats: GlbInspectAnimation[] = clips.map((c, idx) => ({
+          name: c.name || `Clip_${idx + 1}`,
+          durationSec: Math.round((c.duration || 0) * 100) / 100,
+        }));
+
         const box = new THREE.Box3().setFromObject(gltf.scene);
         const sphere = new THREE.Sphere();
         box.getBoundingSphere(sphere);
@@ -126,13 +191,22 @@ export function GlbPreview3D({
         setCameraDist(Number((r * 2.6 + 1.2).toFixed(2)));
 
         setLoadedScene(gltf.scene);
+        setLoadedClips(clips);
+        if (clips.length > 0) {
+          const pref = preferredClipName && clips.find((c) => c.name === preferredClipName);
+          setActiveClipName(pref ? pref.name : clips[0].name);
+        } else {
+          setActiveClipName('');
+        }
         setLoading(false);
-        onStats?.({ meshCount, triangleCount, nodeNames });
+        onStats?.({ meshCount, triangleCount, nodeNames, animations: animStats });
       },
       undefined,
       (err) => {
         if (cancelled) return;
         setLoadedScene(null);
+        setLoadedClips([]);
+        setActiveClipName('');
         setLoading(false);
         setError(
           err instanceof Error
@@ -158,7 +232,7 @@ export function GlbPreview3D({
     <div className="relative w-full h-64 sm:h-72 rounded-2xl overflow-hidden bg-gradient-to-b from-stone-900 via-[#1b1917] to-stone-950 border border-stone-700/90 shadow-inner">
       {/* Top Overlay Badge */}
       <div className="absolute top-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between gap-2 pointer-events-none">
-        <span className="px-2.5 py-1 rounded-lg bg-stone-950/85 border border-stone-700/80 text-[11px] font-bold text-amber-200 truncate max-w-[75%]">
+        <span className="px-2.5 py-1 rounded-lg bg-stone-950/85 border border-stone-700/80 text-[11px] font-bold text-amber-200 truncate max-w-[70%]">
           {label || 'Xem trước 3D'}
         </span>
         <button
@@ -200,6 +274,10 @@ export function GlbPreview3D({
         {loadedScene && (
           <LoadedPreviewMesh
             scene={loadedScene}
+            clips={loadedClips}
+            activeClipName={activeClipName}
+            isPlaying={isPlaying}
+            playbackSpeed={playbackSpeed}
             scale={scale}
             offsetY={offsetY}
             rotationYDeg={rotationYDeg}
@@ -210,9 +288,46 @@ export function GlbPreview3D({
         <OrbitControls enableDamping dampingFactor={0.08} target={[0, 0.8, 0]} />
       </Canvas>
 
-      <div className="absolute bottom-2 left-2.5 z-10 text-[10px] text-stone-400 pointer-events-none">
-        Kéo chuột để xoay 360° • Cuộn để phóng to/thu nhỏ
-      </div>
+      {/* Bottom Bar: Animation Controls (when clips exist) or Hint */}
+      {loadedClips.length > 0 ? (
+        <div className="absolute bottom-2 left-2.5 right-2.5 z-10 flex flex-wrap items-center gap-1.5 rounded-xl bg-stone-950/90 border border-stone-700/80 px-2 py-1.5">
+          <Film className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+          <select
+            value={activeClipName}
+            onChange={(e) => setActiveClipName(e.target.value)}
+            className="flex-1 min-w-[110px] rounded-md bg-stone-900 border border-stone-700 px-1.5 py-0.5 text-[11px] text-amber-100 outline-none"
+          >
+            {loadedClips.map((c, idx) => (
+              <option key={`${c.name}-${idx}`} value={c.name}>
+                {c.name} ({c.duration.toFixed(2)}s)
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setIsPlaying((p) => !p)}
+            className="inline-flex items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/30"
+          >
+            {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+            {isPlaying ? 'Tạm dừng' : 'Chạy'}
+          </button>
+          <select
+            value={playbackSpeed}
+            onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+            className="rounded-md bg-stone-900 border border-stone-700 px-1 py-0.5 text-[10px] text-stone-200 outline-none"
+            title="Tốc độ phát animation"
+          >
+            <option value={0.5}>0.5×</option>
+            <option value={1}>1.0×</option>
+            <option value={1.5}>1.5×</option>
+            <option value={2}>2.0×</option>
+          </select>
+        </div>
+      ) : (
+        <div className="absolute bottom-2 left-2.5 z-10 text-[10px] text-stone-400 pointer-events-none">
+          Kéo chuột để xoay 360° • Cuộn để phóng to/thu nhỏ
+        </div>
+      )}
     </div>
   );
 }

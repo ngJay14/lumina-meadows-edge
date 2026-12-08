@@ -16,6 +16,8 @@ export interface WorldSurfaceEvaluation {
   surface: WorldSurfaceKind;
   walkable: boolean;
   moveSpeedMult: number;
+  elevationY: number;
+  isSwimming: boolean;
   pushOutX: number;
   pushOutZ: number;
   canGrowGrass: boolean;

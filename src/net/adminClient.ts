@@ -1,5 +1,6 @@
 import { GameBalanceConfig } from '../data/gameConfig';
 import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
+import { MapAssetDefinition, MapAssetModelMeta } from '../../shared/mapAssetTypes.mjs';
 import { AssetCatalogItem, AssetKey, AssetOverrideEntry } from '../data/assetCatalog';
 import { PersistentPlayerProfile } from './dbClient';
 
@@ -504,5 +505,146 @@ export async function pruneAdminInactiveSkins(assetKey?: AssetKey): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể dọn dẹp phiên bản cũ.' };
+  }
+}
+
+// =============================================================================
+// MAP ASSET LIBRARY & .GLTF TEMPLATE API
+// =============================================================================
+
+export interface AdminMapAssetStorageStats {
+  totalBlobs: number;
+  totalBytes: number;
+  orphanBlobs: number;
+  dbConnected: boolean;
+}
+
+export interface AdminGltfTemplatePresetMeta {
+  filename: string;
+  label: { vi: string; en: string };
+  desc: { vi: string; en: string };
+}
+
+export interface AdminMapAssetsListResponse {
+  ok: boolean;
+  assets: MapAssetDefinition[];
+  version: number;
+  storage: AdminMapAssetStorageStats;
+  templates: Record<string, AdminGltfTemplatePresetMeta>;
+}
+
+export async function fetchAdminMapAssets(): Promise<AdminMapAssetsListResponse | null> {
+  try {
+    const res = await fetch('/api/admin/map-assets', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadAdminMapAssetGlb(file: File): Promise<{
+  ok: boolean;
+  sha256?: string;
+  url?: string;
+  byteSize?: number;
+  filename?: string;
+  modelMeta?: MapAssetModelMeta;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/map-assets/upload-glb', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-Asset-Filename': encodeURIComponent(file.name || 'model.glb'),
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải file .glb lên máy chủ.' };
+  }
+}
+
+export async function saveAdminMapAsset(
+  asset: Partial<MapAssetDefinition>
+): Promise<{
+  ok: boolean;
+  asset?: MapAssetDefinition;
+  assets?: MapAssetDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const url = asset.id
+      ? `/api/admin/map-assets/${encodeURIComponent(asset.id)}`
+      : '/api/admin/map-assets';
+    const res = await fetch(url, {
+      method: asset.id ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ asset }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu asset vào máy chủ.' };
+  }
+}
+
+export async function deleteAdminMapAsset(assetId: string): Promise<{
+  ok: boolean;
+  assets?: MapAssetDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/map-assets/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa asset.' };
+  }
+}
+
+export async function pruneAdminOrphanBlobs(): Promise<{
+  ok: boolean;
+  deletedCount?: number;
+  freedBytes?: number;
+  storage?: AdminMapAssetStorageStats;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/blobs/prune', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể dọn dẹp blob mồ côi.' };
+  }
+}
+
+export async function downloadAdminGltfTemplate(presetKey: string, filename: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/admin/templates/${encodeURIComponent(presetKey)}.gltf`, {
+      headers: adminHeaders(),
+    });
+    if (!res.ok) return false;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || `${presetKey}.gltf`;
+    a.click();
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    return false;
   }
 }

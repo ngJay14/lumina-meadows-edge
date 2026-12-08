@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import {
   sampleRiverPolyline,
@@ -416,17 +417,46 @@ export function WorldWaterwaysAndBridges({ isPvp }: { isPvp: boolean }) {
         </group>
       ))}
 
-      {/* Bridges over Deep Rivers */}
+      {/* Bridges over Deep Rivers (with solid Rapier side guardrail colliders + gentle approach ramps) */}
       {bridges.map((br) => (
-        <group
+        <RigidBody
           key={`bridge-${br.id}`}
+          type="fixed"
           position={[br.x, 0.2, br.z]}
           rotation={[0, -br.angle, 0]}
+          colliders={false}
         >
+          {/* Solid side guardrail colliders prevent walking/dodging off bridge sides into deep river */}
+          <CuboidCollider
+            args={[br.length * 0.5 + 0.15, 0.95, 0.22]}
+            position={[0, 0.75, br.width * 0.5 - 0.16]}
+          />
+          <CuboidCollider
+            args={[br.length * 0.5 + 0.15, 0.95, 0.22]}
+            position={[0, 0.75, -br.width * 0.5 + 0.16]}
+          />
+
           {/* Main timber deck */}
           <mesh receiveShadow castShadow>
             <boxGeometry args={[br.length, 0.26, br.width]} />
             <meshStandardMaterial color="#8c5a32" roughness={0.86} />
+          </mesh>
+          {/* Gentle timber approach ramps at both ends */}
+          <mesh
+            position={[br.length * 0.5 + 0.55, -0.075, 0]}
+            rotation={[0, 0, -0.17]}
+            receiveShadow
+          >
+            <boxGeometry args={[1.3, 0.14, br.width - 0.1]} />
+            <meshStandardMaterial color="#7d4f2b" roughness={0.88} />
+          </mesh>
+          <mesh
+            position={[-(br.length * 0.5 + 0.55), -0.075, 0]}
+            rotation={[0, 0, 0.17]}
+            receiveShadow
+          >
+            <boxGeometry args={[1.3, 0.14, br.width - 0.1]} />
+            <meshStandardMaterial color="#7d4f2b" roughness={0.88} />
           </mesh>
           {/* Side wooden railings */}
           <mesh position={[0, 0.55, br.width * 0.5 - 0.16]} castShadow>
@@ -454,24 +484,8 @@ export function WorldWaterwaysAndBridges({ isPvp }: { isPvp: boolean }) {
               </mesh>
             ))
           )}
-        </group>
+        </RigidBody>
       ))}
-
-      {/* Region Waypoint Markers on Ground */}
-      {config.regions
-        .filter((r) => r.enabled)
-        .map((r) => (
-          <group key={`wp-${r.id}`} position={[r.waypoint.x, 0.06, r.waypoint.z]}>
-            <mesh rotation={[-Math.PI / 2, 0, 0]}>
-              <ringGeometry args={[2.1, 2.75, 24]} />
-              <meshBasicMaterial color={r.waypoint.color} transparent opacity={0.78} />
-            </mesh>
-            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]}>
-              <circleGeometry args={[2.05, 24]} />
-              <meshStandardMaterial color="#d8ceb8" roughness={0.92} />
-            </mesh>
-          </group>
-        ))}
     </group>
   );
 }

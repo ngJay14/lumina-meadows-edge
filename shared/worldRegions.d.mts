@@ -1,3 +1,5 @@
+import { RegionAssetSpawnRule } from './mapAssetTypes.mjs';
+
 export interface LocalizedText {
   vi: string;
   en: string;
@@ -64,6 +66,7 @@ export interface WorldRegionConfig {
   connectedRegionIds: string[];
   theme: RegionThemeConfig;
   propWeights: RegionPropWeights;
+  assetSpawns: RegionAssetSpawnRule[];
 }
 
 export interface WorldRiverConfig {
@@ -147,6 +150,14 @@ export interface RoadSegment {
   bz: number;
 }
 
+export interface BridgeSurfaceResult {
+  onBridge: boolean;
+  elevationY: number;
+  bridge: WorldBridgeConfig | null;
+  localX: number;
+  localZ: number;
+}
+
 export interface WaterSampleResult {
   inWater: boolean;
   onBridge: boolean;
@@ -154,8 +165,10 @@ export interface WaterSampleResult {
   slowFactor: number;
   pushOutX: number;
   pushOutZ: number;
+  bridgeElevationY?: number;
 }
 
+export const BRIDGE_DECK_TOP_Y: number;
 export const DEFAULT_PROP_WEIGHTS: RegionPropWeights;
 export const DEFAULT_WORLD_REGIONS_CONFIG: WorldRegionsConfig;
 
@@ -170,6 +183,7 @@ export function sampleRiverPolyline(points: [number, number][], subdivisionsPerS
 export function getWorldRoadSegments(config?: WorldRegionsConfig): RoadSegment[];
 export function computeWorldBridges(config?: WorldRegionsConfig): WorldBridgeConfig[];
 export function distanceToRoadNetwork(x: number, z: number, roadSegments: RoadSegment[]): number;
+export function getBridgeSurfaceAt(x: number, z: number, bridges: WorldBridgeConfig[]): BridgeSurfaceResult;
 export function isPointOnBridge(x: number, z: number, bridges: WorldBridgeConfig[], extraMargin?: number): boolean;
 export function sampleWaterAt(
   x: number,

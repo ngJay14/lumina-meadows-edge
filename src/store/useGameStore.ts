@@ -509,6 +509,7 @@ export interface GameStoreState {
   perkFlashUntil: number;
   perkFlashColor: string;
   inStealthBush: boolean;
+  isSwimming: boolean;
   inMudSlow: boolean;
   inBossMud: boolean;
   stealthBrokenUntil: number;
@@ -705,6 +706,7 @@ export interface GameStoreState {
   setHoldActionUi: (label: string | null, progress: number) => void;
   showEventBanner: (text: string, durationMs?: number) => void;
   setInStealthBush: (inBush: boolean) => void;
+  setIsSwimming: (swimming: boolean) => void;
   setMudStatus: (inMudSlow: boolean, inBossMud: boolean) => void;
   breakLocalStealth: () => void;
   openStarterChest: () => void;
@@ -753,6 +755,8 @@ export interface GameStoreState {
   ) => { damage: number; isCrit: boolean };
   damagePlayer: (rawAttack: number, knockbackDir?: [number, number], sourceLabel?: string) => void;
   healPlayerWithPotion: () => void;
+  healPlayerAmount: (amount: number, pos?: [number, number, number]) => void;
+  grantResourceHarvestReward: (gold: number, xp: number, label: string, pos: [number, number, number]) => void;
   consumeArrow: () => boolean;
   regenArrow: () => void;
   gainExp: (amount: number) => void;
@@ -856,6 +860,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   perkFlashUntil: 0,
   perkFlashColor: '#facc15',
   inStealthBush: false,
+  isSwimming: false,
   inMudSlow: false,
   inBossMud: false,
   stealthBrokenUntil: 0,
@@ -3574,6 +3579,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
   },
 
+  setIsSwimming: (isSwimming) => {
+    if (get().isSwimming !== isSwimming) {
+      set({ isSwimming });
+    }
+  },
+
   spawnBossMudPuddle: (puddle) => {
     const entry: BossMudPuddle = {
       id: puddle.id ?? nextUid('boss-mud'),
@@ -3863,6 +3874,61 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }));
       pushImmediatePlayerState(get());
     }
+  },
+
+  healPlayerAmount: (amount, pos) => {
+    const state = get();
+    if (state.gameOver || state.isSpectating || state.playerState === 'DOWNED') return;
+    if (amount <= 0 || state.player.currentHp >= state.player.maxHp) return;
+    const heal = Math.max(1, Math.round(amount));
+    const nextHp = Math.min(state.player.maxHp, state.player.currentHp + heal);
+    const actualHeal = Math.max(0, nextHp - state.player.currentHp);
+    if (actualHeal <= 0) return;
+    gameRefs.matchHealingDone += actualHeal;
+    const p = pos ?? [gameRefs.playerPosition.x, gameRefs.playerPosition.y + 1.8, gameRefs.playerPosition.z];
+    state.addFloatingDamage({
+      text: `+${actualHeal} HP`,
+      position: p,
+      color: '#34d399',
+      isHeal: true,
+    });
+    set((s) => ({
+      player: {
+        ...s.player,
+        currentHp: nextHp,
+      },
+    }));
+  },
+
+  grantResourceHarvestReward: (gold, xp, label, pos) => {
+    const state = get();
+    if (state.gameOver || state.isSpectating || state.playerState === 'DOWNED') return;
+    const g = Math.max(0, Math.round(gold));
+    const x = Math.max(0, Math.round(xp));
+    if (g > 0) {
+      set((s) => ({
+        player: {
+          ...s.player,
+          embers: s.player.embers + g,
+        },
+      }));
+    }
+    if (x > 0) {
+      state.gainExp(x);
+    }
+    soundEngine.playLevelUp();
+    state.addFloatingDamage({
+      text: `${g > 0 ? `+${g}G ` : ''}${x > 0 ? `+${x} XP` : ''}`.trim() || label,
+      position: [pos[0], pos[1] + 1.8, pos[2]],
+      color: '#facc15',
+      isHeal: false,
+    });
+    state.addRingVfx({
+      position: [pos[0], 0.15, pos[2]],
+      maxRadius: 2.4,
+      color: '#facc15',
+      durationMs: 460,
+    });
   },
 
   healPlayerWithPotion: () => {

@@ -231,22 +231,22 @@ function drawMapCanvas(
   }
 
   // Dynamic Multi-Region Waypoints & Bilingual Labels (Open World)
+  const placedLabelBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
   if (!isPvp) {
     const worldRegions = getLiveWorldRegions().regions.filter((r) => r.enabled);
-    const placedLabelBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
 
     for (const reg of worldRegions) {
       const [wx, wz] = toMap(reg.waypoint.x, reg.waypoint.z);
-      const rDot = isExpanded ? Math.max(5.5, 6.8 * pxScale * 0.72) : Math.max(3.2, 4.2 * pxScale * 0.55);
+      const rDot = isExpanded ? 6.0 : Math.max(3.2, 4.0 * pxScale * 0.55);
 
       // Glowing concentric waypoint ring (matching the reference world map!)
       ctx.save();
       ctx.beginPath();
-      ctx.arc(wx, wz, rDot + 2.4, 0, Math.PI * 2);
+      ctx.arc(wx, wz, rDot + 2.2, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
       ctx.fill();
       ctx.strokeStyle = reg.waypoint.color;
-      ctx.lineWidth = isExpanded ? 2.1 : 1.4;
+      ctx.lineWidth = isExpanded ? 2.0 : 1.4;
       ctx.stroke();
 
       ctx.beginPath();
@@ -258,13 +258,13 @@ function drawMapCanvas(
       // Zoom-tiered non-overlapping region title on expanded World Map
       if (isExpanded) {
         const label = lang === 'vi' ? reg.name.vi : reg.name.en;
-        const fontSize = Math.max(10, Math.min(13, Math.round(11 + (zoom - 1) * 1.5)));
+        const fontSize = Math.max(11, Math.min(14, Math.round(11.5 + (zoom - 1) * 1.4)));
         ctx.save();
         ctx.font = `700 ${fontSize}px "Georgia", serif`;
         const tw = ctx.measureText(label).width;
-        const lx = wx;
-        const ly = wz - rDot - 7;
-        const box = { x1: lx - tw * 0.5 - 4, y1: ly - fontSize - 2, x2: lx + tw * 0.5 + 4, y2: ly + 3 };
+        const lx = Math.max(tw * 0.5 + 8, Math.min(w - tw * 0.5 - 8, wx));
+        const ly = Math.max(fontSize + 8, wz - rDot - 7);
+        const box = { x1: lx - tw * 0.5 - 5, y1: ly - fontSize - 3, x2: lx + tw * 0.5 + 5, y2: ly + 3 };
         const overlaps = placedLabelBoxes.some(
           (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
         );
@@ -272,8 +272,8 @@ function drawMapCanvas(
           placedLabelBoxes.push(box);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
-          ctx.lineWidth = 3.2;
-          ctx.strokeStyle = 'rgba(10, 15, 24, 0.88)';
+          ctx.lineWidth = 3.4;
+          ctx.strokeStyle = 'rgba(10, 15, 24, 0.92)';
           ctx.strokeText(label, lx, ly);
           ctx.fillStyle = '#fefce8';
           ctx.fillText(label, lx, ly);
@@ -867,15 +867,20 @@ function drawMapCanvas(
     }
   }
 
-  // Draw crisp short labels & selected highlight ring ONLY when map is expanded!
+  // Draw crisp, zoom-tiered non-overlapping short labels & selected highlight ring ONLY when map is expanded!
   if (isExpanded && outPois) {
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const pillFontSize = zoom >= 2 ? 11.5 : 10.5;
+    ctx.font = `700 ${pillFontSize}px sans-serif`;
+
     for (let i = 0; i < outPois.length; i++) {
       const poi = outPois[i];
       const [mx, mz] = toMap(poi.x, poi.z);
       if (mx < 10 || mx > w - 10 || mz < 10 || mz > h - 10) continue;
 
-      if (selectedPoiId === poi.id) {
+      const isSelected = selectedPoiId === poi.id;
+      if (isSelected) {
         ctx.beginPath();
         ctx.arc(mx, mz, 13, 0, Math.PI * 2);
         ctx.strokeStyle = '#ffffff';
@@ -883,14 +888,35 @@ function drawMapCanvas(
         ctx.stroke();
       }
 
-      // Compact dark pill label under landmark
-      ctx.font = `bold ${Math.round(10 * Math.max(0.95, pxScale))}px sans-serif`;
+      // Region waypoints already have serif titles rendered above — skip duplicate pill labels!
+      if (poi.id.startsWith('region-wp-')) continue;
+
+      // Zoom-tiered visibility: keep 1x zoom super clean (secondary Forge/Wind/Sanctuary labels appear at >=1.5x or when selected)
+      const isSecondary =
+        poi.kind === 'FORGE' || poi.kind === 'SHRINE' || poi.kind === 'SANCTUARY';
+      if (isSecondary && zoom < 1.5 && !isSelected) continue;
+
       const tw = ctx.measureText(poi.shortLabel).width;
-      const ly = mz + 16;
-      ctx.fillStyle = 'rgba(12, 10, 9, 0.78)';
-      ctx.fillRect(mx - tw / 2 - 4, ly - 9, tw + 8, 12);
+      const lx = Math.max(tw * 0.5 + 8, Math.min(w - tw * 0.5 - 8, mx));
+      const ly = Math.min(h - 6, mz + 17);
+      const box = {
+        x1: lx - tw * 0.5 - 5,
+        y1: ly - pillFontSize - 2,
+        x2: lx + tw * 0.5 + 5,
+        y2: ly + 4,
+      };
+      const overlaps =
+        !isSelected &&
+        placedLabelBoxes.some(
+          (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
+        );
+      if (overlaps) continue;
+      placedLabelBoxes.push(box);
+
+      ctx.fillStyle = 'rgba(12, 10, 9, 0.84)';
+      ctx.fillRect(lx - tw / 2 - 4, ly - pillFontSize, tw + 8, pillFontSize + 4);
       ctx.fillStyle = poi.accentColor;
-      ctx.fillText(poi.shortLabel, mx, ly);
+      ctx.fillText(poi.shortLabel, lx, ly);
     }
   }
 
@@ -943,7 +969,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
   const [expandedZoomIdx, setExpandedZoomIdx] = useState(0);
   const [selectedPoi, setSelectedPoi] = useState<MapPoiItem | null>(null);
 
-  const size = compact ? 108 : 154;
+  const size = compact ? 120 : 176;
   const zoom = MINIMAP_ZOOM_STEPS[zoomIdx];
   const expandedZoom = MINIMAP_ZOOM_STEPS[expandedZoomIdx];
 
@@ -997,19 +1023,30 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
       }
       const expCanvas = expandedCanvasRef.current;
       if (expCanvas && expanded) {
+        const rect = expCanvas.getBoundingClientRect();
+        const logicalSize = Math.max(320, Math.round(Math.min(rect.width || 680, rect.height || 680)));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const targetPx = Math.round(logicalSize * dpr);
+        if (expCanvas.width !== targetPx || expCanvas.height !== targetPx) {
+          expCanvas.width = targetPx;
+          expCanvas.height = targetPx;
+        }
         const ctx = expCanvas.getContext('2d');
         if (ctx) {
           const pois: MapPoiItem[] = [];
+          ctx.save();
+          ctx.scale(dpr, dpr);
           drawMapCanvas(
             ctx,
-            expCanvas.width,
-            expCanvas.height,
+            logicalSize,
+            logicalSize,
             expandedZoom,
             true,
             selectedPoi?.id ?? null,
             nowMs,
             pois
           );
+          ctx.restore();
           latestPoisRef.current = pois;
         }
       }
@@ -1022,8 +1059,8 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
     const canvas = expandedCanvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const clickX = ((e.clientX - rect.left) / rect.width) * canvas.width;
-    const clickY = ((e.clientY - rect.top) / rect.height) * canvas.height;
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
 
     const halfSize = getActiveWorldHalfSize();
     const worldSpan = halfSize * 2;
@@ -1037,8 +1074,8 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
     let best: MapPoiItem | null = null;
     let bestDistPx = 28;
     for (const poi of latestPoisRef.current) {
-      const mx = ((poi.x - (viewCenterX - halfView)) / viewSpan) * canvas.width;
-      const mz = ((poi.z - (viewCenterZ - halfView)) / viewSpan) * canvas.height;
+      const mx = ((poi.x - (viewCenterX - halfView)) / viewSpan) * rect.width;
+      const mz = ((poi.z - (viewCenterZ - halfView)) / viewSpan) * rect.height;
       const d = Math.hypot(mx - clickX, mz - clickY);
       if (d < bestDistPx) {
         bestDistPx = d;
@@ -1142,7 +1179,7 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
           }}
         >
           <div
-            className="w-full max-w-xl rounded-2xl bg-stone-950/95 border-2 border-amber-500/55 shadow-[0_0_50px_rgba(245,158,11,0.22)] p-3.5 sm:p-4 text-stone-100 flex flex-col gap-3 max-h-[92dvh]"
+            className="w-full max-w-4xl rounded-2xl bg-stone-950/95 border-2 border-amber-500/55 shadow-[0_0_50px_rgba(245,158,11,0.22)] p-3.5 sm:p-5 text-stone-100 flex flex-col gap-3 max-h-[95dvh]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -1200,12 +1237,12 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
               </div>
             </div>
 
-            {/* Interactive Map Canvas */}
-            <div className="relative mx-auto w-full max-w-[440px] aspect-square rounded-xl overflow-hidden border border-amber-500/40 bg-stone-900 shadow-inner">
+            {/* Interactive Map Canvas (Large & crisp HiDPI) */}
+            <div className="relative mx-auto w-[min(86vw,74dvh,720px)] aspect-square rounded-xl overflow-hidden border border-amber-500/40 bg-stone-900 shadow-inner">
               <canvas
                 ref={expandedCanvasRef}
-                width={440}
-                height={440}
+                width={720}
+                height={720}
                 onClick={handleExpandedCanvasClick}
                 className="w-full h-full block cursor-crosshair"
               />
@@ -2222,6 +2259,7 @@ export function HUD() {
   const mode = useGameStore((s) => s.mode);
   const roomPlayers = useGameStore((s) => s.roomPlayers);
   const inStealthBush = useGameStore((s) => s.inStealthBush);
+  const isSwimming = useGameStore((s) => s.isSwimming);
   const inMudSlow = useGameStore((s) => s.inMudSlow);
   const inBossMud = useGameStore((s) => s.inBossMud);
   const stealthBrokenUntil = useGameStore((s) => s.stealthBrokenUntil);
@@ -3308,6 +3346,12 @@ export function HUD() {
               Miễn sát thương ({(spawnProtRemMs / 1000).toFixed(1)}s)
             </div>
           )}
+          {isSwimming && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/92 border border-cyan-400/80 text-cyan-200 text-[11px] font-bold shadow-lg">
+              <Droplets className="w-3.5 h-3.5 text-cyan-300" />
+              {tr(language, 'Đang bơi • Khóa vũ khí', 'Swimming • Weapons Locked')}
+            </div>
+          )}
           {inMudSlow && (
             <div
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold shadow-lg ${
@@ -3370,6 +3414,12 @@ export function HUD() {
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-950/92 border border-sky-400/80 text-sky-200 text-xs font-bold shadow-lg animate-pulse">
                 <Shield className="w-3.5 h-3.5 text-sky-300" />
                 {tr(language, 'Miễn sát thương', 'Spawn Shield')} ({(spawnProtRemMs / 1000).toFixed(1)}s)
+              </div>
+            )}
+            {isSwimming && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/92 border border-cyan-400/80 text-cyan-200 text-xs font-bold shadow-lg">
+                <Droplets className="w-3.5 h-3.5 text-cyan-300" />
+                {tr(language, 'Đang bơi • Không thể sử dụng vũ khí', 'Swimming • Weapons Disabled')}
               </div>
             )}
             {inMudSlow && (
@@ -3445,7 +3495,9 @@ export function HUD() {
               {/* Slot 1: Equipped Melee + Ref-driven Cooldown Sweep & Combo Badge (0 HUD re-renders!) */}
               <div
                 data-tour="skill-melee"
-                className="relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden"
+                className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden transition-opacity ${
+                  isSwimming ? 'opacity-35 grayscale' : ''
+                }`}
                 style={{ borderColor: meleeColor }}
                 title={`${getWeaponDisplayName(player.equippedMelee, language)} (+${player.equippedMelee.damageBonus} ATK)`}
               >
@@ -3465,7 +3517,9 @@ export function HUD() {
               {/* Slot 2: Equipped Bow + Arrow Count */}
               <div
                 data-tour="skill-bow"
-                className="relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden"
+                className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden transition-opacity ${
+                  isSwimming ? 'opacity-35 grayscale' : ''
+                }`}
                 style={{ borderColor: bowColor }}
                 title={`${getWeaponDisplayName(player.equippedBow, language)} (+${player.equippedBow.damageBonus} ATK)`}
               >
@@ -3500,8 +3554,8 @@ export function HUD() {
               {/* Slot 3: Weapon Art [R] */}
               <div
                 data-tour="skill-art"
-                className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden ${
-                  activeWeaponArt ? '' : 'opacity-45'
+                className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden transition-opacity ${
+                  activeWeaponArt && !isSwimming ? '' : 'opacity-35 grayscale'
                 }`}
                 style={{ borderColor: activeWeaponArt ? activeWeaponArt.art.colorHex : '#57534e' }}
                 title={
