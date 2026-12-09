@@ -4,6 +4,12 @@
  * and working sample AnimationClips so creators can import directly into Blender and export .glb.
  */
 
+import {
+  ASSET_AMBIENT_VFX_PRESETS,
+  PLAYER_EFFECT_BODY_ANIMS,
+  PLAYER_EFFECT_PRESETS,
+} from '../shared/mapAssetTypes.mjs';
+
 function packFloat32(arr) {
   const buf = Buffer.alloc(arr.length * 4);
   for (let i = 0; i < arr.length; i++) {
@@ -166,8 +172,24 @@ export const GLTF_TEMPLATE_PRESETS = {
     filename: 'lumina_prop_shop_station_template.gltf',
     label: { vi: 'Mẫu Trạm Mua Bán / Bàn Rèn (Shop / Forge)', en: 'Shop / Forge Station Template' },
     desc: {
-      vi: 'Gồm Root, Base_Stand, Emblem_Float, sockets Interact_Socket & VFX_Origin cùng 2 animation mẫu: "idle", "interact".',
-      en: 'Includes Root, Base_Stand, Emblem_Float, Interact_Socket & VFX_Origin, plus 2 sample clips: "idle", "interact".',
+      vi: 'Gồm Root, Base_Stand, Emblem_Float, sockets Interact_Socket & VFX_Origin cùng 2 animation mẫu: "idle", "interact" và metadata VFX.',
+      en: 'Includes Root, Base_Stand, Emblem_Float, Interact_Socket & VFX_Origin, 2 sample clips, and VFX metadata.',
+    },
+  },
+  prop_player_vfx: {
+    filename: 'lumina_prop_player_vfx_template.gltf',
+    label: { vi: 'Mẫu Vật Thể + Hiệu Ứng Tự Thân & Lên Player (VFX Prop)', en: 'Ambient & Player VFX Prop Template' },
+    desc: {
+      vi: 'Gồm Root, Body, Aura_Emitter, sockets VFX_Origin & PlayerVFX_Socket, 3 clip mẫu và sẵn extras.luminaAssetVfx + extras.luminaPlayerEffect (upload .glb là tự apply ngay!).',
+      en: 'Includes Root, Body, Aura_Emitter, VFX_Origin & PlayerVFX_Socket, 3 sample clips, and embedded extras.luminaAssetVfx + extras.luminaPlayerEffect for instant auto-apply on upload.',
+    },
+  },
+  humanoid_player: {
+    filename: 'lumina_humanoid_player_template.gltf',
+    label: { vi: 'Mẫu Nhân Vật Chuẩn (HumanoidRig — Body → Leg_L/R)', en: 'Canonical Player HumanoidRig Template' },
+    desc: {
+      vi: 'Cây khớp chuẩn mới nhất: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Chân gắn trực tiếp vào Body, sẵn vật liệu Mat_Cloak_Crimson & Mat_Sword_Silver + clip idle/run.',
+      en: 'Canonical articulated hierarchy: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R) with Mat_Cloak_Crimson, Mat_Sword_Silver, and sample idle/run clips.',
     },
   },
 };
@@ -175,6 +197,100 @@ export const GLTF_TEMPLATE_PRESETS = {
 export function generateGltfTemplate(presetKey) {
   const key = presetKey in GLTF_TEMPLATE_PRESETS ? presetKey : 'prop_interactive';
   const b = new GltfBuilder();
+
+  if (key === 'humanoid_player') {
+    const materials = [
+      {
+        name: 'Mat_Cloak_Crimson',
+        pbrMetallicRoughness: { baseColorFactor: [0.76, 0.16, 0.14, 1], metallicFactor: 0.05, roughnessFactor: 0.72 },
+      },
+      {
+        name: 'Mat_Armor_Leather',
+        pbrMetallicRoughness: { baseColorFactor: [0.24, 0.18, 0.15, 1], metallicFactor: 0.1, roughnessFactor: 0.8 },
+      },
+      {
+        name: 'Mat_Sword_Silver',
+        pbrMetallicRoughness: { baseColorFactor: [0.85, 0.88, 0.92, 1], metallicFactor: 0.75, roughnessFactor: 0.25 },
+      },
+    ];
+    // Meshes positioned relative to their joint pivots (matching blender_build_player_articulated.py)
+    const bodyMesh = b.addMesh(buildBoxGeometry(0.22, 0.0, 0.66, 0.15), 0, 'Body_Mesh');
+    const headMesh = b.addMesh(buildBoxGeometry(0.16, 0.0, 0.34, 0.16), 0, 'Head_Mesh');
+    const armMesh = b.addMesh(buildBoxGeometry(0.075, -0.48, 0.04, 0.075), 0, 'Arm_Mesh');
+    const legMesh = b.addMesh(buildBoxGeometry(0.08, -0.56, 0.02, 0.095), 1, 'Leg_Mesh');
+    const swordMesh = b.addMesh(buildBoxGeometry(0.03, -0.05, 0.82, 0.02), 2, 'Weapon_Mesh');
+    const meshes = [bodyMesh, headMesh, armMesh, legMesh, swordMesh];
+
+    // Node indices:
+    // 0: PlayerRoot -> [1]
+    // 1: Body (hip center Y = 0.56) -> [2:Head, 3:Arm_L, 4:Arm_R, 6:Leg_L, 7:Leg_R]
+    // 4: Arm_R -> [5:Weapon]
+    const nodes = [
+      { name: 'PlayerRoot', children: [1] },
+      { name: 'Body', translation: [0, 0.56, 0], mesh: 0, children: [2, 3, 4, 6, 7] },
+      { name: 'Head', translation: [0, 0.68, 0], mesh: 1 },
+      { name: 'Arm_L', translation: [0.275, 0.62, 0], mesh: 2 },
+      { name: 'Arm_R', translation: [-0.275, 0.62, 0], mesh: 2, children: [5] },
+      { name: 'Weapon', translation: [-0.04, -0.46, 0.02], mesh: 4 },
+      { name: 'Leg_L', translation: [0.135, 0, 0], mesh: 3 },
+      { name: 'Leg_R', translation: [-0.135, 0, 0], mesh: 3 },
+    ];
+
+    const tIdle = b.addFloatAccessor([0, 1.0, 2.0], 'SCALAR', [0], [2.0]);
+    const pIdle = b.addFloatAccessor([0, 0.56, 0, 0, 0.59, 0, 0, 0.56, 0], 'VEC3');
+    const tRun = b.addFloatAccessor([0, 0.25, 0.5, 0.75, 1.0], 'SCALAR', [0], [1.0]);
+    const qLegFwd = b.addFloatAccessor(
+      [0, 0, 0, 1, 0.34, 0, 0, 0.9404, 0, 0, 0, 1, -0.34, 0, 0, 0.9404, 0, 0, 0, 1],
+      'VEC4'
+    );
+    const qLegBack = b.addFloatAccessor(
+      [0, 0, 0, 1, -0.34, 0, 0, 0.9404, 0, 0, 0, 1, 0.34, 0, 0, 0.9404, 0, 0, 0, 1],
+      'VEC4'
+    );
+    const animations = [
+      {
+        name: 'idle',
+        samplers: [{ input: tIdle, output: pIdle, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 1, path: 'translation' } }],
+      },
+      {
+        name: 'run',
+        samplers: [
+          { input: tRun, output: qLegFwd, interpolation: 'LINEAR' },
+          { input: tRun, output: qLegBack, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 6, path: 'rotation' } },
+          { sampler: 1, target: { node: 7, path: 'rotation' } },
+          { sampler: 1, target: { node: 3, path: 'rotation' } },
+          { sampler: 0, target: { node: 4, path: 'rotation' } },
+        ],
+      },
+    ];
+
+    const bufferInfo = b.toBase64Uri();
+    const gltfDoc = {
+      asset: {
+        version: '2.0',
+        generator: 'Lumina Open-World HumanoidRig Template Generator v1.3.6',
+        copyright: "Lumina: Meadow's Edge (1 unit = 1m, +Z forward, Y = 0 ground)",
+      },
+      scene: 0,
+      scenes: [{ name: 'Lumina_Humanoid_Template', nodes: [0] }],
+      nodes,
+      meshes,
+      materials,
+      animations,
+      buffers: [bufferInfo],
+      bufferViews: b.bufferViews,
+      accessors: b.accessors,
+    };
+
+    return {
+      filename: GLTF_TEMPLATE_PRESETS.humanoid_player.filename,
+      json: JSON.stringify(gltfDoc, null, 2),
+    };
+  }
 
   const materials = [
     {
@@ -210,9 +326,35 @@ export function generateGltfTemplate(presetKey) {
     b.addMesh(topGeo, 1, key === 'prop_shop_station' ? 'Emblem_Mesh' : 'Top_Mesh'),
   ];
 
-  // Nodes: 0=Root, 1=Body/Base, 2=Moving_Part/Emblem, 3=VFX_Origin, 4=Interact_Socket
+  // Default embedded VFX metadata (editable in Blender Custom Properties or raw .gltf JSON)
+  const vfxExtrasByPreset = {
+    prop_static: {
+      luminaAssetVfx: { preset: 'NONE', color: '#34d399', intensity: 1.0, speed: 1.0, radius: 1.4 },
+      luminaPlayerEffect: { preset: 'NONE', color: '#34d399', durationSec: 1.2, intensity: 1.0, bodyAnim: 'NONE' },
+    },
+    prop_interactive: {
+      luminaAssetVfx: { preset: 'WIND_SWIRL', color: '#06b6d4', intensity: 1.1, speed: 1.3, radius: 1.3 },
+      luminaPlayerEffect: { preset: 'SPEED_SURGE', color: '#06b6d4', durationSec: 4.0, intensity: 1.1, bodyAnim: 'NONE' },
+    },
+    prop_shop_station: {
+      luminaAssetVfx: { preset: 'GOLDEN_SPARKLE', color: '#f59e0b', intensity: 1.0, speed: 0.9, radius: 1.45 },
+      luminaPlayerEffect: { preset: 'SHIELD_BLESS', color: '#f59e0b', durationSec: 1.2, intensity: 0.95, bodyAnim: 'NONE' },
+    },
+    prop_player_vfx: {
+      luminaAssetVfx: { preset: 'HEAL_MOTES', color: '#34d399', intensity: 1.15, speed: 1.0, radius: 1.6 },
+      luminaPlayerEffect: { preset: 'HEAL_AURA', color: '#34d399', durationSec: 1.4, intensity: 1.05, bodyAnim: 'CHEER_LIFT' },
+    },
+  };
+  const luminaExtras = {
+    ...(vfxExtrasByPreset[key] || vfxExtrasByPreset.prop_interactive),
+    luminaAssetVfxPresets: ASSET_AMBIENT_VFX_PRESETS,
+    luminaPlayerEffectPresets: PLAYER_EFFECT_PRESETS,
+    luminaPlayerEffectBodyAnims: PLAYER_EFFECT_BODY_ANIMS,
+  };
+
+  // Nodes: 0=Root, 1=Body/Base, 2=Moving_Part/Emblem/Aura_Emitter, 3=VFX_Origin, 4=Interact_Socket, 5=PlayerVFX_Socket
   const nodes = [
-    { name: 'Root', children: [1, 2, 3, 4] },
+    { name: 'Root', children: [1, 2, 3, 4, 5], extras: luminaExtras },
     { name: key === 'prop_shop_station' ? 'Base_Stand' : 'Body', mesh: 0 },
     {
       name:
@@ -220,7 +362,9 @@ export function generateGltfTemplate(presetKey) {
           ? 'Top_Canopy'
           : key === 'prop_shop_station'
             ? 'Emblem_Float'
-            : 'Moving_Part',
+            : key === 'prop_player_vfx'
+              ? 'Aura_Emitter'
+              : 'Moving_Part',
       mesh: 1,
       translation: [0, 0, 0],
       rotation: [0, 0, 0, 1],
@@ -228,6 +372,7 @@ export function generateGltfTemplate(presetKey) {
     },
     { name: 'VFX_Origin', translation: [0, 1.35, 0] },
     { name: 'Interact_Socket', translation: [0, 1.1, 0.9] },
+    { name: 'PlayerVFX_Socket', translation: [0, 0.9, 0] },
   ];
 
   // Animation helpers targeting Node 2 (Moving_Part / Emblem_Float / Top_Canopy)
@@ -244,7 +389,7 @@ export function generateGltfTemplate(presetKey) {
     });
   }
 
-  if (key === 'prop_interactive') {
+  if (key === 'prop_interactive' || key === 'prop_player_vfx') {
     // 2. trigger_activate (bounce / squash & stretch)
     const tAcc = b.addFloatAccessor([0, 0.18, 0.42, 0.65], 'SCALAR', [0], [0.65]);
     const sAcc = b.addFloatAccessor(
@@ -257,23 +402,40 @@ export function generateGltfTemplate(presetKey) {
       channels: [{ sampler: 0, target: { node: 2, path: 'scale' } }],
     });
 
-    // 3. harvest_shake (quick shake left/right)
-    const t2 = b.addFloatAccessor([0, 0.1, 0.22, 0.34, 0.45], 'SCALAR', [0], [0.45]);
-    const q2 = b.addFloatAccessor(
-      [
-        0, 0, 0, 1,
-        0, 0, 0.11, 0.9939,
-        0, 0, -0.11, 0.9939,
-        0, 0, 0.06, 0.9982,
-        0, 0, 0, 1,
-      ],
-      'VEC4'
-    );
-    animations.push({
-      name: 'harvest_shake',
-      samplers: [{ input: t2, output: q2, interpolation: 'LINEAR' }],
-      channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }],
-    });
+    // 3. harvest_shake or player_vfx_pulse
+    if (key === 'prop_player_vfx') {
+      const tP = b.addFloatAccessor([0, 0.75, 1.5], 'SCALAR', [0], [1.5]);
+      const sP = b.addFloatAccessor([1, 1, 1, 1.14, 1.14, 1.14, 1, 1, 1], 'VEC3');
+      const qP = b.addFloatAccessor([0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, -1], 'VEC4');
+      animations.push({
+        name: 'player_vfx_pulse',
+        samplers: [
+          { input: tP, output: sP, interpolation: 'LINEAR' },
+          { input: tP, output: qP, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 2, path: 'scale' } },
+          { sampler: 1, target: { node: 2, path: 'rotation' } },
+        ],
+      });
+    } else {
+      const t2 = b.addFloatAccessor([0, 0.1, 0.22, 0.34, 0.45], 'SCALAR', [0], [0.45]);
+      const q2 = b.addFloatAccessor(
+        [
+          0, 0, 0, 1,
+          0, 0, 0.11, 0.9939,
+          0, 0, -0.11, 0.9939,
+          0, 0, 0.06, 0.9982,
+          0, 0, 0, 1,
+        ],
+        'VEC4'
+      );
+      animations.push({
+        name: 'harvest_shake',
+        samplers: [{ input: t2, output: q2, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }],
+      });
+    }
   }
 
   if (key === 'prop_shop_station') {
@@ -301,8 +463,9 @@ export function generateGltfTemplate(presetKey) {
   const gltfDoc = {
     asset: {
       version: '2.0',
-      generator: 'Lumina Open-World PropRig Template Generator v1.2',
+      generator: 'Lumina Open-World PropRig Template Generator v1.3',
       copyright: 'Lumina: Meadow\'s Edge (1 unit = 1m, +Z forward, Y = 0 ground)',
+      extras: luminaExtras,
     },
     scene: 0,
     scenes: [{ name: 'Lumina_Template_Scene', nodes: [0] }],

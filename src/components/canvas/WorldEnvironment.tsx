@@ -683,9 +683,10 @@ function SingleStealthBush({
     const p = specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
     const distSq = (p.x - bush.x) * (p.x - bush.x) + (p.z - bush.z) * (p.z - bush.z);
     const isNearOrInside = distSq <= bush.radius * bush.radius;
-    const targetOpacity = isNearOrInside ? 0.34 : 0.96;
+    const targetOpacity = isNearOrInside ? 0.26 : 0.96;
     for (let i = 0; i < fadeMats.length; i++) {
-      fadeMats[i].opacity = THREE.MathUtils.damp(fadeMats[i].opacity, targetOpacity, 9.5, dt);
+      fadeMats[i].opacity = THREE.MathUtils.damp(fadeMats[i].opacity, targetOpacity, 10, dt);
+      fadeMats[i].depthWrite = fadeMats[i].opacity >= 0.85;
     }
     if (groupRef.current) {
       groupRef.current.rotation.z = Math.sin(state.clock.elapsedTime * 1.8 + bush.x) * 0.022;

@@ -70,6 +70,18 @@ const AdminMapAssetsTab = lazy(() =>
 
 type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'MAP_ASSETS' | 'SKINS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
+type ConfigGroupFilter = 'WORLD' | 'PLAYER' | 'COMBAT' | 'BOSS_TIMERS' | 'ALL';
+
+const CONFIG_SECTION_GROUP: Record<keyof GameBalanceConfig, Exclude<ConfigGroupFilter, 'ALL'>> = {
+  map: 'WORLD',
+  mobs: 'WORLD',
+  player: 'PLAYER',
+  cooldowns: 'PLAYER',
+  weapons: 'COMBAT',
+  skills: 'COMBAT',
+  enemies: 'BOSS_TIMERS',
+  worldTimers: 'BOSS_TIMERS',
+};
 
 interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
   key: keyof GameBalanceConfig[S];
@@ -155,6 +167,8 @@ export function AdminPage() {
   const [defaults, setDefaults] = useState<GameBalanceConfig>(() => cloneDefaultGameConfig());
   const [configSaving, setConfigSaving] = useState(false);
   const [configLoading, setConfigLoading] = useState(false);
+  const [configGroup, setConfigGroup] = useState<ConfigGroupFilter>('WORLD');
+  const [configSearch, setConfigSearch] = useState('');
 
   const pushToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -399,22 +413,36 @@ export function AdminPage() {
     accentCls: string,
     fields: ConfigFieldDef<S>[]
   ) => {
+    const q = configSearch.trim().toLowerCase();
+    if (!q && configGroup !== 'ALL' && CONFIG_SECTION_GROUP[section] !== configGroup) {
+      return null;
+    }
+    const visibleFields = q
+      ? fields.filter(
+          (f) =>
+            f.label.toLowerCase().includes(q) ||
+            String(f.key).toLowerCase().includes(q) ||
+            f.detail.toLowerCase().includes(q)
+        )
+      : fields;
+    if (visibleFields.length === 0) return null;
+
     const curSec = config[section] as Record<string, number>;
     const defSec = defaults[section] as Record<string, number>;
     const secModified = fields.some((f) => curSec[f.key as string] !== defSec[f.key as string]);
 
     return (
-      <div className="rounded-2xl bg-stone-900/90 border border-stone-800 p-4 sm:p-5 shadow-xl flex flex-col gap-3">
-        <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-stone-800/90">
+      <div className="rounded-2xl bg-stone-900/90 border border-stone-800 p-3.5 sm:p-4 shadow-xl flex flex-col gap-2.5">
+        <div className="flex items-start justify-between gap-2 pb-2 border-b border-stone-800/90">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center border shrink-0 ${accentCls}`}>
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center border shrink-0 ${accentCls}`}>
               {icon}
             </div>
             <div className="min-w-0">
-              <h3 className="font-display font-bold text-sm sm:text-base text-amber-100 truncate">
+              <h3 className="font-display font-bold text-sm text-amber-100 truncate">
                 {title}
               </h3>
-              <p className="text-[11px] text-stone-400">{subtitle}</p>
+              <p className="text-[11px] text-stone-400 truncate">{subtitle}</p>
             </div>
           </div>
           {secModified && (
@@ -429,8 +457,8 @@ export function AdminPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {fields.map((f) => {
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {visibleFields.map((f) => {
             const k = f.key as string;
             const fieldId = `${section}.${k}`;
             const val = curSec[k];
@@ -621,29 +649,59 @@ export function AdminPage() {
 
   return (
     <div className="h-[100dvh] w-screen overflow-y-auto bg-stone-950 text-stone-100 select-text">
-      {/* Top Sticky Admin Header */}
-      <header className="sticky top-0 z-30 bg-stone-950/92 backdrop-blur-md border-b border-stone-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/30 to-orange-900/50 border border-amber-400/70 flex items-center justify-center shadow">
-              <Shield className="w-5 h-5 text-amber-300" />
+      {/* Top Sticky Compact Admin Header */}
+      <header className="sticky top-0 z-30 bg-stone-950/95 backdrop-blur-md border-b border-stone-800">
+        <div className="max-w-[1680px] mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500/30 to-orange-900/50 border border-amber-400/70 flex items-center justify-center shadow shrink-0">
+              <Shield className="w-4 h-4 text-amber-300" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-display font-extrabold text-base sm:text-lg text-amber-200 tracking-wide">
-                  LUMINA ADMIN CONSOLE
-                </h1>
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold text-amber-300">
-                  ADMIN: {adminUser.username}
-                </span>
-              </div>
-              <p className="text-[11px] text-stone-400">
-                Quản lý tài khoản người chơi & cân bằng thông số trò chơi real-time
-              </p>
+            <div className="min-w-0 flex items-center gap-2 flex-wrap">
+              <h1 className="font-display font-extrabold text-sm sm:text-base text-amber-200 tracking-wide truncate">
+                LUMINA ADMIN
+              </h1>
+              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold text-amber-300">
+                {adminUser.username}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* Compact Live Telemetry Pills (replaces tall 5-card KPI row) */}
+          <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-mono">
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-stone-900/90 border border-stone-800 text-stone-300" title="Người chơi đang Online (WS)">
+              <Activity className="w-3 h-3 text-emerald-400" />
+              Online: <strong className="text-emerald-300">{overview?.onlinePlayers ?? 0}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-stone-900/90 border border-stone-800 text-stone-300" title={`Uptime: ${formatUptime(overview?.uptimeSec ?? 0)}`}>
+              <Server className="w-3 h-3 text-sky-400" />
+              Phòng: <strong className="text-sky-300">{overview?.activeRooms ?? 0}</strong>/{overview?.maxRooms ?? 300}
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-stone-900/90 border border-stone-800 text-stone-300">
+              <Users className="w-3 h-3 text-amber-400" />
+              TK: <strong className="text-amber-200">{userStats.total}</strong>
+              {userStats.lockedCount > 0 && (
+                <span className="text-rose-300 flex items-center gap-0.5">
+                  (<Ban className="w-2.5 h-2.5" />{userStats.lockedCount})
+                </span>
+              )}
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-stone-900/90 border border-stone-800 text-stone-300">
+              <Database className={`w-3 h-3 ${overview?.db?.connected ? 'text-emerald-400' : 'text-rose-400'}`} />
+              <strong className={overview?.db?.connected ? 'text-emerald-300' : 'text-rose-300'}>
+                {overview?.db?.connected ? 'DB OK' : 'OFFLINE'}
+              </strong>
+              <span className="text-stone-500">•</span>
+              <Cpu className="w-3 h-3 text-stone-400" />
+              <span>{overview?.memoryMb ?? 0}MB</span>
+            </span>
+            {modifiedFromDefaultsCount > 0 && (
+              <span className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[10px] font-bold text-amber-200">
+                {modifiedFromDefaultsCount} tùy chỉnh
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -651,25 +709,25 @@ export function AdminPage() {
                 void loadUsers();
                 void loadGameConfig();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 border border-stone-700 text-xs font-semibold text-stone-200 transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-xs font-semibold text-stone-200 transition"
             >
               <RefreshCw className="w-3.5 h-3.5 text-amber-300" />
-              Làm mới
+              <span className="hidden sm:inline">Làm mới</span>
             </button>
             <a
               href="/"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 border border-amber-500/40 text-xs font-semibold text-amber-200 transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-amber-500/40 text-xs font-semibold text-amber-200 transition"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Về Game
+              <span className="hidden sm:inline">Về Game</span>
             </a>
             <button
               type="button"
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/50 text-xs font-bold text-rose-200 transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/50 text-xs font-bold text-rose-200 transition"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Đăng xuất
+              <span className="hidden sm:inline">Đăng xuất</span>
             </button>
           </div>
         </div>
@@ -702,114 +760,33 @@ export function AdminPage() {
         </div>
       )}
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5 pb-16">
-        {/* Live Telemetry Summary Cards */}
-        <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5">
-            <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
-              <span>Đang Online (WS)</span>
-              <Activity className="w-4 h-4 text-emerald-400" />
-            </div>
-            <div className="mt-1 text-2xl font-mono font-extrabold text-emerald-300">
-              {overview?.onlinePlayers ?? 0}
-            </div>
-            <div className="text-[10px] text-stone-500 mt-0.5">
-              {overview?.onlineProfilesCount ?? 0} hồ sơ đã định danh
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5">
-            <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
-              <span>Phòng đang mở</span>
-              <Server className="w-4 h-4 text-sky-400" />
-            </div>
-            <div className="mt-1 text-2xl font-mono font-extrabold text-sky-300">
-              {overview?.activeRooms ?? 0}
-              <span className="text-xs text-stone-500 font-normal">/{overview?.maxRooms ?? 300}</span>
-            </div>
-            <div className="text-[10px] text-stone-500 mt-0.5">
-              Uptime: {formatUptime(overview?.uptimeSec ?? 0)}
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5">
-            <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
-              <span>Tổng Tài khoản</span>
-              <Users className="w-4 h-4 text-amber-400" />
-            </div>
-            <div className="mt-1 text-2xl font-mono font-extrabold text-amber-200">
-              {userStats.total}
-            </div>
-            <div className="text-[10px] text-stone-500 mt-0.5">
-              {userStats.registeredCount} đã đăng ký
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5">
-            <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
-              <span>Tài khoản bị khóa</span>
-              <Ban className="w-4 h-4 text-rose-400" />
-            </div>
-            <div className="mt-1 text-2xl font-mono font-extrabold text-rose-300">
-              {userStats.lockedCount}
-            </div>
-            <div className="text-[10px] text-stone-500 mt-0.5">Bị chặn login & vào phòng</div>
-          </div>
-
-          <div className="rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5 col-span-2 lg:col-span-1">
-            <div className="flex items-center justify-between text-stone-400 text-[11px] font-semibold">
-              <span>PostgreSQL & RAM</span>
-              <Database
-                className={`w-4 h-4 ${overview?.db?.connected ? 'text-emerald-400' : 'text-rose-400'}`}
-              />
-            </div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span
-                className={`text-sm font-extrabold ${
-                  overview?.db?.connected ? 'text-emerald-300' : 'text-rose-300'
-                }`}
-              >
-                {overview?.db?.connected ? 'CONNECTED' : 'OFFLINE'}
-              </span>
-              <span className="text-xs font-mono text-stone-400 flex items-center gap-1">
-                <Cpu className="w-3 h-3" />
-                {overview?.memoryMb ?? 0} MB
-              </span>
-            </div>
-            <div className="text-[10px] text-stone-500 mt-0.5 truncate">
-              {modifiedFromDefaultsCount > 0
-                ? `${modifiedFromDefaultsCount} thông số đang tùy chỉnh`
-                : 'Thông số game: Mặc định'}
-            </div>
-          </div>
-        </section>
-
-        {/* Navigation Tabs */}
-        <nav className="flex flex-wrap items-center gap-2 border-b border-stone-800 pb-3">
+      <main className="max-w-[1680px] mx-auto px-3 sm:px-5 py-2.5 space-y-3 pb-6">
+        {/* Navigation Tabs (single scrollable strip, compact vertical footprint) */}
+        <nav className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-stone-800 pb-2">
           <button
             type="button"
             onClick={() => setActiveTab('USERS')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'USERS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
                 : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Users className="w-4 h-4" />
-            Quản lý Người dùng ({userStats.total})
+            <Users className="w-3.5 h-3.5" />
+            Người dùng ({userStats.total})
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('CONFIG')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'CONFIG'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
                 : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Sliders className="w-4 h-4" />
-            Tùy chỉnh Thông số Game
+            <Sliders className="w-3.5 h-3.5" />
+            Thông số Game
             {hasUnsavedConfigChanges && (
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
             )}
@@ -818,53 +795,53 @@ export function AdminPage() {
           <button
             type="button"
             onClick={() => setActiveTab('WORLD_MAP')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'WORLD_MAP'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
                 : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
             }`}
           >
-            <MapIcon className="w-4 h-4" />
-            Bản Đồ &amp; Vùng (Regions)
+            <MapIcon className="w-3.5 h-3.5" />
+            Bản Đồ &amp; Vùng
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('MAP_ASSETS')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'MAP_ASSETS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
                 : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Layers className="w-4 h-4" />
+            <Layers className="w-3.5 h-3.5" />
             Kho Asset Bản Đồ
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('SKINS')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'SKINS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
                 : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Box className="w-4 h-4" />
-            Quản lý Skin 3D (.glb)
+            <Box className="w-3.5 h-3.5" />
+            Skin 3D (.glb)
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('ROOMS')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'ROOMS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-lg'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
                 : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Server className="w-4 h-4" />
-            Phòng đang hoạt động ({overview?.activeRooms ?? 0})
+            <Server className="w-3.5 h-3.5" />
+            Phòng ({overview?.activeRooms ?? 0})
           </button>
         </nav>
 
@@ -1103,13 +1080,13 @@ export function AdminPage() {
 
         {/* ================= TAB 2: GAME PARAMETERS CONFIG ================= */}
         {activeTab === 'CONFIG' && (
-          <section className="space-y-4">
-            {/* Sticky Action Bar */}
-            <div className="sticky top-[65px] z-20 rounded-2xl bg-stone-900/95 backdrop-blur-md border border-amber-500/35 p-3.5 shadow-xl flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
+          <section className="space-y-3">
+            {/* Sticky Action & Category Filter Bar */}
+            <div className="sticky top-[52px] z-20 rounded-2xl bg-stone-900/95 backdrop-blur-md border border-amber-500/35 p-3 shadow-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-bold text-amber-100">
-                    Cấu hình Thông số Cân bằng Game
+                    Thông số Cân bằng Game
                   </span>
                   {hasUnsavedConfigChanges ? (
                     <span className="px-2 py-0.5 rounded-full bg-amber-500/25 border border-amber-400 text-[10px] font-extrabold text-amber-200 animate-pulse">
@@ -1121,30 +1098,65 @@ export function AdminPage() {
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  Lưu sẽ đồng bộ ngay lập tức qua WebSocket tới tất cả người chơi và áp dụng cho mọi trận Solo / Co-op / PvP.
-                </p>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={configSaving || configLoading}
+                    onClick={() => void handleResetAllConfig()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-bold text-stone-200 transition disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Khôi phục
+                  </button>
+                  <button
+                    type="button"
+                    disabled={configSaving || configLoading}
+                    onClick={() => void handleSaveConfig()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-stone-950 text-xs font-extrabold shadow-lg transition disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {configSaving ? 'Đang lưu...' : 'Lưu & Áp dụng Live'}
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={configSaving || configLoading}
-                  onClick={() => void handleResetAllConfig()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-bold text-stone-200 transition disabled:opacity-50"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Khôi phục tất cả
-                </button>
-                <button
-                  type="button"
-                  disabled={configSaving || configLoading}
-                  onClick={() => void handleSaveConfig()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-stone-950 text-xs font-extrabold shadow-lg transition disabled:opacity-50"
-                >
-                  <Save className="w-4 h-4" />
-                  {configSaving ? 'Đang lưu...' : 'Lưu & Áp dụng Live'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-800/80">
+                <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap">
+                  {(
+                    [
+                      ['WORLD', 'Bản đồ & Quái'],
+                      ['PLAYER', 'Nhân vật & Hồi chiêu'],
+                      ['COMBAT', 'Vũ khí & Kỹ năng'],
+                      ['BOSS_TIMERS', 'Boss & Chu kỳ PvP'],
+                      ['ALL', 'Tất cả (8)'],
+                    ] as [ConfigGroupFilter, string][]
+                  ).map(([grp, lbl]) => (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() => setConfigGroup(grp)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                        configGroup === grp && !configSearch.trim()
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={configSearch}
+                    onChange={(e) => setConfigSearch(e.target.value)}
+                    placeholder="Tìm nhanh thông số..."
+                    className="w-full pl-8 pr-3 py-1 rounded-lg bg-stone-950 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
+                  />
+                </div>
               </div>
             </div>
 

@@ -707,7 +707,14 @@ function drawMapCanvas(
     if (isPvp && !isSpecSelf && dist > pvpVision) continue;
     if (
       !isSpecSelf &&
-      !canObserverSeeTarget(obs.x, obs.z, rp.currentPos.x, rp.currentPos.z, rp.stealthBroken)
+      !canObserverSeeTarget(
+        obs.x,
+        obs.z,
+        rp.currentPos.x,
+        rp.currentPos.z,
+        rp.stealthBroken,
+        Boolean(rp.inStealth)
+      )
     ) {
       continue;
     }

@@ -6,9 +6,14 @@
 
 import {
   ANIMATION_MODES,
+  ASSET_AMBIENT_VFX_META,
+  ASSET_AMBIENT_VFX_PRESETS,
   ASSET_BEHAVIOR_LIST,
   ASSET_BEHAVIOR_META,
   COLLIDER_TYPES,
+  PLAYER_EFFECT_BODY_ANIMS,
+  PLAYER_EFFECT_PRESET_META,
+  PLAYER_EFFECT_PRESETS,
   sanitizeLocalizedText,
 } from '../shared/mapAssetTypes.mjs';
 
@@ -220,7 +225,7 @@ export const DEFAULT_SEED_MAP_ASSETS = [
     tags: ['shop', 'forge', 'station'],
     defaultModelPath: '/models/forge_altar.glb',
     transform: { defaultScale: 1.0, scaleMin: 1.0, scaleMax: 1.0, randomRotationY: false },
-    animation: { mode: 'NONE' },
+    animation: { mode: 'GLB_CLIP_LOOP' },
     collider: { type: 'SOLID_BOX', radius: 1.2, height: 1.6, halfWidth: 1.2, halfDepth: 0.9 },
     placement: {
       footprintRadius: 2.2,
@@ -231,6 +236,8 @@ export const DEFAULT_SEED_MAP_ASSETS = [
     behaviorConfig: {
       interactRadius: 3.2,
       promptLabel: { vi: 'Mở Bàn Rèn Cổ', en: 'Open Forge Altar' },
+      playerEffect: { preset: 'SHIELD_BLESS', color: '#f59e0b', durationSec: 1.2, intensity: 0.95, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'GOLDEN_SPARKLE', color: '#f59e0b', intensity: 1.0, speed: 0.9, radius: 1.45 },
     },
   }),
   makeSeed({
@@ -267,7 +274,7 @@ export const DEFAULT_SEED_MAP_ASSETS = [
     tags: ['heal', 'shrine', 'rest'],
     defaultModelPath: '/models/prop_shrine.glb',
     transform: { defaultScale: 0.7, scaleMin: 0.7, scaleMax: 0.7, randomRotationY: false },
-    animation: { mode: 'NONE' },
+    animation: { mode: 'GLB_CLIP_LOOP' },
     collider: { type: 'SOLID_CYLINDER', radius: 1.0, height: 2.6 },
     placement: {
       footprintRadius: 2.2,
@@ -275,7 +282,14 @@ export const DEFAULT_SEED_MAP_ASSETS = [
       showOnMinimap: true,
       minimapColor: '#34d399',
     },
-    behaviorConfig: { triggerRadius: 3.6, healPerSec: 8, lightColor: '#34d399', lightIntensity: 1.9 },
+    behaviorConfig: {
+      triggerRadius: 3.6,
+      healPerSec: 8,
+      lightColor: '#34d399',
+      lightIntensity: 1.9,
+      playerEffect: { preset: 'HEAL_AURA', color: '#34d399', durationSec: 1.4, intensity: 1.05, bodyAnim: 'CHEER_LIFT' },
+      assetVfx: { preset: 'HEAL_MOTES', color: '#34d399', intensity: 1.15, speed: 1.0, radius: 1.6 },
+    },
   }),
   makeSeed({
     id: 'builtin_torch_beacon',
@@ -289,10 +303,15 @@ export const DEFAULT_SEED_MAP_ASSETS = [
     tags: ['light', 'torch', 'beacon'],
     defaultModelPath: '/models/torch.glb',
     transform: { defaultScale: 1.6, scaleMin: 1.4, scaleMax: 1.8, offsetY: 0.4, randomRotationY: false },
-    animation: { mode: 'NONE' },
+    animation: { mode: 'GLB_CLIP_LOOP' },
     collider: { type: 'SOLID_CYLINDER', radius: 0.35, height: 2.0 },
     placement: { footprintRadius: 0.9, defaultMinSpacing: 12.0, showOnMinimap: false, minimapColor: '#fde047' },
-    behaviorConfig: { lightColor: '#ffaa44', lightIntensity: 2.6, lightDistance: 14 },
+    behaviorConfig: {
+      lightColor: '#ffaa44',
+      lightIntensity: 2.6,
+      lightDistance: 14,
+      assetVfx: { preset: 'FIRE_EMBERS', color: '#ffaa44', intensity: 1.05, speed: 1.1, radius: 0.75 },
+    },
   }),
 ];
 
@@ -475,6 +494,40 @@ export function sanitizeMapAssetInput(raw, existing = null) {
   if ('promptLabel' in bcDef || 'promptLabel' in rawBc) {
     const defPrompt = bcDef.promptLabel || { vi: 'Tương tác', en: 'Interact' };
     behaviorConfig.promptLabel = sanitizeLocalizedText(rawBc.promptLabel, defPrompt.vi, defPrompt.en);
+  }
+
+  // Data-driven Player Interaction Effect (always sanitized, inherits behavior default if absent)
+  {
+    const defPe = bcDef.playerEffect && typeof bcDef.playerEffect === 'object'
+      ? bcDef.playerEffect
+      : { preset: 'NONE', color: '#34d399', durationSec: 1.2, intensity: 1.0, bodyAnim: 'NONE' };
+    const rawPe = rawBc.playerEffect && typeof rawBc.playerEffect === 'object' ? rawBc.playerEffect : defPe;
+    const preset = PLAYER_EFFECT_PRESETS.includes(rawPe.preset) ? rawPe.preset : defPe.preset;
+    const presetMeta = PLAYER_EFFECT_PRESET_META[preset] || PLAYER_EFFECT_PRESET_META.NONE;
+    behaviorConfig.playerEffect = {
+      preset,
+      color: sanitizeHex(rawPe.color, defPe.color || presetMeta.defaultColor),
+      durationSec: clampNum(rawPe.durationSec, defPe.durationSec ?? 1.2, 0.3, 12.0, 2),
+      intensity: clampNum(rawPe.intensity, defPe.intensity ?? 1.0, 0.2, 2.5, 2),
+      bodyAnim: PLAYER_EFFECT_BODY_ANIMS.includes(rawPe.bodyAnim) ? rawPe.bodyAnim : (defPe.bodyAnim || 'NONE'),
+    };
+  }
+
+  // Data-driven Asset Self / Ambient VFX (always sanitized, inherits behavior default if absent)
+  {
+    const defAv = bcDef.assetVfx && typeof bcDef.assetVfx === 'object'
+      ? bcDef.assetVfx
+      : { preset: 'NONE', color: '#34d399', intensity: 1.0, speed: 1.0, radius: 1.4 };
+    const rawAv = rawBc.assetVfx && typeof rawBc.assetVfx === 'object' ? rawBc.assetVfx : defAv;
+    const preset = ASSET_AMBIENT_VFX_PRESETS.includes(rawAv.preset) ? rawAv.preset : defAv.preset;
+    const presetMeta = ASSET_AMBIENT_VFX_META[preset] || ASSET_AMBIENT_VFX_META.NONE;
+    behaviorConfig.assetVfx = {
+      preset,
+      color: sanitizeHex(rawAv.color, defAv.color || presetMeta.defaultColor),
+      intensity: clampNum(rawAv.intensity, defAv.intensity ?? 1.0, 0.2, 2.5, 2),
+      speed: clampNum(rawAv.speed, defAv.speed ?? 1.0, 0.2, 3.0, 2),
+      radius: clampNum(rawAv.radius, defAv.radius ?? 1.4, 0.4, 4.5, 2),
+    };
   }
 
   const mm = src.modelMeta && typeof src.modelMeta === 'object' ? src.modelMeta : existing?.modelMeta || {};

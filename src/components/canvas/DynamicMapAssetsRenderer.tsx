@@ -4,7 +4,11 @@ import { Html, useGLTF } from '@react-three/drei';
 import { BallCollider, CuboidCollider, CylinderCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { clone as cloneSkinnedScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { MapAssetDefinition } from '../../../shared/mapAssetTypes.mjs';
+import {
+  AssetAmbientVfxConfig,
+  MapAssetDefinition,
+  PlayerInteractionEffectConfig,
+} from '../../../shared/mapAssetTypes.mjs';
 import {
   DynamicMapAssetInstance,
   generateDynamicMapAssetsForWorld,
@@ -20,12 +24,17 @@ import {
 } from '../../data/worldRegionsStore';
 import { useMapAssetStore } from '../../store/useMapAssetStore';
 import { useGameStore } from '../../store/useGameStore';
-import { gameRefs } from '../../store/gameRefs';
+import { gameRefs, triggerPlayerAssetEffect } from '../../store/gameRefs';
 import { getStreamConfig, isWithinStreamRadius } from '../../utils/mapStreamer';
 import { detectTouchDevice } from '../../utils/mobile';
 import { soundEngine } from '../../utils/audio';
 
 const IS_MOBILE_TOUCH = detectTouchDevice();
+const SHARED_ASSET_VFX_GROUND_GEO = new THREE.RingGeometry(0.74, 0.92, 24);
+const SHARED_ASSET_VFX_HALO_GEO = new THREE.RingGeometry(0.62, 0.72, 24);
+const SHARED_ASSET_VFX_ORB_GEO = new THREE.OctahedronGeometry(0.08, 0);
+const ASSET_VFX_ORB_SLOTS = [0, 1, 2, 3, 4, 5];
+
 const INTERACTIVE_OR_LIT_BEHAVIORS = new Set([
   'SHOP_FORGE',
   'SPEED_BOOST',
@@ -35,6 +44,7 @@ const INTERACTIVE_OR_LIT_BEHAVIORS = new Set([
   'PORTAL_WAYPOINT',
   'EXPLOSIVE_BARREL',
   'LIGHT_BEACON',
+  'STEALTH_HIDE',
 ]);
 
 class AssetModelErrorBoundary extends Component<
@@ -195,18 +205,65 @@ function AnimatedDynamicAssetItem({
   const [showPrompt, setShowPrompt] = useState(false);
   const [isDepleted, setIsDepleted] = useState(false);
   const lastTriggerPlayedRef = useRef(0);
+  const procTriggerStartRef = useRef(0);
+  const flameNodeRef = useRef<THREE.Object3D | null>(null);
+  const vfxOriginOffsetRef = useRef<[number, number, number]>([0, 0, 0]);
+  const vfxGroupRef = useRef<THREE.Group>(null);
+  const vfxGroundRef = useRef<THREE.Mesh>(null);
+  const vfxGroundMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const vfxHaloRef = useRef<THREE.Mesh>(null);
+  const vfxHaloMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const vfxOrbRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const vfxOrbMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
 
-  const cloned = useMemo(() => {
+  const isStealthCover = asset.behaviorType === 'STEALTH_HIDE';
+
+  const { cloned, stealthFadeMats } = useMemo(() => {
     const c = cloneSkinnedScene(sourceScene);
+    const fadeMats: THREE.Material[] = [];
+    let foundFlame: THREE.Object3D | null = null;
+    let foundVfxOrigin: THREE.Object3D | null = null;
     c.traverse((obj) => {
+      if (!foundFlame && obj.name === 'Flame') foundFlame = obj;
+      if (!foundVfxOrigin && obj.name === 'VFX_Origin') foundVfxOrigin = obj;
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
         m.castShadow = asset.transform.castShadow;
         m.receiveShadow = asset.transform.receiveShadow;
+        if (isStealthCover && m.material) {
+          const cloneForFade = (mat: THREE.Material) => {
+            const copy = mat.clone();
+            copy.transparent = true;
+            copy.opacity = 0.96;
+            copy.depthWrite = true;
+            fadeMats.push(copy);
+            return copy;
+          };
+          if (Array.isArray(m.material)) {
+            m.material = m.material.map(cloneForFade);
+          } else {
+            m.material = cloneForFade(m.material);
+          }
+        }
       }
     });
-    return c;
-  }, [sourceScene, asset.transform.castShadow, asset.transform.receiveShadow]);
+    flameNodeRef.current = foundFlame;
+    if (foundVfxOrigin) {
+      const vo = foundVfxOrigin as THREE.Object3D;
+      vfxOriginOffsetRef.current = [vo.position.x, vo.position.y, vo.position.z];
+    } else {
+      vfxOriginOffsetRef.current = [0, 0, 0];
+    }
+    return { cloned: c, stealthFadeMats: fadeMats };
+  }, [sourceScene, asset.transform.castShadow, asset.transform.receiveShadow, isStealthCover]);
+
+  useEffect(() => {
+    return () => {
+      for (let i = 0; i < stealthFadeMats.length; i++) {
+        stealthFadeMats[i].dispose();
+      }
+    };
+  }, [stealthFadeMats]);
 
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const idleActionRef = useRef<THREE.AnimationAction | null>(null);
@@ -282,6 +339,15 @@ function AnimatedDynamicAssetItem({
     asset.behaviorType === 'HEAL_REST' ||
     asset.behaviorType === 'SHOP_FORGE';
 
+  const assetVfxCfg = asset.behaviorConfig?.assetVfx as Partial<AssetAmbientVfxConfig> | undefined;
+  const assetVfxPreset = assetVfxCfg?.preset && assetVfxCfg.preset !== 'NONE' ? assetVfxCfg.preset : 'NONE';
+  const assetVfxColor = typeof assetVfxCfg?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(assetVfxCfg.color)
+    ? assetVfxCfg.color
+    : '#34d399';
+  const assetVfxIntensity = Math.max(0.2, Math.min(2.5, Number(assetVfxCfg?.intensity ?? 1.0)));
+  const assetVfxSpeed = Math.max(0.2, Math.min(3.0, Number(assetVfxCfg?.speed ?? 1.0)));
+  const assetVfxRadius = Math.max(0.4, Math.min(4.5, Number(assetVfxCfg?.radius ?? 1.4)));
+
   useFrame((state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const store = useGameStore.getState();
@@ -293,11 +359,13 @@ function AnimatedDynamicAssetItem({
     }
     if (!inRange) {
       if (lightRef.current) lightRef.current.visible = false;
+      if (vfxGroupRef.current) vfxGroupRef.current.visible = false;
       if (showPrompt) setShowPrompt(false);
       return;
     }
 
     const now = performance.now();
+    const t = state.clock.elapsedTime;
     const cooldownUntil = gameRefs.dynamicAssetCooldownUntil.get(instance.instanceId) ?? 0;
     const depletedNow =
       (asset.behaviorType === 'RESOURCE_NODE' || asset.behaviorType === 'EXPLOSIVE_BARREL') &&
@@ -310,17 +378,229 @@ function AnimatedDynamicAssetItem({
     const lastTrig = gameRefs.dynamicAssetTriggerAt.get(instance.instanceId) ?? 0;
     if (lastTrig > lastTriggerPlayedRef.current) {
       lastTriggerPlayedRef.current = lastTrig;
+      procTriggerStartRef.current = now;
       if (triggerActionRef.current) {
         triggerActionRef.current.reset().play();
       }
     }
 
+    const baseScale = depletedNow ? instance.scale * 0.35 : instance.scale;
     if (mixerRef.current) {
       mixerRef.current.update(dt);
-    } else if (groupRef.current && asset.animation.mode === 'GLB_CLIP_LOOP') {
-      // Safe lightweight procedural fallback when no embedded AnimationClip exists
-      groupRef.current.position.y =
-        instance.y + Math.sin(state.clock.elapsedTime * 2.2 + instance.x) * 0.06;
+    } else if (groupRef.current) {
+      // Safe lightweight procedural fallbacks when no embedded AnimationClip exists
+      if (flameNodeRef.current && asset.behaviorType === 'LIGHT_BEACON') {
+        const flickY = 1 + Math.sin(t * 15.5 + instance.x) * 0.16 + Math.cos(t * 23.0 + instance.z) * 0.08;
+        const flickXZ = 1 + Math.cos(t * 13.0 + instance.z) * 0.1;
+        flameNodeRef.current.scale.set(flickXZ, flickY, flickXZ);
+        flameNodeRef.current.rotation.y += dt * 2.2;
+      } else if (asset.animation.mode === 'GLB_CLIP_LOOP') {
+        if (asset.behaviorType === 'HEAL_REST' || asset.behaviorType === 'SHOP_FORGE' || asset.behaviorType === 'PORTAL_WAYPOINT') {
+          const breathe = 1 + Math.sin(t * 2.4 + instance.x) * 0.028;
+          groupRef.current.scale.set(baseScale * breathe, baseScale * (1 + Math.sin(t * 2.4 + instance.x) * 0.04), baseScale * breathe);
+        } else {
+          groupRef.current.position.y =
+            instance.y + Math.sin(t * 2.2 + instance.x) * 0.06;
+        }
+      }
+
+      // Procedural trigger squash-and-stretch pulse (650ms) when POOLED_TRIGGER has no clip
+      if (procTriggerStartRef.current > 0) {
+        const elapsedTrig = now - procTriggerStartRef.current;
+        if (elapsedTrig < 650) {
+          const p = elapsedTrig / 650;
+          const damp = Math.exp(-p * 3.8);
+          const wave = Math.sin(p * Math.PI * 3.0) * damp;
+          const sx = baseScale * (1 + wave * 0.18);
+          const sy = baseScale * (1 - wave * 0.16);
+          groupRef.current.scale.set(sx, sy, sx);
+        } else {
+          procTriggerStartRef.current = 0;
+          groupRef.current.scale.set(baseScale, baseScale, baseScale);
+        }
+      }
+    }
+
+    // Pooled 3D Asset Self / Ambient VFX (zero allocations!)
+    if (vfxGroupRef.current && assetVfxPreset !== 'NONE') {
+      const showVfx = !depletedNow;
+      vfxGroupRef.current.visible = showVfx;
+      if (showVfx) {
+        const vt = t * assetVfxSpeed;
+        const invScale = 1 / Math.max(0.25, baseScale);
+        const rad = assetVfxRadius * invScale;
+        const gMesh = vfxGroundRef.current;
+        const gMat = vfxGroundMatRef.current;
+        const hMesh = vfxHaloRef.current;
+        const hMat = vfxHaloMatRef.current;
+        const alpha = Math.min(1, 0.72 * assetVfxIntensity);
+
+        if (assetVfxPreset === 'HEAL_MOTES') {
+          if (gMesh && gMat) {
+            const gs = rad * (0.94 + Math.sin(vt * 2.4) * 0.08);
+            gMesh.visible = true;
+            gMesh.position.y = 0.08 * invScale;
+            gMesh.scale.set(gs, gs, 1);
+            gMat.opacity = alpha * 0.52;
+          }
+          if (hMesh && hMat) {
+            const rise = (vt * 0.55) % 1;
+            hMesh.visible = true;
+            hMesh.position.y = (0.2 + rise * 2.2) * invScale;
+            hMesh.rotation.set(-Math.PI / 2, 0, vt * 1.4);
+            const hs = rad * (0.82 - rise * 0.22);
+            hMesh.scale.set(hs, hs, 1);
+            hMat.opacity = Math.sin(rise * Math.PI) * alpha * 0.65;
+          }
+          for (let i = 0; i < ASSET_VFX_ORB_SLOTS.length; i++) {
+            const orb = vfxOrbRefs.current[i];
+            const oMat = vfxOrbMatRefs.current[i];
+            if (!orb || !oMat) continue;
+            const phase = (vt * 0.48 + i / 6) % 1;
+            const ang = vt * 1.25 + i * ((Math.PI * 2) / 6);
+            const r = rad * (0.68 - phase * 0.16);
+            orb.position.set(Math.cos(ang) * r, (0.25 + phase * 2.35) * invScale, Math.sin(ang) * r);
+            const os = (0.75 + Math.sin(phase * Math.PI) * 0.55) * invScale * Math.min(1.4, assetVfxIntensity);
+            orb.scale.set(os, os, os);
+            orb.rotation.set(vt * 1.8, vt * 2.4, 0);
+            oMat.opacity = Math.sin(phase * Math.PI) * alpha * 0.92;
+          }
+        } else if (assetVfxPreset === 'WIND_SWIRL') {
+          if (gMesh && gMat) {
+            gMesh.visible = true;
+            gMesh.position.y = 0.1 * invScale;
+            const gs = rad * (0.9 + ((vt * 1.1) % 1) * 0.35);
+            gMesh.scale.set(gs, gs, 1);
+            gMat.opacity = (1 - ((vt * 1.1) % 1)) * alpha * 0.58;
+          }
+          if (hMesh && hMat) {
+            hMesh.visible = true;
+            hMesh.position.y = (1.05 + Math.sin(vt * 3.5) * 0.25) * invScale;
+            hMesh.rotation.set(-Math.PI / 2 + 0.34, 0.2, vt * 4.5);
+            hMesh.scale.set(rad * 0.9, rad * 0.9, 1);
+            hMat.opacity = alpha * 0.65;
+          }
+          for (let i = 0; i < ASSET_VFX_ORB_SLOTS.length; i++) {
+            const orb = vfxOrbRefs.current[i];
+            const oMat = vfxOrbMatRefs.current[i];
+            if (!orb || !oMat) continue;
+            const ang = vt * 4.2 + i * ((Math.PI * 2) / 6);
+            const r = rad * (0.72 + Math.sin(vt * 2 + i) * 0.15);
+            orb.position.set(Math.cos(ang) * r, (0.55 + (i % 3) * 0.58) * invScale, Math.sin(ang) * r);
+            const os = 0.85 * invScale * Math.min(1.3, assetVfxIntensity);
+            orb.scale.set(os * 0.65, os * 0.65, os * 1.65);
+            orb.rotation.set(0, -ang, 0);
+            oMat.opacity = alpha * 0.85;
+          }
+        } else if (assetVfxPreset === 'FIRE_EMBERS') {
+          if (gMesh) gMesh.visible = false;
+          if (hMesh) hMesh.visible = false;
+          const vo = vfxOriginOffsetRef.current;
+          const baseY = vo[1] > 0.05 ? vo[1] : (asset.behaviorType === 'LIGHT_BEACON' ? 1.15 : 0.35) * invScale;
+          for (let i = 0; i < ASSET_VFX_ORB_SLOTS.length; i++) {
+            const orb = vfxOrbRefs.current[i];
+            const oMat = vfxOrbMatRefs.current[i];
+            if (!orb || !oMat) continue;
+            const phase = (vt * 0.95 + i * 0.17) % 1;
+            const ang = i * 1.1 + Math.sin(vt * 2.5 + i) * 0.5;
+            const r = rad * (0.28 + phase * 0.42);
+            orb.position.set(vo[0] + Math.cos(ang) * r, baseY + phase * 1.55 * invScale, vo[2] + Math.sin(ang) * r);
+            const os = (1 - phase * 0.55) * 0.78 * invScale * Math.min(1.3, assetVfxIntensity);
+            orb.scale.set(os, os * 1.35, os);
+            oMat.opacity = (1 - phase) * alpha * 0.92;
+          }
+        } else if (assetVfxPreset === 'ARCANE_ORBS') {
+          if (gMesh && gMat) {
+            gMesh.visible = true;
+            gMesh.position.y = 0.08 * invScale;
+            gMesh.scale.set(rad * 0.95, rad * 0.95, 1);
+            gMat.opacity = alpha * 0.5;
+          }
+          if (hMesh && hMat) {
+            hMesh.visible = true;
+            hMesh.position.y = 1.25 * invScale;
+            hMesh.rotation.set(-Math.PI / 2 + 0.55, vt * 1.5, vt * 2.2);
+            hMesh.scale.set(rad * 0.85, rad * 0.85, 1);
+            hMat.opacity = alpha * 0.62;
+          }
+          for (let i = 0; i < ASSET_VFX_ORB_SLOTS.length; i++) {
+            const orb = vfxOrbRefs.current[i];
+            const oMat = vfxOrbMatRefs.current[i];
+            if (!orb || !oMat) continue;
+            const ang = vt * 2.1 + i * ((Math.PI * 2) / 6);
+            const r = rad * 0.82;
+            const tiltY = Math.sin(ang * 2 + i) * 0.48;
+            orb.position.set(Math.cos(ang) * r, (1.25 + tiltY) * invScale, Math.sin(ang) * r);
+            const os = 0.95 * invScale * Math.min(1.35, assetVfxIntensity);
+            orb.scale.set(os, os, os);
+            orb.rotation.set(vt * 2, vt * 3, 0);
+            oMat.opacity = alpha * 0.9;
+          }
+        } else if (assetVfxPreset === 'TOXIC_SPORES') {
+          if (gMesh && gMat) {
+            gMesh.visible = true;
+            gMesh.position.y = 0.06 * invScale;
+            const gs = rad * (0.88 + Math.sin(vt * 2.0) * 0.1);
+            gMesh.scale.set(gs, gs, 1);
+            gMat.opacity = alpha * 0.42;
+          }
+          if (hMesh) hMesh.visible = false;
+          for (let i = 0; i < ASSET_VFX_ORB_SLOTS.length; i++) {
+            const orb = vfxOrbRefs.current[i];
+            const oMat = vfxOrbMatRefs.current[i];
+            if (!orb || !oMat) continue;
+            const phase = (vt * 0.52 + i / 6) % 1;
+            const ang = vt * 0.5 + i * 1.05;
+            const r = rad * (0.35 + (i % 3) * 0.22);
+            orb.position.set(Math.cos(ang) * r, (0.08 + phase * 0.68) * invScale, Math.sin(ang) * r);
+            const os = Math.sin(phase * Math.PI) * 0.85 * invScale;
+            orb.scale.set(os, os, os);
+            oMat.opacity = Math.sin(phase * Math.PI) * alpha * 0.78;
+          }
+        } else {
+          // GOLDEN_SPARKLE
+          if (gMesh && gMat) {
+            gMesh.visible = true;
+            gMesh.position.y = 0.08 * invScale;
+            gMesh.scale.set(rad * 0.9, rad * 0.9, 1);
+            gMat.opacity = alpha * 0.42;
+          }
+          if (hMesh) hMesh.visible = false;
+          for (let i = 0; i < ASSET_VFX_ORB_SLOTS.length; i++) {
+            const orb = vfxOrbRefs.current[i];
+            const oMat = vfxOrbMatRefs.current[i];
+            if (!orb || !oMat) continue;
+            const phase = (vt * 0.65 + i / 6) % 1;
+            const ang = vt * 1.1 + i * ((Math.PI * 2) / 6);
+            const r = rad * (0.52 + Math.sin(i * 1.9) * 0.22);
+            const twinkle = 0.5 + 0.5 * Math.sin(vt * 8.0 + i * 2.1);
+            orb.position.set(Math.cos(ang) * r, (0.45 + phase * 1.65) * invScale, Math.sin(ang) * r);
+            const os = (0.55 + twinkle * 0.65) * invScale * Math.min(1.3, assetVfxIntensity);
+            orb.scale.set(os, os, os);
+            orb.rotation.set(vt * 3, vt * 4, 0);
+            oMat.opacity = Math.sin(phase * Math.PI) * twinkle * alpha * 0.95;
+          }
+        }
+      }
+    }
+
+    // Local/Spectated Stealth Cover Bush Fade: smoothly turn translucent & disable depthWrite so the stealthed player stays clearly visible!
+    if (isStealthCover && stealthFadeMats.length > 0) {
+      const specTarget =
+        gameRefs.isSpectating && gameRefs.spectatingPlayerId
+          ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)
+          : undefined;
+      const obs = specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
+      const effR = Number(asset.behaviorConfig?.triggerRadius ?? 1.85) * instance.scale;
+      const dx = obs.x - instance.x;
+      const dz = obs.z - instance.z;
+      const inside = dx * dx + dz * dz <= effR * effR;
+      const targetOpacity = inside ? 0.26 : 0.96;
+      for (let i = 0; i < stealthFadeMats.length; i++) {
+        const mat = stealthFadeMats[i];
+        mat.opacity = THREE.MathUtils.damp(mat.opacity, targetOpacity, 10, dt);
+        mat.depthWrite = mat.opacity >= 0.85;
+      }
     }
 
     // Proximity prompt check
@@ -366,6 +646,65 @@ function AnimatedDynamicAssetItem({
       scale={isDepleted ? instance.scale * 0.35 : instance.scale}
     >
       <primitive object={cloned} />
+      {assetVfxPreset !== 'NONE' && (
+        <group ref={vfxGroupRef} visible={true}>
+          <mesh
+            ref={vfxGroundRef}
+            position={[0, 0.08, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={SHARED_ASSET_VFX_GROUND_GEO}
+            renderOrder={3}
+          >
+            <meshBasicMaterial
+              ref={vfxGroundMatRef}
+              color={assetVfxColor}
+              transparent
+              opacity={0.45}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            ref={vfxHaloRef}
+            position={[0, 0.8, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={SHARED_ASSET_VFX_HALO_GEO}
+            renderOrder={3}
+          >
+            <meshBasicMaterial
+              ref={vfxHaloMatRef}
+              color={assetVfxColor}
+              transparent
+              opacity={0.6}
+              blending={THREE.AdditiveBlending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          {ASSET_VFX_ORB_SLOTS.map((idx) => (
+            <mesh
+              key={idx}
+              ref={(el) => {
+                vfxOrbRefs.current[idx] = el;
+              }}
+              geometry={SHARED_ASSET_VFX_ORB_GEO}
+              renderOrder={4}
+            >
+              <meshBasicMaterial
+                ref={(el) => {
+                  vfxOrbMatRefs.current[idx] = el;
+                }}
+                color={assetVfxColor}
+                transparent
+                opacity={0.85}
+                blending={THREE.AdditiveBlending}
+                depthWrite={false}
+              />
+            </mesh>
+          ))}
+        </group>
+      )}
       {hasLight && (
         <pointLight
           ref={lightRef}
@@ -527,6 +866,8 @@ function DynamicAssetEffectController() {
       const dz = p.z - inst.z;
       const distSq = dx * dx + dz * dz;
 
+      const pe = def.behaviorConfig?.playerEffect as Partial<PlayerInteractionEffectConfig> | undefined;
+
       switch (inst.behaviorType) {
         case 'HEAL_REST': {
           const r = Number(def.behaviorConfig?.triggerRadius ?? 3.4) * inst.scale;
@@ -534,6 +875,7 @@ function DynamicAssetEffectController() {
             lastHealTickRef.current = now;
             const healAmt = Number(def.behaviorConfig?.healPerSec ?? 8);
             store.healPlayerAmount(healAmt, [p.x, p.y + 1.8, p.z]);
+            triggerPlayerAssetEffect(pe);
           }
           break;
         }
@@ -546,18 +888,28 @@ function DynamicAssetEffectController() {
             const dmg = Number(def.behaviorConfig?.damagePerTick ?? 6);
             store.applyBossMudDotDamage(dmg, 'BURN');
             gameRefs.dynamicAssetTriggerAt.set(inst.instanceId, now);
+            triggerPlayerAssetEffect(pe);
           }
           break;
         }
 
         case 'SLOW_ZONE': {
-          const dot = Number(def.behaviorConfig?.dotDamagePerSec ?? 0);
-          if (dot > 0) {
-            const r = Number(def.behaviorConfig?.triggerRadius ?? 1.35) * inst.scale;
-            if (distSq <= r * r && now - lastSlowDotTickRef.current >= 1000) {
+          const r = Number(def.behaviorConfig?.triggerRadius ?? 1.35) * inst.scale;
+          if (distSq <= r * r) {
+            triggerPlayerAssetEffect(pe, true);
+            const dot = Number(def.behaviorConfig?.dotDamagePerSec ?? 0);
+            if (dot > 0 && now - lastSlowDotTickRef.current >= 1000) {
               lastSlowDotTickRef.current = now;
               store.applyBossMudDotDamage(dot, 'BOSS_MUD');
             }
+          }
+          break;
+        }
+
+        case 'STEALTH_HIDE': {
+          const r = Number(def.behaviorConfig?.triggerRadius ?? 1.85) * inst.scale;
+          if (distSq <= r * r) {
+            triggerPlayerAssetEffect(pe, true);
           }
           break;
         }
@@ -571,6 +923,7 @@ function DynamicAssetEffectController() {
             gameRefs.dynamicAssetCooldownUntil.set(inst.instanceId, now + cdMs);
             gameRefs.dynamicAssetTriggerAt.set(inst.instanceId, now);
             store.applyLocalWindBuff(durMs);
+            triggerPlayerAssetEffect(pe);
             soundEngine.playLevelUp();
             store.addRingVfx({
               position: [inst.x, 0.2, inst.z],
@@ -592,6 +945,7 @@ function DynamicAssetEffectController() {
             gameRefs.dynamicAssetTriggerAt.set(inst.instanceId, now);
             const yaw = gameRefs.playerYaw;
             gameRefs.dynamicAssetBounceImpulse.set(Math.sin(yaw) * force, 0, Math.cos(yaw) * force);
+            triggerPlayerAssetEffect(pe);
             soundEngine.playDodge();
             store.addRingVfx({
               position: [inst.x, 0.2, inst.z],
@@ -615,6 +969,7 @@ function DynamicAssetEffectController() {
             const xp = Number(def.behaviorConfig?.xpReward ?? 15);
             const label = store.language === 'vi' ? def.name.vi : def.name.en;
             store.grantResourceHarvestReward(gold, xp, label, [inst.x, inst.y, inst.z]);
+            triggerPlayerAssetEffect(pe);
           }
           break;
         }
@@ -629,6 +984,7 @@ function DynamicAssetEffectController() {
             const expDmg = Number(def.behaviorConfig?.explosionDamage ?? 35);
             gameRefs.dynamicAssetCooldownUntil.set(inst.instanceId, now + respawnMs);
             gameRefs.dynamicAssetTriggerAt.set(inst.instanceId, now);
+            triggerPlayerAssetEffect(pe);
             soundEngine.playHit(true);
             store.addRingVfx({
               position: [inst.x, 0.2, inst.z],
@@ -644,6 +1000,17 @@ function DynamicAssetEffectController() {
                 store.applyAuthoritativeEnemyDamage(enemyId, expDmg, true, [edx, edz], 8);
               }
             }
+          }
+          break;
+        }
+
+        case 'SHOP_FORGE':
+        case 'PORTAL_WAYPOINT': {
+          if (!consumeE) break;
+          const r = Number(def.behaviorConfig?.interactRadius ?? 3.4);
+          if (distSq <= r * r) {
+            gameRefs.dynamicAssetTriggerAt.set(inst.instanceId, now);
+            triggerPlayerAssetEffect(pe);
           }
           break;
         }
@@ -709,10 +1076,14 @@ export function DynamicMapAssetsRenderer() {
       {groupedByAsset.map(([assetId, list]) => {
         const asset = assetsById[assetId];
         if (!asset) return null;
+        const hasAssetVfx =
+          Boolean((asset.behaviorConfig?.assetVfx as Partial<AssetAmbientVfxConfig> | undefined)?.preset) &&
+          (asset.behaviorConfig?.assetVfx as Partial<AssetAmbientVfxConfig> | undefined)?.preset !== 'NONE';
         const needsAnimated =
           asset.animation.mode === 'GLB_CLIP_LOOP' ||
           asset.animation.mode === 'POOLED_TRIGGER' ||
-          INTERACTIVE_OR_LIT_BEHAVIORS.has(asset.behaviorType);
+          INTERACTIVE_OR_LIT_BEHAVIORS.has(asset.behaviorType) ||
+          hasAssetVfx;
 
         return (
           <AssetModelErrorBoundary key={`${assetId}-${asset.modelUrl}`}>

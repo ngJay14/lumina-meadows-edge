@@ -12,11 +12,15 @@ interface AdminNumericInputProps {
   placeholder?: string;
 }
 
+const DEFAULT_NUMERIC_INPUT_CLASS =
+  'w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs font-mono text-stone-100 placeholder-stone-500 focus:border-amber-400 focus:outline-none select-text';
+
 /**
  * Ergonomic numeric input for Admin forms:
  * - Allows clearing the field completely with Backspace/Delete without snapping to fallback mid-edit.
  * - Allows typing multi-digit numbers (e.g. typing "2" on the way to "250" even when min=30).
  * - Updates live preview whenever the typed number is already in [min, max], and clamps cleanly on Blur / Enter.
+ * - Automatically infers decimal input when `step` is fractional (0 < step < 1) unless overridden.
  */
 export function AdminNumericInput({
   value,
@@ -24,11 +28,12 @@ export function AdminNumericInput({
   min = -Infinity,
   max = Infinity,
   step = 1,
-  allowDecimal = false,
+  allowDecimal,
   className = '',
   title,
   placeholder,
 }: AdminNumericInputProps) {
+  const isDecimal = allowDecimal ?? (step > 0 && step < 1);
   const [focused, setFocused] = useState(false);
   const [text, setText] = useState(() => String(value));
 
@@ -50,7 +55,7 @@ export function AdminNumericInput({
       return;
     }
     let clamped = Math.max(min, Math.min(max, parsed));
-    if (!allowDecimal) {
+    if (!isDecimal) {
       clamped = Math.round(clamped);
     } else {
       clamped = Math.round(clamped * 1000) / 1000;
@@ -72,7 +77,7 @@ export function AdminNumericInput({
   return (
     <input
       type="text"
-      inputMode={allowDecimal ? 'decimal' : 'numeric'}
+      inputMode={isDecimal ? 'decimal' : 'numeric'}
       value={text}
       title={title}
       placeholder={placeholder}
@@ -81,14 +86,14 @@ export function AdminNumericInput({
       onChange={(e) => {
         const nextRaw = e.target.value;
         // Allow empty string, optional leading minus, digits, and optional decimal dot
-        const pattern = allowDecimal ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
+        const pattern = isDecimal ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
         if (!pattern.test(nextRaw)) return;
         setText(nextRaw);
 
         if (nextRaw !== '' && nextRaw !== '-' && nextRaw !== '.' && nextRaw !== '-.') {
           const parsed = Number(nextRaw);
           if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
-            const normalized = allowDecimal
+            const normalized = isDecimal
               ? Math.round(parsed * 1000) / 1000
               : Math.round(parsed);
             onChange(normalized);
@@ -100,7 +105,7 @@ export function AdminNumericInput({
         commit(text);
       }}
       onKeyDown={handleKeyDown}
-      className={className}
+      className={className || DEFAULT_NUMERIC_INPUT_CLASS}
     />
   );
 }

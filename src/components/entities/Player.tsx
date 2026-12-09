@@ -1987,6 +1987,21 @@ export function Player() {
     animIn.torchActive = torchRemMs > 0;
     animIn.torchStrength =
       torchRemMs <= 0 ? 0 : torchRemMs < TORCH_FADE_MS ? torchRemMs / TORCH_FADE_MS : 1;
+
+    // Active dynamic map asset player interaction effect (zero allocations!)
+    const pae = gameRefs.playerAssetEffect;
+    if (pae.preset !== 'NONE' && now < pae.untilAt) {
+      const totalMs = Math.max(1, pae.untilAt - pae.startedAt);
+      animIn.assetEffectPreset = pae.preset;
+      animIn.assetEffectColor = pae.color;
+      animIn.assetEffectProgress = Math.max(0, Math.min(1, (now - pae.startedAt) / totalMs));
+      animIn.assetEffectIntensity = pae.intensity;
+      animIn.assetEffectBodyAnim = pae.bodyAnim;
+    } else {
+      animIn.assetEffectPreset = 'NONE';
+      animIn.assetEffectProgress = 0;
+      animIn.assetEffectBodyAnim = 'NONE';
+    }
   });
 
   return (

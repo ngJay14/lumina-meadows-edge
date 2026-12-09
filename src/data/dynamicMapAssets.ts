@@ -16,6 +16,7 @@ import {
   isInWorldWater,
   isOnRoad,
   PLAYER_SPAWN,
+  registerDynamicStealthCoverProvider,
 } from './worldLayout';
 
 export interface DynamicMapAssetInstance {
@@ -274,6 +275,8 @@ export function findDynamicStealthCoverAt(x: number, z: number): string | null {
   }
   return null;
 }
+
+registerDynamicStealthCoverProvider(findDynamicStealthCoverAt);
 
 export function sampleDynamicSlowZoneAt(
   x: number,

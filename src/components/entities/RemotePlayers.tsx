@@ -168,7 +168,14 @@ const RemoteWarden = memo(function RemoteWarden({
       (isPvp ? distToObs <= pvpMaxVision : distToObs <= streamCullR);
     const canSeeBush =
       isSpectatedSelf ||
-      canObserverSeeTarget(obs.x, obs.z, rp.currentPos.x, rp.currentPos.z, rp.stealthBroken);
+      canObserverSeeTarget(
+        obs.x,
+        obs.z,
+        rp.currentPos.x,
+        rp.currentPos.z,
+        rp.stealthBroken,
+        Boolean(rp.inStealth)
+      );
     const canSee = (!isPvp || !isDead) && inVisionRange && canSeeBush;
 
     const remoteSurface = !isPvp ? evaluateLiveWorldSurface(rp.currentPos.x, rp.currentPos.z) : null;
@@ -229,7 +236,7 @@ const RemoteWarden = memo(function RemoteWarden({
     animIn.usingBow = rp.usingBow;
     animIn.dodgeProgress = dodgeCycleRef.current;
     animIn.hurtFlash = rp.hurtFlash;
-    animIn.isStealthed = false;
+    animIn.isStealthed = Boolean(rp.inStealth) && !rp.stealthBroken;
     animIn.isSwimming = remoteSwimming;
     animIn.isSpawnProtected = rp.isSpawnProtected;
     animIn.isDowned = isDowned;

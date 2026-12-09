@@ -261,6 +261,8 @@ CREATE TABLE IF NOT EXISTS asset_blobs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE asset_blobs ADD COLUMN IF NOT EXISTS filename TEXT NOT NULL DEFAULT 'model.glb';
+
 CREATE TABLE IF NOT EXISTS map_assets (
   id TEXT PRIMARY KEY,
   slug TEXT UNIQUE NOT NULL,
@@ -2433,6 +2435,18 @@ export async function seedAndLoadMapAssets() {
           JSON.stringify(seed.behaviorConfig),
         ]
       );
+      // Upgrade untouched system-seeded built-ins whose animation mode was previously NONE
+      if (seed.animation?.mode && seed.animation.mode !== 'NONE') {
+        await pool.query(
+          `UPDATE map_assets
+           SET animation_json = $2::jsonb
+           WHERE id = $1
+             AND is_builtin = TRUE
+             AND updated_by = 'system'
+             AND COALESCE(animation_json->>'mode', 'NONE') = 'NONE'`,
+          [seed.id, JSON.stringify(seed.animation)]
+        );
+      }
     }
     const res = await pool.query(
       `SELECT id, slug, name_i18n, description_i18n, lore_i18n,

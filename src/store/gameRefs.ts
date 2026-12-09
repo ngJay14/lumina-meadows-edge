@@ -17,6 +17,11 @@ import {
   SHRINE_CENTER,
 } from '../data/worldLayout';
 import type { EnemyAiRuntime } from '../utils/enemyAi';
+import type {
+  PlayerEffectBodyAnim,
+  PlayerEffectPreset,
+  PlayerInteractionEffectConfig,
+} from '../../shared/mapAssetTypes.mjs';
 
 export interface RemotePlayerSnapshot {
   x: number;
@@ -226,8 +231,37 @@ export const gameRefs = {
   dynamicAssetTriggerAt: new Map<string, number>(),
   dynamicAssetCooldownUntil: new Map<string, number>(),
 
+  // Active 3D interaction effect triggered on the local Player by a Dynamic Map Asset (zero allocations!)
+  playerAssetEffect: {
+    preset: 'NONE' as PlayerEffectPreset,
+    color: '#34d399',
+    startedAt: 0,
+    untilAt: 0,
+    intensity: 1.0,
+    bodyAnim: 'NONE' as PlayerEffectBodyAnim,
+  },
+
   remotePlayers: new Map<string, RemotePlayerRuntime>(),
 };
+
+export function triggerPlayerAssetEffect(
+  cfg: Partial<PlayerInteractionEffectConfig> | null | undefined,
+  refreshOnly = false
+): void {
+  if (!cfg || !cfg.preset || cfg.preset === 'NONE') return;
+  const now = performance.now();
+  const durMs = Math.max(300, Math.min(12000, Number(cfg.durationSec ?? 1.2) * 1000));
+  const eff = gameRefs.playerAssetEffect;
+  const sameActive = eff.preset === cfg.preset && now < eff.untilAt;
+  if (!refreshOnly || !sameActive) {
+    eff.startedAt = now;
+  }
+  eff.preset = cfg.preset;
+  eff.color = typeof cfg.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(cfg.color) ? cfg.color : '#34d399';
+  eff.untilAt = Math.max(sameActive ? eff.untilAt : 0, now + durMs);
+  eff.intensity = Math.max(0.2, Math.min(2.5, Number(cfg.intensity ?? 1.0)));
+  eff.bodyAnim = cfg.bodyAnim || 'NONE';
+}
 
 export function triggerHitStop(durationMs = 24): void {
   const now = performance.now();

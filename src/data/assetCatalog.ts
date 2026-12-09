@@ -31,7 +31,7 @@ export const ASSET_CATALOG = [
     category: 'CHARACTER',
     defaultPath: '/models/player.glb',
     rigHint:
-      'Hỗ trợ node tùy chọn: Head, Torso, Cloak, LeftArm, RightArm, LeftLeg, RightLeg, Sword (nếu model mới không có tên node này vẫn hiển thị bình thường)',
+      'Cây khớp chuẩn: PlayerRoot → Body (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Chân gắn trực tiếp vào Body để tự đi theo khi nhảy, lộn nhào và ngã gục.',
   },
   {
     key: 'weapon_sword',

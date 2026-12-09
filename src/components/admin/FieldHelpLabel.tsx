@@ -18,14 +18,14 @@ interface FieldHelpLabelProps {
 export function FieldHelpLabel({
   label,
   helpKey,
-  showInlineHint = true,
+  showInlineHint = false,
   className = '',
 }: FieldHelpLabelProps) {
   const [open, setOpen] = useState(false);
   const entry = ASSET_FIELD_HELP[helpKey];
 
   return (
-    <div className={`space-y-1 ${className}`}>
+    <div className={`space-y-0.5 ${className}`}>
       <div className="flex items-center justify-between gap-1.5">
         <span className="text-[11px] font-semibold text-stone-200">{label}</span>
         {entry && (

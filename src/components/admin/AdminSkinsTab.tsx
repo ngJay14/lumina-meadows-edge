@@ -33,7 +33,17 @@ import {
   MAX_GLB_UPLOAD_BYTES,
 } from '../../data/assetCatalog';
 import { applyAssetManifest } from '../../store/useAssetStore';
+import {
+  ASSET_AMBIENT_VFX_META,
+  ASSET_AMBIENT_VFX_PRESETS,
+  AssetAmbientVfxPreset,
+  PLAYER_EFFECT_PRESET_META,
+  PLAYER_EFFECT_PRESETS,
+  PlayerEffectPreset,
+} from '../../../shared/mapAssetTypes.mjs';
 import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
+import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
+import { getProceduralAnimationsForSkin } from './skinPreviewAnimations';
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -71,6 +81,12 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
   // Preview target: 'DEFAULT' | 'LOCAL' | versionId (number)
   const [previewMode, setPreviewMode] = useState<'DEFAULT' | 'LOCAL' | number>('DEFAULT');
   const [previewStats, setPreviewStats] = useState<GlbInspectStats | null>(null);
+  const [selectedAnim, setSelectedAnim] = useState<SelectedModelAnimation>({ source: 'NONE', id: '' });
+  const [animPlaying, setAnimPlaying] = useState(true);
+  const [animSpeed, setAnimSpeed] = useState(1.0);
+  const [previewPlayerVfxPreset, setPreviewPlayerVfxPreset] = useState<PlayerEffectPreset>('NONE');
+  const [previewAssetVfxPreset, setPreviewAssetVfxPreset] = useState<AssetAmbientVfxPreset>('NONE');
+  const [inspectorTab, setInspectorTab] = useState<'TRANSFORM_VFX' | 'UPLOAD' | 'VERSIONS'>('TRANSFORM_VFX');
 
   // Local upload form state
   const [pickedFile, setPickedFile] = useState<File | null>(null);
@@ -172,6 +188,35 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
       version: null as AdminSkinVersionMeta | null,
     };
   }, [previewMode, pickedBlobUrl, pickedFile, selectedVersions, selectedAsset]);
+
+  const glbClips = useMemo(() => previewStats?.animations ?? [], [previewStats?.animations]);
+  const proceduralAnims = useMemo(
+    () => getProceduralAnimationsForSkin(selectedKey, previewStats?.nodeNames ?? []),
+    [selectedKey, previewStats?.nodeNames]
+  );
+
+  // Auto-select first GLB clip or first engine procedural animation & default VFX when switching skin/url
+  useEffect(() => {
+    if (glbClips.length > 0) {
+      setSelectedAnim({ source: 'GLB', id: glbClips[0].name });
+    } else if (proceduralAnims.length > 0) {
+      setSelectedAnim({ source: 'PROCEDURAL', id: proceduralAnims[0].id });
+    } else {
+      setSelectedAnim({ source: 'NONE', id: '' });
+    }
+    setAnimPlaying(true);
+    setPreviewPlayerVfxPreset('NONE');
+    const defaultSkinVfx: Partial<Record<AssetKey, AssetAmbientVfxPreset>> = {
+      prop_shrine: 'HEAL_MOTES',
+      wind_shrine: 'WIND_SWIRL',
+      torch: 'FIRE_EMBERS',
+      forge_altar: 'GOLDEN_SPARKLE',
+      teleport_portal: 'ARCANE_ORBS',
+      mud_puddle: 'TOXIC_SPORES',
+      explosive_pod: 'FIRE_EMBERS',
+    };
+    setPreviewAssetVfxPreset(defaultSkinVfx[selectedKey] ?? 'NONE');
+  }, [selectedKey, previewTarget.url, glbClips.length, proceduralAnims]);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
@@ -333,308 +378,453 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
   };
 
   return (
-    <section className="space-y-4">
-      {/* DB Storage & Optimization Bar */}
-      <div className="rounded-2xl bg-stone-900/90 border border-stone-800 p-4 shadow-xl flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-400/50 flex items-center justify-center">
-              <HardDrive className="w-5 h-5 text-purple-300" />
-            </div>
-            <div>
-              <div className="text-xs text-stone-400 font-semibold">Dung lượng Skin trong DB</div>
-              <div className="text-lg font-mono font-extrabold text-amber-200 leading-tight">
-                {formatBytes(stats.totalBytes)}{' '}
-                <span className="text-xs font-normal text-stone-400">
-                  ({stats.totalVersions} phiên bản • {stats.activeCount} đang dùng)
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="h-8 w-px bg-stone-800 hidden sm:block" />
-
-          <div className="text-xs space-y-0.5 font-mono">
-            <div className="text-emerald-300">
-              Đang áp dụng: <strong>{formatBytes(stats.activeBytes)}</strong>
-            </div>
-            <div className="text-stone-400">
-              Bản cũ có thể dọn:{' '}
-              <strong className={stats.inactiveBytes > 0 ? 'text-amber-300' : 'text-stone-500'}>
-                {formatBytes(stats.inactiveBytes)}
-              </strong>
-            </div>
-          </div>
+    <section className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:h-[calc(100dvh-118px)] lg:min-h-[540px]">
+      {/* PANE 1 (LEFT): Compact Asset Catalog + DB Storage Footer */}
+      <aside className="lg:col-span-3 flex flex-col min-h-0 rounded-2xl bg-stone-900/85 border border-stone-800 p-2.5 shadow-xl gap-2">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Tìm skin 3D (player, slime, sword)..."
+            className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-stone-950 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
+          />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap gap-1">
           <button
             type="button"
-            disabled={busy || stats.inactiveBytes === 0}
-            onClick={() => void handlePruneInactive(false)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900/80 border border-rose-500/60 text-xs font-extrabold text-rose-200 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            onClick={() => setCategoryFilter('ALL')}
+            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+              categoryFilter === 'ALL'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            Dọn toàn bộ bản cũ ({formatBytes(stats.inactiveBytes)})
+            Tất cả ({ASSET_CATALOG.length})
           </button>
-        </div>
-      </div>
-
-      {/* Main 2-Column Layout: Asset List + Selected Asset 3D Inspector & Version Manager */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Left: Asset Selector Catalog */}
-        <div className="lg:col-span-5 rounded-2xl bg-stone-900/85 border border-stone-800 p-3.5 shadow-xl space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm asset 3D (VD: player, slime, tree, sword)..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-stone-950 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-1">
+          {(Object.keys(ASSET_CATEGORY_LABELS) as AssetCategory[]).map((cat) => (
             <button
+              key={cat}
               type="button"
-              onClick={() => setCategoryFilter('ALL')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
-                categoryFilter === 'ALL'
+              onClick={() => setCategoryFilter(cat)}
+              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                categoryFilter === cat
                   ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                   : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
               }`}
             >
-              Tất cả ({ASSET_CATALOG.length})
+              {ASSET_CATEGORY_LABELS[cat]}
             </button>
-            {(Object.keys(ASSET_CATEGORY_LABELS) as AssetCategory[]).map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
-                  categoryFilter === cat
-                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                    : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
-                }`}
-              >
-                {ASSET_CATEGORY_LABELS[cat]}
-              </button>
-            ))}
+          ))}
+        </div>
+
+        <div className="flex-1 min-h-0 max-h-[240px] lg:max-h-none overflow-y-auto space-y-1 pr-0.5">
+          {loading && !data ? (
+            <div className="py-10 text-center text-xs text-stone-400">Đang tải danh sách asset...</div>
+          ) : (
+            filteredCatalog.map((item) => {
+              const versions = data?.versionsByAsset?.[item.key] ?? [];
+              const active = versions.find((v) => v.isActive);
+              const bytes = versions.reduce((acc, v) => acc + v.sizeBytes, 0);
+              const isSelected = item.key === selectedKey;
+
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setSelectedKey(item.key)}
+                  className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+                    isSelected
+                      ? 'bg-amber-500/15 border-amber-400/80 shadow'
+                      : 'bg-stone-950/65 border-stone-800/90 hover:border-stone-700'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <Box className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span className="text-xs font-bold text-stone-100 truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-stone-500 truncate mt-0.5">
+                      {item.key} {bytes > 0 ? `• ${formatBytes(bytes)}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {versions.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-stone-800 border border-stone-700 text-[10px] font-mono text-stone-300">
+                        {versions.length}v
+                      </span>
+                    )}
+                    {active ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/60 text-[10px] font-extrabold text-emerald-300">
+                        v{active.versionNum}
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded-full bg-stone-800/80 text-[10px] text-stone-400">
+                        Gốc
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Compact DB Storage Footer */}
+        <div className="pt-2 border-t border-stone-800 flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <HardDrive className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+            <span className="font-mono font-bold text-amber-200 truncate">{formatBytes(stats.totalBytes)}</span>
+            <span className="text-[10px] text-stone-500 shrink-0">({stats.activeCount}/{stats.totalVersions})</span>
+          </div>
+          <button
+            type="button"
+            disabled={busy || stats.inactiveBytes === 0}
+            onClick={() => void handlePruneInactive(false)}
+            title={`Dọn toàn bộ bản cũ (${formatBytes(stats.inactiveBytes)})`}
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900/80 border border-rose-500/50 text-[10px] font-bold text-rose-200 transition disabled:opacity-40"
+          >
+            <Trash2 className="w-3 h-3" />
+            Dọn ({formatBytes(stats.inactiveBytes)})
+          </button>
+        </div>
+      </aside>
+
+      {/* PANE 2 (CENTER): Pinned 3D Viewport — ALWAYS IN VIEW */}
+      <section className="lg:col-span-5 flex flex-col min-h-0 rounded-2xl bg-stone-900/90 border border-stone-800 p-3 shadow-xl gap-2.5 sticky top-[48px] z-20 lg:static">
+        {/* Asset Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-amber-100 truncate">
+                {selectedAsset.label}
+              </h2>
+              <span className="px-1.5 py-0.5 rounded bg-stone-800 text-[10px] font-mono text-stone-300">
+                {selectedAsset.key}
+              </span>
+            </div>
+            {'rigHint' in selectedAsset && selectedAsset.rigHint && (
+              <p className="text-[10px] text-amber-300/85 truncate mt-0.5">{selectedAsset.rigHint}</p>
+            )}
           </div>
 
-          <div className="max-h-[600px] overflow-y-auto space-y-1.5 pr-1">
-            {loading && !data ? (
-              <div className="py-10 text-center text-xs text-stone-400">Đang tải danh sách asset...</div>
-            ) : (
-              filteredCatalog.map((item) => {
-                const versions = data?.versionsByAsset?.[item.key] ?? [];
-                const active = versions.find((v) => v.isActive);
-                const bytes = versions.reduce((acc, v) => acc + v.sizeBytes, 0);
-                const isSelected = item.key === selectedKey;
-
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => setSelectedKey(item.key)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 ${
-                      isSelected
-                        ? 'bg-amber-500/15 border-amber-400/80 shadow'
-                        : 'bg-stone-950/65 border-stone-800/90 hover:border-stone-700'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <Box className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                        <span className="text-xs font-bold text-stone-100 truncate">
-                          {item.label}
-                        </span>
-                      </div>
-                      <div className="text-[10px] font-mono text-stone-500 truncate mt-0.5">
-                        {item.key} {bytes > 0 ? `• ${formatBytes(bytes)}` : ''}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {versions.length > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-stone-800 border border-stone-700 text-[10px] font-mono text-stone-300">
-                          {versions.length}v
-                        </span>
-                      )}
-                      {active ? (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/60 text-[10px] font-extrabold text-emerald-300">
-                          v{active.versionNum}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-stone-800/80 text-[10px] text-stone-400">
-                          Gốc
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })
+          <div className="flex items-center gap-1 shrink-0">
+            <a
+              href={selectedAsset.defaultPath}
+              download={`${selectedAsset.key}_default.glb`}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[10px] font-bold text-stone-200 transition"
+            >
+              <Download className="w-3 h-3 text-sky-300" />
+              .glb gốc
+            </a>
+            {activeVersion && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleResetToDefault()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-950/70 hover:bg-amber-900/80 border border-amber-500/50 text-[10px] font-bold text-amber-200 transition disabled:opacity-40"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Bản gốc
+              </button>
             )}
           </div>
         </div>
 
-        {/* Right: 3D Preview + Upload Form + Version History */}
-        <div className="lg:col-span-7 space-y-4">
-          <div className="rounded-2xl bg-stone-900/90 border border-stone-800 p-4 sm:p-5 shadow-xl space-y-4">
-            {/* Asset Header */}
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="font-display text-base sm:text-lg font-extrabold text-amber-100">
-                    {selectedAsset.label}
-                  </h2>
-                  <span className="px-2 py-0.5 rounded bg-stone-800 text-[10px] font-mono text-stone-300">
-                    {selectedAsset.key}
-                  </span>
-                </div>
-                {'rigHint' in selectedAsset && selectedAsset.rigHint && (
-                  <p className="text-[11px] text-amber-300/85 mt-1">{selectedAsset.rigHint}</p>
+        {/* Interactive 3D Viewer (Stretches cleanly to fill viewport) */}
+        <GlbPreview3D
+          url={previewTarget.url}
+          scale={scaleInput}
+          offsetY={offsetYInput}
+          rotationYDeg={rotYInput}
+          label={previewTarget.label}
+          preferredClipName={selectedAnim.source === 'GLB' ? selectedAnim.id : ''}
+          proceduralAnimId={selectedAnim.source === 'PROCEDURAL' ? selectedAnim.id : null}
+          isPlayingOverride={animPlaying}
+          animSpeed={animSpeed}
+          assetVfx={
+            selectedKey !== 'player' && previewAssetVfxPreset !== 'NONE'
+              ? {
+                  preset: previewAssetVfxPreset,
+                  color: ASSET_AMBIENT_VFX_META[previewAssetVfxPreset].defaultColor,
+                  intensity: 1.1,
+                  speed: 1.0,
+                  radius: 1.45,
+                }
+              : null
+          }
+          playerVfx={
+            selectedKey === 'player' && previewPlayerVfxPreset !== 'NONE'
+              ? {
+                  preset: previewPlayerVfxPreset,
+                  color: PLAYER_EFFECT_PRESET_META[previewPlayerVfxPreset].defaultColor,
+                  durationSec: 2.0,
+                  intensity: 1.1,
+                  bodyAnim: 'NONE',
+                }
+              : null
+          }
+          lightPreview={
+            selectedKey === 'torch' || selectedKey === 'prop_shrine' || selectedKey === 'forge_altar'
+              ? {
+                  color: selectedKey === 'prop_shrine' ? '#34d399' : '#ffaa44',
+                  intensity: 2.0,
+                  distance: 14,
+                }
+              : null
+          }
+          hideBottomAnimBar
+          className="h-[220px] sm:h-[260px] lg:h-auto lg:flex-1 lg:min-h-[260px]"
+          onStats={setPreviewStats}
+        />
+
+        {/* Compact Animation Strip */}
+        <ModelAnimationListPanel
+          compact
+          glbClips={glbClips}
+          proceduralAnims={proceduralAnims}
+          selected={selectedAnim}
+          onSelect={(next) => {
+            setSelectedAnim(next);
+            if (next.source !== 'NONE') setAnimPlaying(true);
+            if (selectedKey === 'player' && next.source === 'PROCEDURAL') {
+              if (next.id === 'PLAYER_CHEER_LIFT') setPreviewPlayerVfxPreset('HEAL_AURA');
+              else if (next.id === 'PLAYER_LEAP') setPreviewPlayerVfxPreset('BOUNCE_LAUNCH');
+              else if (next.id === 'PLAYER_HARVEST_SWING') setPreviewPlayerVfxPreset('HARVEST_SPARKLE');
+              else if (next.id === 'PLAYER_FLINCH') setPreviewPlayerVfxPreset('DAMAGE_BURN');
+            }
+          }}
+          isPlaying={animPlaying}
+          onTogglePlaying={() => setAnimPlaying((p) => !p)}
+          speed={animSpeed}
+          onSpeedChange={setAnimSpeed}
+        />
+
+        {/* Compact Geometry Stats & Preview Default Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-stone-950/75 border border-stone-800 rounded-xl px-2.5 py-1.5">
+          <div className="flex items-center gap-3 font-mono text-stone-300">
+            {previewStats ? (
+              <>
+                <span>
+                  Meshes: <strong className="text-amber-300">{previewStats.meshCount}</strong>
+                </span>
+                <span>
+                  Tris:{' '}
+                  <strong className={previewStats.triangleCount > 25000 ? 'text-rose-300' : 'text-emerald-300'}>
+                    {previewStats.triangleCount.toLocaleString()}
+                  </strong>
+                </span>
+              </>
+            ) : (
+              <span className="text-stone-500">Chưa có thông số lưới</span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewMode('DEFAULT');
+              setScaleInput(1.0);
+              setOffsetYInput(0.0);
+              setRotYInput(0);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold transition ${
+              previewMode === 'DEFAULT'
+                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Eye className="w-3 h-3" />
+            Xem bản gốc
+          </button>
+        </div>
+      </section>
+
+      {/* PANE 3 (RIGHT): Tabbed Compact Inspector (Independent Scroll) */}
+      <section className="lg:col-span-4 flex flex-col min-h-0 rounded-2xl bg-stone-900/90 border border-stone-800 shadow-xl overflow-hidden">
+        <div className="flex items-center gap-1 p-1.5 border-b border-stone-800 bg-stone-950/80 overflow-x-auto whitespace-nowrap shrink-0">
+          {(
+            [
+              ['TRANSFORM_VFX', '3D & VFX'],
+              ['UPLOAD', 'Tải lên .glb'],
+              ['VERSIONS', `Phiên bản (${selectedVersions.length})`],
+            ] as const
+          ).map(([tabKey, tabLabel]) => (
+            <button
+              key={tabKey}
+              type="button"
+              onClick={() => setInspectorTab(tabKey)}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition shrink-0 ${
+                inspectorTab === tabKey
+                  ? 'bg-amber-500 text-stone-950 shadow'
+                  : 'text-stone-400 hover:text-stone-100 hover:bg-stone-800/70'
+              }`}
+            >
+              {tabLabel}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+          {/* TAB 1: Live Transform Sliders + VFX Chips */}
+          {inspectorTab === 'TRANSFORM_VFX' && (
+            <div className="space-y-3">
+              {/* Live Scale / OffsetY / RotationY Controls */}
+              <div className="space-y-2.5 bg-stone-950/60 border border-stone-800 rounded-xl p-3">
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-stone-300">Tỉ lệ (Scale)</span>
+                    <span className="font-mono font-bold text-amber-300">{scaleInput.toFixed(2)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={4.0}
+                    step={0.05}
+                    value={scaleInput}
+                    onChange={(e) => setScaleInput(Number(e.target.value))}
+                    className="w-full accent-amber-400"
+                  />
+                </label>
+
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-stone-300">Độ cao Y</span>
+                    <span className="font-mono font-bold text-amber-300">{offsetYInput.toFixed(2)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-2.5}
+                    max={2.5}
+                    step={0.05}
+                    value={offsetYInput}
+                    onChange={(e) => setOffsetYInput(Number(e.target.value))}
+                    className="w-full accent-amber-400"
+                  />
+                </label>
+
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-stone-300">Xoay hướng Y</span>
+                    <span className="font-mono font-bold text-amber-300">{rotYInput}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={15}
+                    value={rotYInput}
+                    onChange={(e) => setRotYInput(Number(e.target.value))}
+                    className="w-full accent-amber-400"
+                  />
+                </label>
+
+                {previewTarget.version && (
+                  <div className="flex justify-end pt-2 border-t border-stone-800/80">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSaveTransformForPreviewed()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-stone-950 text-[11px] font-extrabold transition disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Lưu tỉ lệ/vị trí cho v{previewTarget.version.versionNum}
+                    </button>
+                  </div>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <a
-                  href={selectedAsset.defaultPath}
-                  download={`${selectedAsset.key}_default.glb`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[11px] font-bold text-stone-200 transition"
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-300" />
-                  Tải .glb gốc
-                </a>
-                {activeVersion && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleResetToDefault()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-950/70 hover:bg-amber-900/80 border border-amber-500/50 text-[11px] font-bold text-amber-200 transition disabled:opacity-40"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Dùng bản gốc
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Interactive 3D Viewer */}
-            <GlbPreview3D
-              url={previewTarget.url}
-              scale={scaleInput}
-              offsetY={offsetYInput}
-              rotationYDeg={rotYInput}
-              label={previewTarget.label}
-              onStats={setPreviewStats}
-            />
-
-            {/* Geometry Stats & Preview Mode Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-stone-950/70 border border-stone-800 rounded-xl px-3 py-2">
-              <div className="flex items-center gap-3 font-mono text-stone-300">
-                {previewStats ? (
-                  <>
-                    <span>
-                      Meshes: <strong className="text-amber-300">{previewStats.meshCount}</strong>
+              {/* Live VFX Preview Chips */}
+              {selectedKey === 'player' ? (
+                <div className="rounded-xl border border-stone-800 bg-stone-950/65 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-cyan-300">
+                      <Sparkles className="w-3 h-3" />
+                      Xem thử Hiệu ứng VFX lên Player
                     </span>
-                    <span>
-                      Triangles:{' '}
-                      <strong className={previewStats.triangleCount > 25000 ? 'text-rose-300' : 'text-emerald-300'}>
-                        {previewStats.triangleCount.toLocaleString()}
-                      </strong>
+                    {previewPlayerVfxPreset !== 'NONE' && (
+                      <span className="text-[10px] font-mono text-stone-400">
+                        {previewPlayerVfxPreset}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PLAYER_EFFECT_PRESETS.map((preset) => {
+                      const meta = PLAYER_EFFECT_PRESET_META[preset];
+                      const active = previewPlayerVfxPreset === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPreviewPlayerVfxPreset(preset)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                            active
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                              : 'border-stone-800 bg-stone-900/80 text-stone-400 hover:border-stone-600 hover:text-stone-200'
+                          }`}
+                        >
+                          {preset !== 'NONE' && (
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: meta.defaultColor }}
+                            />
+                          )}
+                          {meta.name.vi.split(' (')[0]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-stone-800 bg-stone-950/65 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                      <Sparkles className="w-3 h-3" />
+                      Xem thử Hiệu ứng Tự Thân (Ambient VFX)
                     </span>
-                  </>
-                ) : (
-                  <span className="text-stone-500">Chưa có thông số lưới 3D</span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewMode('DEFAULT');
-                  setScaleInput(1.0);
-                  setOffsetYInput(0.0);
-                  setRotYInput(0);
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold transition ${
-                  previewMode === 'DEFAULT'
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
-                    : 'text-stone-400 hover:text-stone-200'
-                }`}
-              >
-                <Eye className="w-3 h-3" />
-                Xem bản gốc
-              </button>
-            </div>
-
-            {/* Live Scale / OffsetY / RotationY Controls */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-stone-950/60 border border-stone-800 rounded-xl p-3">
-              <label className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-stone-300">Tỉ lệ (Scale)</span>
-                  <span className="font-mono font-bold text-amber-300">{scaleInput.toFixed(2)}×</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.1}
-                  max={4.0}
-                  step={0.05}
-                  value={scaleInput}
-                  onChange={(e) => setScaleInput(Number(e.target.value))}
-                  className="w-full accent-amber-400"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-stone-300">Độ cao Y</span>
-                  <span className="font-mono font-bold text-amber-300">{offsetYInput.toFixed(2)}m</span>
-                </div>
-                <input
-                  type="range"
-                  min={-2.5}
-                  max={2.5}
-                  step={0.05}
-                  value={offsetYInput}
-                  onChange={(e) => setOffsetYInput(Number(e.target.value))}
-                  className="w-full accent-amber-400"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-stone-300">Xoay hướng Y</span>
-                  <span className="font-mono font-bold text-amber-300">{rotYInput}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-180}
-                  max={180}
-                  step={15}
-                  value={rotYInput}
-                  onChange={(e) => setRotYInput(Number(e.target.value))}
-                  className="w-full accent-amber-400"
-                />
-              </label>
-
-              {previewTarget.version && (
-                <div className="sm:col-span-3 flex justify-end pt-1 border-t border-stone-800/80">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSaveTransformForPreviewed()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-stone-950 text-[11px] font-extrabold transition disabled:opacity-50"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    Lưu tỉ lệ/vị trí cho v{previewTarget.version.versionNum}
-                  </button>
+                    {previewAssetVfxPreset !== 'NONE' && (
+                      <span className="text-[10px] font-mono text-stone-400">
+                        {previewAssetVfxPreset}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ASSET_AMBIENT_VFX_PRESETS.map((preset) => {
+                      const meta = ASSET_AMBIENT_VFX_META[preset];
+                      const active = previewAssetVfxPreset === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPreviewAssetVfxPreset(preset)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                            active
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                              : 'border-stone-800 bg-stone-900/80 text-stone-400 hover:border-stone-600 hover:text-stone-200'
+                          }`}
+                        >
+                          {preset !== 'NONE' && (
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: meta.defaultColor }}
+                            />
+                          )}
+                          {meta.name.vi}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
+          )}
 
-            {/* Upload New GLB Skin Version Form */}
+          {/* TAB 2: Upload New GLB Skin Version Form */}
+          {inspectorTab === 'UPLOAD' && (
             <form
               onSubmit={handleUploadSubmit}
               className="rounded-xl bg-stone-950/75 border border-amber-500/30 p-3.5 space-y-3"
@@ -642,15 +832,15 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
                   <Upload className="w-4 h-4 text-amber-300" />
-                  Import file .glb thành Version mới
+                  Import .glb thành Version mới
                 </span>
                 <span className="text-[10px] font-mono text-stone-400">
-                  Tối đa {formatBytes(MAX_GLB_UPLOAD_BYTES)} / file
+                  ≤ {formatBytes(MAX_GLB_UPLOAD_BYTES)}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-amber-500/50 hover:border-amber-400 bg-stone-900/70 cursor-pointer text-xs font-semibold text-amber-100 transition">
+              <div className="space-y-2.5">
+                <label className="flex items-center justify-center gap-2 px-3 py-3 rounded-xl border border-dashed border-amber-500/50 hover:border-amber-400 bg-stone-900/70 cursor-pointer text-xs font-semibold text-amber-100 transition">
                   <Upload className="w-4 h-4 text-amber-400 shrink-0" />
                   <span className="truncate">
                     {pickedFile
@@ -671,11 +861,9 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
                   onChange={(e) => setUploadLabel(e.target.value)}
                   maxLength={60}
                   placeholder="Tên phiên bản (VD: Skin Noel, Kiếm Lửa...)"
-                  className="px-3 py-2 rounded-xl bg-stone-900 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
+                  className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
                 />
-              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="inline-flex items-center gap-2 text-xs text-stone-300 cursor-pointer">
                   <input
                     type="checkbox"
@@ -689,146 +877,145 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
                 <button
                   type="submit"
                   disabled={busy || !pickedFile}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-stone-950 text-xs font-extrabold shadow transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-stone-950 text-xs font-extrabold shadow transition disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   {busy ? 'Đang xử lý...' : 'Upload & Lưu Version'}
                 </button>
               </div>
             </form>
-          </div>
+          )}
 
-          {/* Version History List for Selected Asset */}
-          <div className="rounded-2xl bg-stone-900/90 border border-stone-800 p-4 sm:p-5 shadow-xl space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-purple-300" />
-                <h3 className="font-display font-bold text-sm text-amber-100">
-                  Các phiên bản Skin đã lưu ({selectedVersions.length})
-                </h3>
+          {/* TAB 3: Version History List */}
+          {inspectorTab === 'VERSIONS' && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
+                <div className="flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-purple-300" />
+                  <h3 className="font-display font-bold text-xs text-amber-100">
+                    Các phiên bản đã lưu ({selectedVersions.length})
+                  </h3>
+                </div>
+
+                {selectedVersions.some((v) => !v.isActive) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePruneInactive(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/50 text-[10px] font-bold text-rose-200 transition disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Xóa bản cũ
+                  </button>
+                )}
               </div>
 
-              {selectedVersions.some((v) => !v.isActive) && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handlePruneInactive(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/50 text-[11px] font-bold text-rose-200 transition disabled:opacity-40"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Xóa các bản cũ của mục này
-                </button>
-              )}
-            </div>
-
-            {selectedVersions.length === 0 ? (
-              <div className="py-6 text-center text-xs text-stone-500">
-                Chưa có phiên bản skin tùy chỉnh nào cho <strong>{selectedAsset.label}</strong> (đang dùng model gốc tích hợp sẵn).
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {selectedVersions.map((v) => {
-                  const isPreviewing = previewMode === v.versionId;
-                  return (
-                    <div
-                      key={v.versionId}
-                      className={`rounded-xl border p-3 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                        v.isActive
-                          ? 'bg-emerald-950/25 border-emerald-500/60'
-                          : isPreviewing
-                          ? 'bg-amber-950/20 border-amber-500/50'
-                          : 'bg-stone-950/65 border-stone-800'
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="px-1.5 py-0.5 rounded bg-stone-800 font-mono text-[11px] font-extrabold text-amber-300">
-                            v{v.versionNum}
-                          </span>
-                          <span className="text-xs font-bold text-stone-100 truncate">
-                            {v.label}
-                          </span>
-                          {v.isActive && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/70 text-[10px] font-extrabold text-emerald-300">
-                              <CheckCircle2 className="w-3 h-3" />
-                              ĐANG ÁP DỤNG LIVE
+              {selectedVersions.length === 0 ? (
+                <div className="py-8 text-center text-xs text-stone-500">
+                  Chưa có phiên bản skin tùy chỉnh nào cho <strong>{selectedAsset.label}</strong>.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {selectedVersions.map((v) => {
+                    const isPreviewing = previewMode === v.versionId;
+                    return (
+                      <div
+                        key={v.versionId}
+                        className={`rounded-xl border p-2.5 transition space-y-2 ${
+                          v.isActive
+                            ? 'bg-emerald-950/25 border-emerald-500/60'
+                            : isPreviewing
+                            ? 'bg-amber-950/20 border-amber-500/50'
+                            : 'bg-stone-950/65 border-stone-800'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-1.5 py-0.5 rounded bg-stone-800 font-mono text-[10px] font-extrabold text-amber-300">
+                              v{v.versionNum}
                             </span>
+                            <span className="text-xs font-bold text-stone-100 truncate">
+                              {v.label}
+                            </span>
+                            {v.isActive && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/70 text-[9px] font-extrabold text-emerald-300">
+                                <CheckCircle2 className="w-2.5 h-2.5" />
+                                LIVE
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono text-stone-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="inline-flex items-center gap-1 text-purple-300">
+                              <Database className="w-3 h-3" />
+                              {formatBytes(v.sizeBytes)}
+                            </span>
+                            <span>
+                              {v.scale}× • Y {v.offsetY} • {v.rotationY}°
+                            </span>
+                            <span>{formatTime(v.createdAt)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewMode(v.versionId);
+                              setScaleInput(v.scale);
+                              setOffsetYInput(v.offsetY);
+                              setRotYInput(v.rotationY);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
+                              isPreviewing
+                                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                                : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-200'
+                            }`}
+                          >
+                            <Eye className="w-3 h-3" />
+                            Xem 3D
+                          </button>
+
+                          {!v.isActive && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleActivateVersion(v)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-stone-950 text-[10px] font-extrabold transition disabled:opacity-40"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              Áp dụng
+                            </button>
                           )}
-                        </div>
-                        <div className="text-[11px] font-mono text-stone-400 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                          <span className="inline-flex items-center gap-1 text-purple-300">
-                            <Database className="w-3 h-3" />
-                            {formatBytes(v.sizeBytes)}
-                          </span>
-                          <span>{v.filename}</span>
-                          <span>
-                            Scale {v.scale}× • Y {v.offsetY} • Rot {v.rotationY}°
-                          </span>
-                          <span>
-                            {formatTime(v.createdAt)} ({v.uploadedBy})
-                          </span>
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPreviewMode(v.versionId);
-                            setScaleInput(v.scale);
-                            setOffsetYInput(v.offsetY);
-                            setRotYInput(v.rotationY);
-                          }}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
-                            isPreviewing
-                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                              : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-200'
-                          }`}
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          Xem 3D
-                        </button>
+                          <a
+                            href={v.url}
+                            download={v.filename}
+                            title="Tải file .glb của phiên bản này"
+                            className="p-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-sky-300 transition"
+                          >
+                            <Download className="w-3 h-3" />
+                          </a>
 
-                        {!v.isActive && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => void handleActivateVersion(v)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-stone-950 text-[11px] font-extrabold transition disabled:opacity-40"
+                            onClick={() => void handleDeleteVersion(v)}
+                            title="Xóa phiên bản này khỏi DB"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900 border border-rose-500/60 text-rose-200 text-[10px] font-bold transition disabled:opacity-40"
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Áp dụng
+                            <Trash2 className="w-3 h-3" />
+                            Xóa
                           </button>
-                        )}
-
-                        <a
-                          href={v.url}
-                          download={v.filename}
-                          title="Tải file .glb của phiên bản này"
-                          className="p-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-sky-300 transition"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </a>
-
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDeleteVersion(v)}
-                          title="Xóa phiên bản này khỏi DB để giải phóng dung lượng"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 border border-rose-500/60 text-rose-200 text-[11px] font-bold transition disabled:opacity-40"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Xóa
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      </section>
     </section>
   );
 }

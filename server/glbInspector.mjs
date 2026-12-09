@@ -5,7 +5,71 @@
  * - all embedded AnimationClip names, durations (seconds), and channel counts
  */
 
-import { MAX_MAP_ASSET_GLB_BYTES } from '../shared/mapAssetTypes.mjs';
+import {
+  ASSET_AMBIENT_VFX_META,
+  ASSET_AMBIENT_VFX_PRESETS,
+  MAX_MAP_ASSET_GLB_BYTES,
+  PLAYER_EFFECT_BODY_ANIMS,
+  PLAYER_EFFECT_PRESET_META,
+  PLAYER_EFFECT_PRESETS,
+} from '../shared/mapAssetTypes.mjs';
+
+function clampNum(v, fallback, min, max) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
+}
+
+function sanitizeHex(raw, fallback) {
+  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+    return raw.trim().toLowerCase();
+  }
+  return fallback;
+}
+
+function extractLuminaVfxExtras(gltf) {
+  const candidates = [
+    gltf?.asset?.extras,
+    ...(Array.isArray(gltf?.nodes) ? gltf.nodes.slice(0, 8).map((n) => n?.extras) : []),
+    ...(Array.isArray(gltf?.scenes) ? gltf.scenes.slice(0, 2).map((s) => s?.extras) : []),
+  ].filter((x) => x && typeof x === 'object');
+
+  let detectedPlayerEffect = null;
+  let detectedAssetVfx = null;
+
+  for (const ex of candidates) {
+    if (!detectedPlayerEffect && ex.luminaPlayerEffect && typeof ex.luminaPlayerEffect === 'object') {
+      const pe = ex.luminaPlayerEffect;
+      const preset = PLAYER_EFFECT_PRESETS.includes(pe.preset) ? pe.preset : null;
+      if (preset) {
+        const meta = PLAYER_EFFECT_PRESET_META[preset] || PLAYER_EFFECT_PRESET_META.NONE;
+        detectedPlayerEffect = {
+          preset,
+          color: sanitizeHex(pe.color, meta.defaultColor),
+          durationSec: clampNum(pe.durationSec, 1.2, 0.3, 12.0),
+          intensity: clampNum(pe.intensity, 1.0, 0.2, 2.5),
+          bodyAnim: PLAYER_EFFECT_BODY_ANIMS.includes(pe.bodyAnim) ? pe.bodyAnim : 'NONE',
+        };
+      }
+    }
+    if (!detectedAssetVfx && ex.luminaAssetVfx && typeof ex.luminaAssetVfx === 'object') {
+      const av = ex.luminaAssetVfx;
+      const preset = ASSET_AMBIENT_VFX_PRESETS.includes(av.preset) ? av.preset : null;
+      if (preset) {
+        const meta = ASSET_AMBIENT_VFX_META[preset] || ASSET_AMBIENT_VFX_META.NONE;
+        detectedAssetVfx = {
+          preset,
+          color: sanitizeHex(av.color, meta.defaultColor),
+          intensity: clampNum(av.intensity, 1.0, 0.2, 2.5),
+          speed: clampNum(av.speed, 1.0, 0.2, 3.0),
+          radius: clampNum(av.radius, 1.4, 0.4, 4.5),
+        };
+      }
+    }
+  }
+
+  return { detectedPlayerEffect, detectedAssetVfx };
+}
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const CHUNK_TYPE_JSON = 0x4e4f534a; // "JSON"
@@ -105,6 +169,8 @@ export function inspectGlbBuffer(buf) {
     });
   }
 
+  const { detectedPlayerEffect, detectedAssetVfx } = extractLuminaVfxExtras(gltf);
+
   return {
     ok: true,
     meta: {
@@ -113,6 +179,8 @@ export function inspectGlbBuffer(buf) {
       nodeNames,
       animations,
       sizeBytes: buf.length,
+      detectedPlayerEffect,
+      detectedAssetVfx,
     },
   };
 }

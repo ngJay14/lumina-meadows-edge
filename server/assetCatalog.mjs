@@ -12,7 +12,7 @@ export const ASSET_CATALOG = [
     label: 'Nhân vật Warden (Người chơi)',
     category: 'CHARACTER',
     defaultPath: '/models/player.glb',
-    rigHint: 'Hỗ trợ node tùy chọn: Head, Torso, Cloak, LeftArm, RightArm, LeftLeg, RightLeg, Sword (không có vẫn hiển thị & cử động fallback bình thường)',
+    rigHint: 'Cây khớp chuẩn: PlayerRoot → Body (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Chân gắn trực tiếp vào Body để tự đi theo khi nhảy, lộn nhào và ngã gục.',
   },
   {
     key: 'weapon_sword',

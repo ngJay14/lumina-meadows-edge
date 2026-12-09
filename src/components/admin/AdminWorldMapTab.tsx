@@ -13,9 +13,11 @@ import {
   Redo2,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -40,14 +42,19 @@ import {
 } from '../../net/adminClient';
 import {
   ASSET_BEHAVIOR_META,
+  AssetAmbientVfxConfig,
   buildDefaultAssetSpawnsFromWeights,
   MapAssetDefinition,
+  PlayerInteractionEffectConfig,
   RegionAssetSpawnRule,
 } from '../../../shared/mapAssetTypes.mjs';
 import { applyLiveWorldRegions } from '../../data/worldRegionsStore';
 import { bakeWorldBiomeAssets } from '../../utils/biomeTextureBaker';
 import { AdminNumericInput } from './AdminNumericInput';
 import { FieldHelpLabel } from './FieldHelpLabel';
+import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
+import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
+import { getProceduralAnimationsForMapAsset } from './skinPreviewAnimations';
 
 type InspectorTab = 'REGION' | 'BOUNDS' | 'WATER';
 type DragMode =
@@ -129,6 +136,47 @@ export function AdminWorldMapTab({
     for (const a of mapAssets) m[a.id] = a;
     return m;
   }, [mapAssets]);
+
+  // Live 3D VFX & Animation preview drawer state inside Region Assets
+  const [previewAssetId, setPreviewAssetId] = useState<string | null>(null);
+  const [previewStats, setPreviewStats] = useState<GlbInspectStats | null>(null);
+  const [previewAnim, setPreviewAnim] = useState<SelectedModelAnimation>({ source: 'NONE', id: '' });
+  const [previewPlaying, setPreviewPlaying] = useState(true);
+  const [previewSpeed, setPreviewSpeed] = useState(1.0);
+  const [previewShowPlayerVfx, setPreviewShowPlayerVfx] = useState(false);
+
+  const previewedAsset = previewAssetId ? mapAssetsById[previewAssetId] ?? null : null;
+  const previewProceduralAnims = useMemo(
+    () =>
+      previewedAsset
+        ? getProceduralAnimationsForMapAsset(
+            previewedAsset.behaviorType,
+            previewStats?.nodeNames ?? previewedAsset.modelMeta?.nodeNames ?? []
+          )
+        : [],
+    [previewedAsset, previewStats?.nodeNames]
+  );
+
+  useEffect(() => {
+    if (!previewedAsset) {
+      setPreviewAnim({ source: 'NONE', id: '' });
+      return;
+    }
+    const glbClips = previewStats?.animations ?? [];
+    if (glbClips.length > 0) {
+      const pref = previewedAsset.animation.idleClip && glbClips.find((c) => c.name === previewedAsset.animation.idleClip);
+      setPreviewAnim({ source: 'GLB', id: pref ? pref.name : glbClips[0].name });
+    } else if (previewedAsset.animation.mode === 'SHADER_SWAY') {
+      setPreviewAnim({ source: 'PROCEDURAL', id: 'FOLIAGE_SWAY' });
+    } else if (previewProceduralAnims.length > 0) {
+      setPreviewAnim({ source: 'PROCEDURAL', id: previewProceduralAnims[0].id });
+    } else {
+      setPreviewAnim({ source: 'NONE', id: '' });
+    }
+    setPreviewPlaying(true);
+    setPreviewSpeed(previewedAsset.animation.animSpeed || 1.0);
+    setPreviewShowPlayerVfx(false);
+  }, [previewAssetId, previewedAsset?.modelUrl, previewStats?.animations?.length]);
 
   const commitDraft = useCallback(
     (updater: (prev: WorldRegionsConfig) => WorldRegionsConfig, recordHistory = true) => {
@@ -855,10 +903,10 @@ export function AdminWorldMapTab({
         </div>
       </div>
 
-      {/* Main 2-Column Workspace */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[580px_1fr]">
-        {/* Left: Interactive 2D World Map Canvas */}
-        <div className="flex flex-col gap-2 rounded-xl border border-slate-700/80 bg-slate-900/80 p-3">
+      {/* Main 2-Column Workspace (Pinned 2D Canvas + Independent Scrollable Inspector) */}
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[560px_1fr] xl:items-start">
+        {/* Left: Interactive 2D World Map Canvas (Sticky on desktop) */}
+        <div className="flex flex-col gap-2 rounded-xl border border-slate-700/80 bg-slate-900/80 p-3 xl:sticky xl:top-[56px]">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
             <span>
               Kéo <b className="text-amber-300">tâm vàng</b> để di chuyển •{' '}
@@ -975,7 +1023,7 @@ export function AdminWorldMapTab({
             ))}
           </div>
 
-          <div className="max-h-[640px] space-y-4 overflow-y-auto p-4 text-xs">
+          <div className="max-h-[calc(100dvh-230px)] min-h-[420px] space-y-4 overflow-y-auto p-3.5 text-xs">
             {/* TAB 1: REGION INSPECTOR */}
             {inspectorTab === 'REGION' && selectedRegion && (
               <>
@@ -1396,46 +1444,11 @@ export function AdminWorldMapTab({
                           .map((asset) => {
                             const bMeta = ASSET_BEHAVIOR_META[asset.behaviorType];
                             return (
-                              <button
+                              <div
                                 key={asset.id}
-                                type="button"
-                                onClick={() => {
-                                  const isStation =
-                                    asset.behaviorType === 'SHOP_FORGE' ||
-                                    asset.behaviorType === 'PORTAL_WAYPOINT' ||
-                                    asset.behaviorType === 'HEAL_REST';
-                                  const newRule: RegionAssetSpawnRule = {
-                                    id: `spawn_${asset.id}_${Date.now().toString(36).slice(-4)}`,
-                                    assetId: asset.id,
-                                    enabled: true,
-                                    placementMode: isStation ? 'FIXED_PLACEMENTS' : 'PROCEDURAL_REGION',
-                                    targetCount: isStation ? 1 : 12,
-                                    minSpacing: asset.placement.defaultMinSpacing || 6,
-                                    scaleMin: asset.transform.scaleMin || 0.85,
-                                    scaleMax: asset.transform.scaleMax || 1.25,
-                                    randomRotationY: asset.transform.randomRotationY !== false,
-                                    fixedPoints: isStation
-                                      ? [
-                                          {
-                                            x: Number(selectedRegion.centerX.toFixed(1)),
-                                            z: Number(selectedRegion.centerZ.toFixed(1)),
-                                            rotationYDeg: 0,
-                                            scale: 1.0,
-                                          },
-                                        ]
-                                      : [],
-                                  };
-                                  updateSelectedRegion((r) => {
-                                    if (!Array.isArray(r.assetSpawns)) r.assetSpawns = [];
-                                    r.assetSpawns.unshift(newRule);
-                                  });
-                                  setAssetPickerOpen(false);
-                                  setAssetPickerQuery('');
-                                  onToast('ok', `Đã thêm "${asset.name.vi}" vào vùng ${selectedRegion.name.vi}.`);
-                                }}
-                                className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1.5 text-left hover:border-amber-400/60"
+                                className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1.5 hover:border-amber-400/60"
                               >
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                   <div className="text-xs font-semibold text-slate-100 truncate">
                                     {asset.name.vi}
                                   </div>
@@ -1443,18 +1456,161 @@ export function AdminWorldMapTab({
                                     {bMeta.name.vi}
                                   </div>
                                 </div>
-                                <span
-                                  className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold text-slate-950"
-                                  style={{ backgroundColor: bMeta.badgeColor }}
-                                >
-                                  + Thêm
-                                </span>
-                              </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewAssetId((cur) => (cur === asset.id ? null : asset.id))
+                                    }
+                                    title="Xem trước 3D, Animation & VFX"
+                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold transition ${
+                                      previewAssetId === asset.id
+                                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-400/60'
+                                    }`}
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    3D
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const isStation =
+                                        asset.behaviorType === 'SHOP_FORGE' ||
+                                        asset.behaviorType === 'PORTAL_WAYPOINT' ||
+                                        asset.behaviorType === 'HEAL_REST';
+                                      const newRule: RegionAssetSpawnRule = {
+                                        id: `spawn_${asset.id}_${Date.now().toString(36).slice(-4)}`,
+                                        assetId: asset.id,
+                                        enabled: true,
+                                        placementMode: isStation ? 'FIXED_PLACEMENTS' : 'PROCEDURAL_REGION',
+                                        targetCount: isStation ? 1 : 12,
+                                        minSpacing: asset.placement.defaultMinSpacing || 6,
+                                        scaleMin: asset.transform.scaleMin || 0.85,
+                                        scaleMax: asset.transform.scaleMax || 1.25,
+                                        randomRotationY: asset.transform.randomRotationY !== false,
+                                        fixedPoints: isStation
+                                          ? [
+                                              {
+                                                x: Number(selectedRegion.centerX.toFixed(1)),
+                                                z: Number(selectedRegion.centerZ.toFixed(1)),
+                                                rotationYDeg: 0,
+                                                scale: 1.0,
+                                              },
+                                            ]
+                                          : [],
+                                      };
+                                      updateSelectedRegion((r) => {
+                                        if (!Array.isArray(r.assetSpawns)) r.assetSpawns = [];
+                                        r.assetSpawns.unshift(newRule);
+                                      });
+                                      setAssetPickerOpen(false);
+                                      setAssetPickerQuery('');
+                                      onToast('ok', `Đã thêm "${asset.name.vi}" vào vùng ${selectedRegion.name.vi}.`);
+                                    }}
+                                    className="rounded-full px-2 py-0.5 text-[10px] font-bold text-slate-950"
+                                    style={{ backgroundColor: bMeta.badgeColor }}
+                                  >
+                                    + Thêm
+                                  </button>
+                                </div>
+                              </div>
                             );
                           })}
                       </div>
                     </div>
                   )}
+
+                  {previewedAsset && (() => {
+                    const pBc = previewedAsset.behaviorConfig || {};
+                    const pMeta = ASSET_BEHAVIOR_META[previewedAsset.behaviorType];
+                    const pAssetVfx = (pBc.assetVfx as Partial<AssetAmbientVfxConfig> | undefined) ?? null;
+                    const pPlayerVfx = (pBc.playerEffect as Partial<PlayerInteractionEffectConfig> | undefined) ?? null;
+                    const pLight =
+                      previewedAsset.behaviorType === 'LIGHT_BEACON' ||
+                      previewedAsset.behaviorType === 'HEAL_REST' ||
+                      previewedAsset.behaviorType === 'SHOP_FORGE'
+                        ? {
+                            color: String(pBc.lightColor || (previewedAsset.behaviorType === 'HEAL_REST' ? '#34d399' : '#ffaa44')),
+                            intensity: Number(pBc.lightIntensity ?? 1.8),
+                            distance: Number(pBc.lightDistance ?? 14),
+                          }
+                        : null;
+                    const trR = Number(pBc.triggerRadius ?? 0);
+                    const inR = Number(pBc.interactRadius ?? 0);
+                    const pRadius =
+                      trR > 0
+                        ? { radius: trR * (previewedAsset.transform.defaultScale || 1), color: pMeta.badgeColor }
+                        : inR > 0
+                          ? { radius: inR, color: pMeta.badgeColor }
+                          : null;
+
+                    return (
+                      <div className="rounded-xl border border-amber-400/50 bg-slate-900/95 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-xs font-extrabold text-amber-200 truncate">
+                              Xem 3D &amp; VFX: {previewedAsset.name.vi}
+                            </span>
+                            {pPlayerVfx?.preset && pPlayerVfx.preset !== 'NONE' && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewShowPlayerVfx((v) => !v)}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold transition ${
+                                  previewShowPlayerVfx
+                                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                                    : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-cyan-500/50'
+                                }`}
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                {previewShowPlayerVfx ? 'Đang hiện Player VFX' : 'Xem Player VFX'}
+                              </button>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewAssetId(null)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                            title="Đóng khung xem 3D"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <GlbPreview3D
+                          url={previewedAsset.modelUrl || previewedAsset.defaultModelPath}
+                          scale={previewedAsset.transform.defaultScale}
+                          offsetY={previewedAsset.transform.offsetY}
+                          rotationYDeg={previewedAsset.transform.rotationYDeg}
+                          label={`${previewedAsset.name.vi} • ${pMeta.name.vi}`}
+                          preferredClipName={previewAnim.source === 'GLB' ? previewAnim.id : ''}
+                          proceduralAnimId={previewAnim.source === 'PROCEDURAL' ? previewAnim.id : null}
+                          isPlayingOverride={previewPlaying}
+                          animSpeed={previewSpeed}
+                          assetVfx={pAssetVfx}
+                          playerVfx={previewShowPlayerVfx ? pPlayerVfx : null}
+                          lightPreview={pLight}
+                          radiusPreview={pRadius}
+                          hideBottomAnimBar
+                          onStats={setPreviewStats}
+                        />
+
+                        <ModelAnimationListPanel
+                          glbClips={previewStats?.animations ?? []}
+                          proceduralAnims={previewProceduralAnims}
+                          selected={previewAnim}
+                          onSelect={(next) => {
+                            setPreviewAnim(next);
+                            if (next.source !== 'NONE') setPreviewPlaying(true);
+                          }}
+                          isPlaying={previewPlaying}
+                          onTogglePlaying={() => setPreviewPlaying((p) => !p)}
+                          speed={previewSpeed}
+                          onSpeedChange={setPreviewSpeed}
+                        />
+                      </div>
+                    );
+                  })()}
 
                   <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
                     {(selectedRegion.assetSpawns || []).length === 0 && (
@@ -1503,19 +1659,38 @@ export function AdminWorldMapTab({
                               )}
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (placingRuleId === rule.id) setPlacingRuleId(null);
-                                updateSelectedRegion((r) => {
-                                  r.assetSpawns = r.assetSpawns.filter((s) => s.id !== rule.id);
-                                });
-                              }}
-                              title="Xóa asset này khỏi vùng"
-                              className="rounded-lg p-1 text-rose-400 hover:bg-rose-500/20"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {asset && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewAssetId((cur) => (cur === asset.id ? null : asset.id))
+                                  }
+                                  title="Xem trước Model 3D, Animation & Hiệu ứng VFX"
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                    previewAssetId === asset.id
+                                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                      : 'border-slate-700 bg-slate-950/70 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
+                                  }`}
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  3D
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (placingRuleId === rule.id) setPlacingRuleId(null);
+                                  updateSelectedRegion((r) => {
+                                    r.assetSpawns = r.assetSpawns.filter((s) => s.id !== rule.id);
+                                  });
+                                }}
+                                title="Xóa asset này khỏi vùng"
+                                className="rounded-lg p-1 text-rose-400 hover:bg-rose-500/20"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-2 gap-2 text-[11px]">

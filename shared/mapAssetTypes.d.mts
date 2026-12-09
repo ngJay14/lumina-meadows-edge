@@ -25,6 +25,49 @@ export type AssetColliderType =
   | 'SOLID_SPHERE'
   | 'SENSOR_TRIGGER';
 
+export type PlayerEffectPreset =
+  | 'NONE'
+  | 'HEAL_AURA'
+  | 'SPEED_SURGE'
+  | 'DAMAGE_BURN'
+  | 'SLOW_MIRE'
+  | 'BOUNCE_LAUNCH'
+  | 'HARVEST_SPARKLE'
+  | 'SHIELD_BLESS'
+  | 'STEALTH_VEIL';
+
+export type PlayerEffectBodyAnim =
+  | 'NONE'
+  | 'CHEER_LIFT'
+  | 'LEAP'
+  | 'HARVEST_SWING'
+  | 'FLINCH';
+
+export type AssetAmbientVfxPreset =
+  | 'NONE'
+  | 'HEAL_MOTES'
+  | 'WIND_SWIRL'
+  | 'FIRE_EMBERS'
+  | 'ARCANE_ORBS'
+  | 'TOXIC_SPORES'
+  | 'GOLDEN_SPARKLE';
+
+export interface PlayerInteractionEffectConfig {
+  preset: PlayerEffectPreset;
+  color: string;
+  durationSec: number;
+  intensity: number;
+  bodyAnim: PlayerEffectBodyAnim;
+}
+
+export interface AssetAmbientVfxConfig {
+  preset: AssetAmbientVfxPreset;
+  color: string;
+  intensity: number;
+  speed: number;
+  radius: number;
+}
+
 export interface AssetBehaviorMetaInfo {
   type: AssetBehaviorType;
   name: LocalizedText;
@@ -58,6 +101,8 @@ export interface MapAssetModelMeta {
   animations: MapAssetAnimationTrackMeta[];
   sizeBytes?: number;
   filename?: string;
+  detectedPlayerEffect?: PlayerInteractionEffectConfig | null;
+  detectedAssetVfx?: AssetAmbientVfxConfig | null;
 }
 
 export interface MapAssetTransformConfig {
@@ -143,8 +188,32 @@ export interface RegionAssetSpawnRule {
 export const ASSET_BEHAVIOR_LIST: AssetBehaviorType[];
 export const ANIMATION_MODES: AssetAnimationMode[];
 export const COLLIDER_TYPES: AssetColliderType[];
+export const PLAYER_EFFECT_PRESETS: PlayerEffectPreset[];
+export const PLAYER_EFFECT_BODY_ANIMS: PlayerEffectBodyAnim[];
+export const ASSET_AMBIENT_VFX_PRESETS: AssetAmbientVfxPreset[];
+export const PLAYER_EFFECT_PRESET_META: Record<
+  PlayerEffectPreset,
+  { preset: PlayerEffectPreset; name: LocalizedText; desc: LocalizedText; defaultColor: string }
+>;
+export const PLAYER_EFFECT_BODY_ANIM_META: Record<
+  PlayerEffectBodyAnim,
+  { id: PlayerEffectBodyAnim; name: LocalizedText }
+>;
+export const ASSET_AMBIENT_VFX_META: Record<
+  AssetAmbientVfxPreset,
+  { preset: AssetAmbientVfxPreset; name: LocalizedText; desc: LocalizedText; defaultColor: string }
+>;
 export const ASSET_BEHAVIOR_META: Record<AssetBehaviorType, AssetBehaviorMetaInfo>;
 export const ASSET_FIELD_HELP: Record<string, AssetFieldHelpEntry>;
+
+export function buildDefaultPlayerEffect(
+  preset?: PlayerEffectPreset,
+  overrides?: Partial<PlayerInteractionEffectConfig>
+): PlayerInteractionEffectConfig;
+export function buildDefaultAssetVfx(
+  preset?: AssetAmbientVfxPreset,
+  overrides?: Partial<AssetAmbientVfxConfig>
+): AssetAmbientVfxConfig;
 
 export function sanitizeLocalizedText(raw: unknown, fallbackVi: string, fallbackEn: string): LocalizedText;
 export function buildDefaultAssetSpawnsFromWeights(

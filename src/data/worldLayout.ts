@@ -1622,8 +1622,21 @@ export function getBushIdAt(x: number, z: number, entityRadius = PLAYER_BODY_RAD
   return null;
 }
 
+let dynamicStealthCoverProvider: ((x: number, z: number) => string | null) | null = null;
+
+export function registerDynamicStealthCoverProvider(
+  provider: (x: number, z: number) => string | null
+): void {
+  dynamicStealthCoverProvider = provider;
+}
+
 export function getStealthCoverIdAt(x: number, z: number, entityRadius = PLAYER_BODY_RADIUS): string | null {
-  return getBushIdAt(x, z, entityRadius) ?? getSmokeCloudIdAt(x, z);
+  return (
+    getBushIdAt(x, z, entityRadius) ??
+    getSmokeCloudIdAt(x, z) ??
+    dynamicStealthCoverProvider?.(x, z) ??
+    null
+  );
 }
 
 export function canObserverSeeTarget(
@@ -1631,12 +1644,18 @@ export function canObserverSeeTarget(
   obsZ: number,
   targetX: number,
   targetZ: number,
-  targetStealthBroken = false
+  targetStealthBroken = false,
+  targetExplicitStealth = false
 ): boolean {
   if (targetStealthBroken) return true;
 
   const targetCover = getStealthCoverIdAt(targetX, targetZ, PLAYER_BODY_RADIUS);
-  if (!targetCover) return true;
+  if (!targetCover) {
+    if (!targetExplicitStealth) return true;
+    const dx = obsX - targetX;
+    const dz = obsZ - targetZ;
+    return dx * dx + dz * dz <= BUSH_REVEAL_DISTANCE * BUSH_REVEAL_DISTANCE;
+  }
 
   const obsCover = getStealthCoverIdAt(obsX, obsZ, 0.25);
   if (obsCover !== targetCover) return false;

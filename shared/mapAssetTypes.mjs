@@ -30,6 +30,172 @@ export const COLLIDER_TYPES = [
   'SENSOR_TRIGGER',
 ];
 
+export const PLAYER_EFFECT_PRESETS = [
+  'NONE',
+  'HEAL_AURA',
+  'SPEED_SURGE',
+  'DAMAGE_BURN',
+  'SLOW_MIRE',
+  'BOUNCE_LAUNCH',
+  'HARVEST_SPARKLE',
+  'SHIELD_BLESS',
+  'STEALTH_VEIL',
+];
+
+export const PLAYER_EFFECT_BODY_ANIMS = [
+  'NONE',
+  'CHEER_LIFT',
+  'LEAP',
+  'HARVEST_SWING',
+  'FLINCH',
+];
+
+export const ASSET_AMBIENT_VFX_PRESETS = [
+  'NONE',
+  'HEAL_MOTES',
+  'WIND_SWIRL',
+  'FIRE_EMBERS',
+  'ARCANE_ORBS',
+  'TOXIC_SPORES',
+  'GOLDEN_SPARKLE',
+];
+
+export const PLAYER_EFFECT_PRESET_META = {
+  NONE: {
+    preset: 'NONE',
+    name: { vi: 'Không có hiệu ứng', en: 'None' },
+    desc: { vi: 'Không phát hiệu ứng 3D lên nhân vật.', en: 'No 3D visual effect on player.' },
+    defaultColor: '#34d399',
+  },
+  HEAL_AURA: {
+    preset: 'HEAL_AURA',
+    name: { vi: 'Hồi máu (Vòng sáng + hạt bay lên)', en: 'Heal Aura (Rising Ring & Motes)' },
+    desc: { vi: 'Vòng năng lượng dâng lên và 6 hạt ánh sáng xoắn ốc quanh người chơi.', en: 'Rising energy halo and 6 spiraling orbs around the player.' },
+    defaultColor: '#34d399',
+  },
+  SPEED_SURGE: {
+    preset: 'SPEED_SURGE',
+    name: { vi: 'Luồng gió tăng tốc', en: 'Speed Surge (Wind Swirl)' },
+    desc: { vi: 'Vòng gió xoáy nhanh quanh thân kèm vệt sáng tăng tốc.', en: 'Fast-spinning wind rings and trailing speed orbs.' },
+    defaultColor: '#06b6d4',
+  },
+  DAMAGE_BURN: {
+    preset: 'DAMAGE_BURN',
+    name: { vi: 'Cháy / Sát thương môi trường', en: 'Burn / Hazard Flare' },
+    desc: { vi: 'Cột lửa/độc bùng nháy và tàn lửa bốc lên quanh nhân vật.', en: 'Pulsing hazard pillar and rising ember sparks.' },
+    defaultColor: '#ef4444',
+  },
+  SLOW_MIRE: {
+    preset: 'SLOW_MIRE',
+    name: { vi: 'Bùn lầy / Trói chân', en: 'Slow Mire Ring' },
+    desc: { vi: 'Vòng bùn bám sát chân cùng bọt khí nổi chậm.', en: 'Heavy ground mire ring clinging to player feet.' },
+    defaultColor: '#a16207',
+  },
+  BOUNCE_LAUNCH: {
+    preset: 'BOUNCE_LAUNCH',
+    name: { vi: 'Xung lực bật nhảy', en: 'Bounce Launch Shockwave' },
+    desc: { vi: 'Vòng sóng xung kích bùng nổ dưới chân khi bật vọt.', en: 'Expanding launch shockwave and upward burst streaks.' },
+    defaultColor: '#a855f7',
+  },
+  HARVEST_SPARKLE: {
+    preset: 'HARVEST_SPARKLE',
+    name: { vi: 'Lấp lánh thu hoạch', en: 'Harvest Sparkle Burst' },
+    desc: { vi: 'Chùm tia ánh kim lấp lánh tung lên quanh nhân vật.', en: 'Radiant golden sparkle burst rising above player.' },
+    defaultColor: '#facc15',
+  },
+  SHIELD_BLESS: {
+    preset: 'SHIELD_BLESS',
+    name: { vi: 'Chúc phúc / Vòng bảo hộ', en: 'Blessing / Shield Halo' },
+    desc: { vi: 'Cột ánh sáng thánh dịu và vòng bảo hộ xoay quanh thân.', en: 'Protective radiant halo and soft light pillar.' },
+    defaultColor: '#f59e0b',
+  },
+  STEALTH_VEIL: {
+    preset: 'STEALTH_VEIL',
+    name: { vi: 'Màn sương ẩn thân', en: 'Stealth Mist Veil' },
+    desc: { vi: 'Làn sương mờ nhẹ xoay sát mặt đất khi bước vào bụi.', en: 'Subtle misty ground ring and drifting stealth motes.' },
+    defaultColor: '#22c55e',
+  },
+};
+
+export const PLAYER_EFFECT_BODY_ANIM_META = {
+  NONE: { id: 'NONE', name: { vi: 'Giữ nguyên dáng chạy/đứng', en: 'None (Keep locomotion)' } },
+  CHEER_LIFT: { id: 'CHEER_LIFT', name: { vi: 'Nâng nhẹ tay đón năng lượng', en: 'Uplift / Blessing Pose' } },
+  LEAP: { id: 'LEAP', name: { vi: 'Bật nhảy vọt lên không', en: 'Launch Leap' } },
+  HARVEST_SWING: { id: 'HARVEST_SWING', name: { vi: 'Động tác vung tay thu hoạch', en: 'Harvest Flourish' } },
+  FLINCH: { id: 'FLINCH', name: { vi: 'Giật mình / Trúng bẫy', en: 'Hazard Flinch' } },
+};
+
+export const ASSET_AMBIENT_VFX_META = {
+  NONE: {
+    preset: 'NONE',
+    name: { vi: 'Không có hiệu ứng tự thân', en: 'None' },
+    desc: { vi: 'Chỉ hiển thị model 3D, không phát hạt tự thân.', en: 'Model only, no ambient particles.' },
+    defaultColor: '#34d399',
+  },
+  HEAL_MOTES: {
+    preset: 'HEAL_MOTES',
+    name: { vi: 'Hạt sinh lực bay xung quanh', en: 'Floating Healing Motes' },
+    desc: { vi: 'Các hạt sáng bay lơ lửng xoắn lên quanh trụ + vòng sáng chân đế.', en: 'Spiraling healing motes rising around the asset with a soft base halo.' },
+    defaultColor: '#34d399',
+  },
+  WIND_SWIRL: {
+    preset: 'WIND_SWIRL',
+    name: { vi: 'Luồng gió xoáy quanh thân', en: 'Orbiting Wind Swirl' },
+    desc: { vi: 'Vòng gió và các luồng khí xoay nhanh quanh vật thể.', en: 'Fast-orbiting wind rings and air currents.' },
+    defaultColor: '#06b6d4',
+  },
+  FIRE_EMBERS: {
+    preset: 'FIRE_EMBERS',
+    name: { vi: 'Tàn lửa bốc lên', en: 'Rising Fire Embers' },
+    desc: { vi: 'Tàn lửa nóng bốc lên liên tục kèm hào quang ấm.', en: 'Rising glowing embers and warm pulsing core.' },
+    defaultColor: '#ffaa44',
+  },
+  ARCANE_ORBS: {
+    preset: 'ARCANE_ORBS',
+    name: { vi: 'Quả cầu ma pháp quay quanh', en: 'Orbiting Arcane Orbs' },
+    desc: { vi: 'Các tinh thể ma pháp quay theo quỹ đạo nghiêng quanh trụ/cổng.', en: 'Mystic orbs orbiting in tilted planes around portals or pads.' },
+    defaultColor: '#38bdf8',
+  },
+  TOXIC_SPORES: {
+    preset: 'TOXIC_SPORES',
+    name: { vi: 'Bào tử độc / Bọt sương', en: 'Drifting Toxic Spores' },
+    desc: { vi: 'Bào tử/bọt khí nổi chậm sát mặt đất quanh vùng bùn hoặc bẫy.', en: 'Low bubbling spores drifting above mire or hazard zones.' },
+    defaultColor: '#84cc16',
+  },
+  GOLDEN_SPARKLE: {
+    preset: 'GOLDEN_SPARKLE',
+    name: { vi: 'Tia sáng lấp lánh', en: 'Twinkling Golden Sparkles' },
+    desc: { vi: 'Các đốm sáng lấp lánh nhẹ quanh bàn rèn hoặc mỏ tài nguyên.', en: 'Twinkling sparkles floating around forges or resource nodes.' },
+    defaultColor: '#f59e0b',
+  },
+};
+
+export function buildDefaultPlayerEffect(preset = 'NONE', overrides = {}) {
+  const safePreset = PLAYER_EFFECT_PRESETS.includes(preset) ? preset : 'NONE';
+  const meta = PLAYER_EFFECT_PRESET_META[safePreset] || PLAYER_EFFECT_PRESET_META.NONE;
+  return {
+    preset: safePreset,
+    color: meta.defaultColor,
+    durationSec: 1.2,
+    intensity: 1.0,
+    bodyAnim: 'NONE',
+    ...overrides,
+  };
+}
+
+export function buildDefaultAssetVfx(preset = 'NONE', overrides = {}) {
+  const safePreset = ASSET_AMBIENT_VFX_PRESETS.includes(preset) ? preset : 'NONE';
+  const meta = ASSET_AMBIENT_VFX_META[safePreset] || ASSET_AMBIENT_VFX_META.NONE;
+  return {
+    preset: safePreset,
+    color: meta.defaultColor,
+    intensity: 1.0,
+    speed: 1.0,
+    radius: 1.4,
+    ...overrides,
+  };
+}
+
 export const ASSET_BEHAVIOR_META = {
   DECORATIVE_SOLID: {
     type: 'DECORATIVE_SOLID',
@@ -80,6 +246,8 @@ export const ASSET_BEHAVIOR_META = {
     defaultBehaviorConfig: {
       triggerRadius: 1.85,
       revealDistance: 2.6,
+      playerEffect: { preset: 'STEALTH_VEIL', color: '#22c55e', durationSec: 0.9, intensity: 0.85, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'NONE', color: '#22c55e', intensity: 0.8, speed: 0.8, radius: 1.4 },
     },
   },
   SLOW_ZONE: {
@@ -108,6 +276,8 @@ export const ASSET_BEHAVIOR_META = {
       triggerRadius: 1.45,
       slowMultiplier: 0.55,
       dotDamagePerSec: 0,
+      playerEffect: { preset: 'SLOW_MIRE', color: '#a16207', durationSec: 0.85, intensity: 0.95, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'TOXIC_SPORES', color: '#84cc16', intensity: 0.85, speed: 0.7, radius: 1.25 },
     },
   },
   SHOP_FORGE: {
@@ -135,6 +305,8 @@ export const ASSET_BEHAVIOR_META = {
     defaultBehaviorConfig: {
       interactRadius: 3.2,
       promptLabel: { vi: 'Mở Bàn Rèn / Cửa Hàng', en: 'Open Forge / Shop' },
+      playerEffect: { preset: 'SHIELD_BLESS', color: '#f59e0b', durationSec: 1.2, intensity: 0.95, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'GOLDEN_SPARKLE', color: '#f59e0b', intensity: 1.0, speed: 0.9, radius: 1.45 },
     },
   },
   SPEED_BOOST: {
@@ -164,6 +336,8 @@ export const ASSET_BEHAVIOR_META = {
       boostMultiplier: 1.45,
       boostDurationSec: 6,
       cooldownSec: 18,
+      playerEffect: { preset: 'SPEED_SURGE', color: '#06b6d4', durationSec: 6.0, intensity: 1.15, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'WIND_SWIRL', color: '#06b6d4', intensity: 1.1, speed: 1.4, radius: 1.3 },
     },
   },
   HEAL_REST: {
@@ -193,6 +367,8 @@ export const ASSET_BEHAVIOR_META = {
       healPerSec: 8,
       lightColor: '#fbbf24',
       lightIntensity: 1.8,
+      playerEffect: { preset: 'HEAL_AURA', color: '#34d399', durationSec: 1.4, intensity: 1.05, bodyAnim: 'CHEER_LIFT' },
+      assetVfx: { preset: 'HEAL_MOTES', color: '#34d399', intensity: 1.1, speed: 1.0, radius: 1.6 },
     },
   },
   DAMAGE_HAZARD: {
@@ -221,6 +397,8 @@ export const ASSET_BEHAVIOR_META = {
       triggerRadius: 1.8,
       damagePerTick: 6,
       tickIntervalSec: 1.0,
+      playerEffect: { preset: 'DAMAGE_BURN', color: '#ef4444', durationSec: 1.0, intensity: 1.1, bodyAnim: 'FLINCH' },
+      assetVfx: { preset: 'FIRE_EMBERS', color: '#ef4444', intensity: 1.0, speed: 1.2, radius: 1.3 },
     },
   },
   BOUNCE_PAD: {
@@ -249,6 +427,8 @@ export const ASSET_BEHAVIOR_META = {
       triggerRadius: 1.5,
       impulseForce: 18,
       cooldownSec: 1.5,
+      playerEffect: { preset: 'BOUNCE_LAUNCH', color: '#a855f7', durationSec: 0.85, intensity: 1.25, bodyAnim: 'LEAP' },
+      assetVfx: { preset: 'ARCANE_ORBS', color: '#a855f7', intensity: 1.0, speed: 1.3, radius: 1.1 },
     },
   },
   RESOURCE_NODE: {
@@ -279,6 +459,8 @@ export const ASSET_BEHAVIOR_META = {
       xpReward: 15,
       respawnSec: 45,
       promptLabel: { vi: 'Thu hoạch tài nguyên', en: 'Harvest Resource' },
+      playerEffect: { preset: 'HARVEST_SPARKLE', color: '#facc15', durationSec: 1.1, intensity: 1.1, bodyAnim: 'HARVEST_SWING' },
+      assetVfx: { preset: 'GOLDEN_SPARKLE', color: '#facc15', intensity: 1.0, speed: 1.0, radius: 1.1 },
     },
   },
   PORTAL_WAYPOINT: {
@@ -306,6 +488,8 @@ export const ASSET_BEHAVIOR_META = {
     defaultBehaviorConfig: {
       interactRadius: 3.4,
       promptLabel: { vi: 'Mở Cổng Dịch Chuyển', en: 'Open Teleport Portal' },
+      playerEffect: { preset: 'SHIELD_BLESS', color: '#38bdf8', durationSec: 1.2, intensity: 1.0, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'ARCANE_ORBS', color: '#38bdf8', intensity: 1.2, speed: 1.2, radius: 1.7 },
     },
   },
   EXPLOSIVE_BARREL: {
@@ -364,6 +548,8 @@ export const ASSET_BEHAVIOR_META = {
       lightColor: '#ffaa44',
       lightIntensity: 2.6,
       lightDistance: 14,
+      playerEffect: { preset: 'NONE', color: '#ffaa44', durationSec: 1.0, intensity: 1.0, bodyAnim: 'NONE' },
+      assetVfx: { preset: 'FIRE_EMBERS', color: '#ffaa44', intensity: 1.0, speed: 1.1, radius: 0.75 },
     },
   },
 };
@@ -559,6 +745,20 @@ export const ASSET_FIELD_HELP = {
     logicDetail:
       'PROCEDURAL_REGION sinh ngẫu nhiên xác định theo seed; FIXED_PLACEMENTS đặt chính xác từng cặp (x, z, góc xoay, tỉ lệ) bạn chấm trên canvas 2D.',
     example: 'Cây cối → PROCEDURAL_REGION | Bàn rèn làng → FIXED_PLACEMENTS',
+  },
+  assetVfx: {
+    shortHint: 'Hiệu ứng hạt / vòng sáng tự thân phát liên tục xung quanh Asset 3D.',
+    usage: 'Dùng cho trụ hồi máu (hạt xanh bay lên), đền gió (luồng gió xoáy), đuốc (tàn lửa), cổng (cầu ma pháp). Tự ẩn khi ở xa để giữ 60 FPS.',
+    logicDetail:
+      'Nếu file .glb có sẵn node tên VFX_Origin hoặc metadata extras.luminaAssetVfx (từ file .gltf mẫu), hệ thống sẽ tự áp dụng ngay khi tải lên.',
+    example: 'Trụ hồi máu → HEAL_MOTES (#34d399) | Cột đuốc → FIRE_EMBERS (#ffaa44)',
+  },
+  playerEffect: {
+    shortHint: 'Hiệu ứng 3D và phản ứng cơ thể phát trực tiếp lên Nhân vật khi tương tác với Asset.',
+    usage: 'Hiển thị vòng hồi máu, luồng gió tăng tốc, bùng lửa trúng bẫy, sóng xung kích bật nhảy hoặc động tác thu hoạch trên nhân vật.',
+    logicDetail:
+      'Render bằng pool hình học dùng chung gắn trên WardenModel (0 cấp phát bộ nhớ trong useFrame). Có thể nhúng sẵn trong extras.luminaPlayerEffect của file .gltf mẫu.',
+    example: 'Hồi máu → HEAL_AURA + CHEER_LIFT | Bệ bật nhảy → BOUNCE_LAUNCH + LEAP',
   },
 };
 

@@ -4,13 +4,13 @@ Produces public/models/player.glb with smooth organic cloth, beveled armor/sword
 auto-smooth normals, and exact hierarchy & joint origins for Procedural Animation in Three.js:
 
   PlayerRoot (Empty at (0, 0, 0) under feet soles, facing -Y in Blender => +Z in Three.js)
-   ├── Body        (Origin at hip center: (0, 0, 0.56))
-   │    ├── Head   (Origin at neck joint: (0, 0, 1.24))
-   │    ├── Arm_L  (Origin at left shoulder: (+0.275, 0, 1.18))
-   │    └── Arm_R  (Origin at right shoulder: (-0.275, 0, 1.18))
-   │         └── Weapon (Origin at grip inside right hand palm: (-0.315, -0.02, 0.72))
-   ├── Leg_L       (Origin at left hip: (+0.135, 0, 0.56))
-   └── Leg_R       (Origin at right hip: (-0.135, 0, 0.56))
+   └── Body        (Origin at hip center: (0, 0, 0.56))
+        ├── Head   (Origin at neck joint: (0, 0, 1.24))
+        ├── Arm_L  (Origin at left shoulder: (+0.275, 0, 1.18))
+        ├── Arm_R  (Origin at right shoulder: (-0.275, 0, 1.18))
+        │    └── Weapon (Origin at grip inside right hand palm: (-0.315, -0.02, 0.72))
+        ├── Leg_L  (Origin at left hip: (+0.135, 0, 0.56), child of Body)
+        └── Leg_R  (Origin at right hip: (-0.135, 0, 0.56), child of Body)
 
 Material prefixes preserved for dynamic tinting in WardenModel.tsx:
   - Mat_Cloak_Crimson*  -> tinted with player's cloakColor
@@ -766,8 +766,8 @@ def build_articulated_player():
     leg_r_p = (-0.135, 0.0, HIP_Z)
 
     parent_keep_world(body_obj, root, body_p, root_p)
-    parent_keep_world(leg_l_obj, root, leg_l_p, root_p)
-    parent_keep_world(leg_r_obj, root, leg_r_p, root_p)
+    parent_keep_world(leg_l_obj, body_obj, leg_l_p, body_p)
+    parent_keep_world(leg_r_obj, body_obj, leg_r_p, body_p)
     parent_keep_world(head_obj, body_obj, head_p, body_p)
     parent_keep_world(arm_l_obj, body_obj, arm_l_p, body_p)
     parent_keep_world(arm_r_obj, body_obj, arm_r_p, body_p)

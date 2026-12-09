@@ -17,14 +17,27 @@ import {
 } from 'lucide-react';
 import {
   ANIMATION_MODES,
+  ASSET_AMBIENT_VFX_META,
+  ASSET_AMBIENT_VFX_PRESETS,
   ASSET_BEHAVIOR_LIST,
   ASSET_BEHAVIOR_META,
+  AssetAmbientVfxConfig,
+  AssetAmbientVfxPreset,
   AssetAnimationMode,
   AssetBehaviorType,
   AssetColliderType,
+  buildDefaultAssetVfx,
+  buildDefaultPlayerEffect,
   COLLIDER_TYPES,
   MapAssetDefinition,
   MAX_MAP_ASSET_GLB_BYTES,
+  PLAYER_EFFECT_BODY_ANIM_META,
+  PLAYER_EFFECT_BODY_ANIMS,
+  PLAYER_EFFECT_PRESET_META,
+  PLAYER_EFFECT_PRESETS,
+  PlayerEffectBodyAnim,
+  PlayerEffectPreset,
+  PlayerInteractionEffectConfig,
 } from '../../../shared/mapAssetTypes.mjs';
 import {
   AdminGltfTemplatePresetMeta,
@@ -40,6 +53,8 @@ import { applyLiveMapAssets } from '../../store/useMapAssetStore';
 import { AdminNumericInput } from './AdminNumericInput';
 import { FieldHelpLabel } from './FieldHelpLabel';
 import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
+import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
+import { getProceduralAnimationsForMapAsset } from './skinPreviewAnimations';
 
 const BUILTIN_MODEL_PATHS = [
   '/models/prop_pine_tree.glb',
@@ -143,7 +158,13 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
   const [draft, setDraft] = useState<MapAssetDefinition>(() => createBlankAsset());
   const [isNewUnsaved, setIsNewUnsaved] = useState(false);
   const [previewStats, setPreviewStats] = useState<GlbInspectStats | null>(null);
+  const [selectedPreviewAnim, setSelectedPreviewAnim] = useState<SelectedModelAnimation>({ source: 'NONE', id: '' });
+  const [previewAnimPlaying, setPreviewAnimPlaying] = useState(true);
+  const [previewAnimSpeed, setPreviewAnimSpeed] = useState(1.0);
+  const [showPlayerVfxOnPreview, setShowPlayerVfxOnPreview] = useState(false);
   const [showTemplatesPanel, setShowTemplatesPanel] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<'TRANSFORM' | 'ANIM_VFX' | 'BEHAVIOR' | 'GENERAL' | 'PHYSICS'>('TRANSFORM');
+  const [showBehaviorGuide, setShowBehaviorGuide] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -269,6 +290,9 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
     }
 
     const detectedAnims = res.modelMeta?.animations ?? [];
+    const detectedAssetVfx = res.modelMeta?.detectedAssetVfx ?? null;
+    const detectedPlayerEffect = res.modelMeta?.detectedPlayerEffect ?? null;
+
     setDraft((prev) => {
       const nextAnim = { ...prev.animation };
       if (detectedAnims.length > 0) {
@@ -298,17 +322,34 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
           nextAnim.mode = 'GLB_CLIP_LOOP';
         }
       }
+      const nextBc = { ...prev.behaviorConfig };
+      if (detectedAssetVfx) {
+        nextBc.assetVfx = { ...detectedAssetVfx };
+      }
+      if (detectedPlayerEffect) {
+        nextBc.playerEffect = { ...detectedPlayerEffect };
+      }
       return {
         ...prev,
         blobSha256: res.sha256!,
         modelUrl: res.url!,
         modelMeta: res.modelMeta ?? prev.modelMeta,
         animation: nextAnim,
+        behaviorConfig: nextBc,
       };
     });
+    const vfxNotes: string[] = [];
+    if (detectedAssetVfx && detectedAssetVfx.preset !== 'NONE') {
+      vfxNotes.push(`Asset VFX: ${detectedAssetVfx.preset}`);
+    }
+    if (detectedPlayerEffect && detectedPlayerEffect.preset !== 'NONE') {
+      vfxNotes.push(`Player VFX: ${detectedPlayerEffect.preset}`);
+    }
     pushToast(
       'ok',
-      `Đã tải "${file.name}" (${formatBytes(file.size)}) — phát hiện ${detectedAnims.length} animation clip!`
+      `Đã tải "${file.name}" (${formatBytes(file.size)}) — ${detectedAnims.length} clip${
+        vfxNotes.length > 0 ? ` • Tự áp dụng ${vfxNotes.join(', ')}` : ''
+      }!`
     );
   };
 
@@ -387,67 +428,90 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
     return Array.from(map.entries()).map(([name, durationSec]) => ({ name, durationSec }));
   }, [draft.modelMeta?.animations, previewStats?.animations]);
 
+  const proceduralPreviewAnims = useMemo(
+    () =>
+      getProceduralAnimationsForMapAsset(
+        draft.behaviorType,
+        previewStats?.nodeNames ?? draft.modelMeta?.nodeNames ?? []
+      ),
+    [draft.behaviorType, previewStats?.nodeNames, draft.modelMeta?.nodeNames]
+  );
+
+  // Sync default preview animation & speed when switching asset or model URL
+  useEffect(() => {
+    const glbClips = previewStats?.animations ?? [];
+    if (draft.animation.mode === 'NONE' && glbClips.length === 0) {
+      setSelectedPreviewAnim({ source: 'NONE', id: '' });
+    } else if (glbClips.length > 0) {
+      const pref = draft.animation.idleClip && glbClips.find((c) => c.name === draft.animation.idleClip);
+      setSelectedPreviewAnim({ source: 'GLB', id: pref ? pref.name : glbClips[0].name });
+    } else if (draft.animation.mode === 'SHADER_SWAY') {
+      setSelectedPreviewAnim({ source: 'PROCEDURAL', id: 'FOLIAGE_SWAY' });
+    } else if (proceduralPreviewAnims.length > 0) {
+      setSelectedPreviewAnim({ source: 'PROCEDURAL', id: proceduralPreviewAnims[0].id });
+    } else {
+      setSelectedPreviewAnim({ source: 'NONE', id: '' });
+    }
+    setPreviewAnimPlaying(true);
+    setPreviewAnimSpeed(draft.animation.animSpeed || 1.0);
+    setShowPlayerVfxOnPreview(false);
+  }, [draft.id, draft.modelUrl, draft.defaultModelPath, draft.behaviorType, previewStats?.animations?.length]);
+
   const activeBehaviorMeta = ASSET_BEHAVIOR_META[draft.behaviorType];
   const bc = draft.behaviorConfig || {};
   const setBc = (key: string, val: unknown) =>
     setDraft((p) => ({ ...p, behaviorConfig: { ...(p.behaviorConfig || {}), [key]: val } }));
 
+  const liveAssetVfx = (bc.assetVfx as Partial<AssetAmbientVfxConfig> | undefined) ?? null;
+  const livePlayerVfx = (bc.playerEffect as Partial<PlayerInteractionEffectConfig> | undefined) ?? null;
+  const liveLightPreview =
+    draft.behaviorType === 'LIGHT_BEACON' || draft.behaviorType === 'HEAL_REST' || draft.behaviorType === 'SHOP_FORGE'
+      ? {
+          color: String(bc.lightColor || (draft.behaviorType === 'HEAL_REST' ? '#34d399' : '#ffaa44')),
+          intensity: Number(bc.lightIntensity ?? 1.8),
+          distance: Number(bc.lightDistance ?? 14),
+        }
+      : null;
+  const rawTriggerR = Number(bc.triggerRadius ?? 0);
+  const rawInteractR = Number(bc.interactRadius ?? 0);
+  const liveRadiusPreview =
+    rawTriggerR > 0
+      ? { radius: rawTriggerR * (draft.transform.defaultScale || 1), color: activeBehaviorMeta.badgeColor }
+      : rawInteractR > 0
+        ? { radius: rawInteractR, color: activeBehaviorMeta.badgeColor }
+        : null;
+
   return (
-    <div className="space-y-4">
-      {/* Top Action & Template Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-800 bg-stone-900/75 p-3.5">
-        <div>
-          <h2 className="text-base font-black text-amber-300 flex items-center gap-2">
-            <Layers className="w-4 h-4" />
-            Kho Asset Bản Đồ (Map Asset Library)
-          </h2>
-          <p className="text-xs text-stone-400">
-            Tải lên model 3D <code className="text-amber-200">.glb</code> kèm animation, phân loại 12 hành vi gameplay và dùng trực tiếp trên Bản Đồ Thế Giới.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowTemplatesPanel((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Tải file .gltf mẫu (Blender)
-          </button>
-          <button
-            type="button"
-            onClick={handleCreateNew}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/60 bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Tạo Asset Mới
-          </button>
-        </div>
-      </div>
-
-      {/* Expandable .gltf Templates Download Drawer */}
+    <div className="space-y-3">
+      {/* Expandable .gltf Templates Download Drawer (only when toggled) */}
       {showTemplatesPanel && (
-        <div className="rounded-2xl border border-cyan-500/40 bg-cyan-950/20 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-2xl border border-cyan-500/40 bg-cyan-950/25 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-cyan-200">
+              <h3 className="text-xs sm:text-sm font-bold text-cyan-200">
                 Bộ File .gltf Chuẩn (PropRig — 1 unit = 1m, +Z hướng trước, Y = 0 mặt đất)
               </h3>
-              <p className="text-xs text-stone-300">
-                Mở trực tiếp trong Blender (<code className="text-cyan-200">File → Import → glTF 2.0</code>), dựng model theo khung & giữ tên animation track, sau đó xuất <code className="text-amber-200">Export → glTF Binary (.glb)</code> để tải lên đây.
+              <p className="text-[11px] text-stone-300">
+                Mở trong Blender (<code className="text-cyan-200">Import → glTF 2.0</code>), dựng model & giữ tên animation track, rồi xuất <code className="text-amber-200">.glb</code> để tải lên.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowTemplatesPanel(false)}
+              className="rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] font-bold text-stone-300 hover:text-white shrink-0"
+            >
+              Đóng
+            </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             {Object.entries(templates).map(([key, tpl]) => (
               <div
                 key={key}
-                className="rounded-xl border border-stone-700/80 bg-stone-950/75 p-3 flex flex-col justify-between gap-2.5"
+                className="rounded-xl border border-stone-700/80 bg-stone-950/75 p-2.5 flex flex-col justify-between gap-2"
               >
-                <div className="space-y-1">
+                <div className="space-y-0.5">
                   <div className="text-xs font-bold text-amber-200">{tpl.label.vi}</div>
-                  <p className="text-[11px] text-stone-400 leading-relaxed">{tpl.desc.vi}</p>
+                  <p className="text-[11px] text-stone-400 leading-snug">{tpl.desc.vi}</p>
                 </div>
                 <button
                   type="button"
@@ -463,244 +527,323 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
         </div>
       )}
 
-      {/* Main Split Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left Sidebar: Asset List + Storage Stats */}
-        <div className="lg:col-span-4 space-y-3">
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-3 space-y-2.5">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm tên, slug hoặc tag..."
-                className="w-full rounded-xl border border-stone-700 bg-stone-950 pl-8 pr-3 py-1.5 text-xs text-stone-100 outline-none focus:border-amber-400"
-              />
-            </div>
-
-            <select
-              value={behaviorFilter}
-              onChange={(e) => setBehaviorFilter(e.target.value as AssetBehaviorType | 'ALL')}
-              className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-200 outline-none focus:border-amber-400"
-            >
-              <option value="ALL">Tất cả 12 loại hành vi ({assets.length})</option>
-              {ASSET_BEHAVIOR_LIST.map((bt) => {
-                const count = assets.filter((a) => a.behaviorType === bt).length;
-                return (
-                  <option key={bt} value={bt}>
-                    {ASSET_BEHAVIOR_META[bt].name.vi} ({count})
-                  </option>
-                );
-              })}
-            </select>
-
-            <div className="max-h-[540px] overflow-y-auto space-y-1.5 pr-1">
-              {loading && (
-                <div className="py-8 text-center text-xs text-stone-400">Đang tải Kho Asset...</div>
-              )}
-              {!loading && filteredAssets.length === 0 && (
-                <div className="py-8 text-center text-xs text-stone-400">
-                  Không tìm thấy asset phù hợp.
-                </div>
-              )}
-              {filteredAssets.map((a) => {
-                const bMeta = ASSET_BEHAVIOR_META[a.behaviorType];
-                const active = a.id === selectedId && !isNewUnsaved;
-                return (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => selectAsset(a)}
-                    className={`w-full text-left rounded-xl border p-2.5 transition ${
-                      active
-                        ? 'border-amber-400 bg-amber-500/15'
-                        : 'border-stone-800 bg-stone-950/60 hover:border-stone-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-stone-100 truncate">{a.name.vi}</span>
-                      <span
-                        className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold text-stone-950"
-                        style={{ backgroundColor: bMeta.badgeColor }}
-                      >
-                        {bMeta.name.vi.split('/')[0].trim()}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-[10px] text-stone-400">
-                      <span className="font-mono truncate">{a.slug}</span>
-                      <span className="shrink-0">
-                        {a.blobSha256 ? 'GLB tùy chỉnh' : 'Model gốc'}
-                        {(a.modelMeta?.animations?.length || 0) > 0 &&
-                          ` • ${a.modelMeta.animations.length} anim`}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
+      {/* Main 3-Pane Studio Cockpit (Pinned 3D Viewport + Independent Scrollable List & Tabbed Inspector) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:h-[calc(100dvh-118px)] lg:min-h-[540px]">
+        {/* PANE 1 (LEFT): Compact Asset List + Storage Stats */}
+        <aside className="lg:col-span-3 flex flex-col min-h-0 rounded-2xl border border-stone-800 bg-stone-900/80 p-2.5 gap-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <h2 className="text-xs font-black text-amber-300 flex items-center gap-1.5 truncate">
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              Kho Asset ({assets.length})
+            </h2>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowTemplatesPanel((v) => !v)}
+                title="Tải file .gltf mẫu cho Blender"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                  showTemplatesPanel
+                    ? 'border-cyan-400 bg-cyan-500/25 text-cyan-100'
+                    : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                }`}
+              >
+                <Download className="w-3 h-3" />
+                Mẫu
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateNew}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/60 bg-emerald-500/20 px-2 py-1 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/30"
+              >
+                <Plus className="w-3 h-3" />
+                Mới
+              </button>
             </div>
           </div>
 
-          {/* Storage Usage & Orphan Blob GC */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-3 space-y-2 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-stone-200 flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-amber-300" />
-                Bộ nhớ File .glb (SHA-256)
-              </span>
-              <span className="text-[11px] font-mono text-amber-200">
-                {formatBytes(storage.totalBytes)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[11px] text-stone-400">
-              <span>Tổng blob: {storage.totalBlobs}</span>
-              <span>Mồ côi: {storage.orphanBlobs}</span>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm tên, slug hoặc tag..."
+              className="w-full rounded-lg border border-stone-700 bg-stone-950 pl-8 pr-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-amber-400"
+            />
+          </div>
+
+          <select
+            value={behaviorFilter}
+            onChange={(e) => setBehaviorFilter(e.target.value as AssetBehaviorType | 'ALL')}
+            className="w-full rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-[11px] text-stone-200 outline-none focus:border-amber-400"
+          >
+            <option value="ALL">Tất cả 12 loại hành vi ({assets.length})</option>
+            {ASSET_BEHAVIOR_LIST.map((bt) => {
+              const count = assets.filter((a) => a.behaviorType === bt).length;
+              return (
+                <option key={bt} value={bt}>
+                  {ASSET_BEHAVIOR_META[bt].name.vi} ({count})
+                </option>
+              );
+            })}
+          </select>
+
+          <div className="flex-1 min-h-0 max-h-[240px] lg:max-h-none overflow-y-auto space-y-1 pr-0.5">
+            {loading && (
+              <div className="py-8 text-center text-xs text-stone-400">Đang tải Kho Asset...</div>
+            )}
+            {!loading && filteredAssets.length === 0 && (
+              <div className="py-8 text-center text-xs text-stone-400">
+                Không tìm thấy asset phù hợp.
+              </div>
+            )}
+            {filteredAssets.map((a) => {
+              const bMeta = ASSET_BEHAVIOR_META[a.behaviorType];
+              const active = a.id === selectedId && !isNewUnsaved;
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => selectAsset(a)}
+                  className={`w-full text-left rounded-xl border px-2.5 py-2 transition ${
+                    active
+                      ? 'border-amber-400 bg-amber-500/15'
+                      : 'border-stone-800/90 bg-stone-950/60 hover:border-stone-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-xs font-bold text-stone-100 truncate">{a.name.vi}</span>
+                    <span
+                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold text-stone-950"
+                      style={{ backgroundColor: bMeta.badgeColor }}
+                    >
+                      {bMeta.name.vi.split('/')[0].trim()}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between text-[10px] text-stone-400">
+                    <span className="font-mono truncate">{a.slug}</span>
+                    <span className="shrink-0 ml-1">
+                      {a.blobSha256 ? 'GLB' : 'Gốc'}
+                      {(a.modelMeta?.animations?.length || 0) > 0 &&
+                        ` • ${a.modelMeta.animations.length}a`}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Compact Storage Footer */}
+          <div className="pt-2 border-t border-stone-800 flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 text-stone-300 min-w-0">
+              <HardDrive className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="font-mono text-amber-200 truncate">{formatBytes(storage.totalBytes)}</span>
+              <span className="text-stone-500">({storage.totalBlobs})</span>
             </div>
             <button
               type="button"
               onClick={handlePruneBlobs}
               disabled={storage.orphanBlobs === 0}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-[11px] font-semibold text-stone-300 hover:border-amber-400/60 hover:text-amber-200 disabled:opacity-45"
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-2 py-1 text-[10px] font-semibold text-stone-300 hover:border-amber-400/60 hover:text-amber-200 disabled:opacity-40"
             >
-              <Database className="w-3.5 h-3.5" />
-              Dọn Blob Mồ Côi ({storage.orphanBlobs})
+              <Database className="w-3 h-3" />
+              Dọn ({storage.orphanBlobs})
             </button>
           </div>
-        </div>
+        </aside>
 
-        {/* Right Editor: 3D Preview + 5 Parameter Groups */}
-        <div className="lg:col-span-8 space-y-4">
-          {/* Preview + Upload Header */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Box className="w-4 h-4 text-amber-300" />
-                <span className="text-sm font-black text-stone-100">
-                  {isNewUnsaved ? 'Tạo Asset Mới (chưa lưu)' : draft.name.vi}
+        {/* PANE 2 (CENTER): Pinned 3D Viewport — ALWAYS IN VIEW */}
+        <section className="lg:col-span-5 flex flex-col min-h-0 rounded-2xl border border-stone-800 bg-stone-900/80 p-3 gap-2.5 sticky top-[48px] z-20 lg:static">
+          {/* Asset Header + Always-Reachable Save Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Box className="w-4 h-4 text-amber-300 shrink-0" />
+              <span className="text-sm font-black text-stone-100 truncate">
+                {isNewUnsaved ? 'Tạo Asset Mới (chưa lưu)' : draft.name.vi}
+              </span>
+              {draft.isBuiltin && (
+                <span className="shrink-0 rounded-full bg-stone-800 px-2 py-0.5 text-[10px] font-semibold text-stone-300">
+                  Gốc
                 </span>
-                {draft.isBuiltin && (
-                  <span className="rounded-full bg-stone-800 px-2 py-0.5 text-[10px] font-semibold text-stone-300">
-                    Asset Gốc
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleDuplicate}
+                title="Nhân bản Asset"
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-[11px] font-semibold text-stone-200 hover:border-amber-400/60"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Nhân bản</span>
+              </button>
+              {!draft.isBuiltin && (
                 <button
                   type="button"
-                  onClick={handleDuplicate}
-                  className="inline-flex items-center gap-1 rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs font-semibold text-stone-200 hover:border-amber-400/60"
+                  onClick={handleDelete}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
                 >
-                  <Copy className="w-3.5 h-3.5" />
-                  Nhân bản
+                  <Trash2 className="w-3.5 h-3.5" />
                 </button>
-                {!draft.isBuiltin && (
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    className="inline-flex items-center gap-1 rounded-xl border border-rose-500/50 bg-rose-500/15 px-2.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Xóa
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-black text-stone-950 hover:bg-amber-400 disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {saving ? 'Đang lưu...' : 'Lưu Asset'}
-                </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-black text-stone-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saving ? 'Đang lưu...' : 'Lưu Asset'}
+              </button>
             </div>
+          </div>
 
-            <GlbPreview3D
-              url={draft.modelUrl || draft.defaultModelPath}
-              scale={draft.transform.defaultScale}
-              offsetY={draft.transform.offsetY}
-              rotationYDeg={draft.transform.rotationYDeg}
-              label={`${draft.name.vi} (${draft.blobSha256 ? 'Custom .glb' : draft.defaultModelPath})`}
-              preferredClipName={draft.animation.idleClip}
-              animSpeed={draft.animation.animSpeed}
-              onStats={setPreviewStats}
-            />
+          {/* Live 3D Stage stretching cleanly */}
+          <GlbPreview3D
+            url={draft.modelUrl || draft.defaultModelPath}
+            scale={draft.transform.defaultScale}
+            offsetY={draft.transform.offsetY}
+            rotationYDeg={draft.transform.rotationYDeg}
+            label={`${draft.name.vi} (${draft.blobSha256 ? 'Custom .glb' : draft.defaultModelPath})`}
+            preferredClipName={selectedPreviewAnim.source === 'GLB' ? selectedPreviewAnim.id : ''}
+            proceduralAnimId={selectedPreviewAnim.source === 'PROCEDURAL' ? selectedPreviewAnim.id : null}
+            isPlayingOverride={previewAnimPlaying}
+            animSpeed={previewAnimSpeed}
+            assetVfx={liveAssetVfx}
+            playerVfx={showPlayerVfxOnPreview ? livePlayerVfx : null}
+            lightPreview={liveLightPreview}
+            radiusPreview={liveRadiusPreview}
+            hideBottomAnimBar
+            className="h-[220px] sm:h-[260px] lg:h-auto lg:flex-1 lg:min-h-[260px]"
+            onStats={setPreviewStats}
+          />
 
-            {/* Upload .glb & Model Source Bar */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-semibold text-stone-200 block">
-                  Tải lên Model 3D (.glb kèm Animation, tối đa 5MB)
-                </label>
-                <label className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-amber-400/60 bg-amber-500/10 px-3 py-2 text-xs font-bold text-amber-200 cursor-pointer hover:bg-amber-500/20">
-                  <Upload className="w-4 h-4" />
-                  {uploading ? 'Đang phân tích & tải lên...' : 'Chọn file .glb từ máy tính'}
-                  <input
-                    type="file"
-                    accept=".glb"
-                    onChange={handleFileUpload}
-                    disabled={uploading}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+          {/* Compact Animation Controls Dock */}
+          <ModelAnimationListPanel
+            compact
+            glbClips={previewStats?.animations ?? []}
+            proceduralAnims={proceduralPreviewAnims}
+            selected={selectedPreviewAnim}
+            onSelect={(next) => {
+              setSelectedPreviewAnim(next);
+              if (next.source !== 'NONE') setPreviewAnimPlaying(true);
+            }}
+            isPlaying={previewAnimPlaying}
+            onTogglePlaying={() => setPreviewAnimPlaying((p) => !p)}
+            speed={previewAnimSpeed}
+            onSpeedChange={(spd) => {
+              setPreviewAnimSpeed(spd);
+              setDraft((p) => ({ ...p, animation: { ...p.animation, animSpeed: spd } }));
+            }}
+          />
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-semibold text-stone-200 block">
-                  Hoặc dùng Model mặc định có sẵn
-                </label>
-                <select
-                  value={draft.blobSha256 ? '__CUSTOM__' : draft.defaultModelPath}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === '__CUSTOM__') return;
-                    setDraft((p) => ({
-                      ...p,
-                      blobSha256: null,
-                      defaultModelPath: val,
-                      modelUrl: val,
-                    }));
-                  }}
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-2 text-xs text-stone-200 outline-none focus:border-amber-400"
-                >
-                  {draft.blobSha256 && (
-                    <option value="__CUSTOM__">
-                      Đang dùng .glb tải lên ({draft.modelMeta?.filename || draft.blobSha256.slice(0, 10)})
-                    </option>
-                  )}
-                  {BUILTIN_MODEL_PATHS.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Model Inspection Stats */}
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="rounded-lg bg-stone-950 border border-stone-800 px-2.5 py-1 text-stone-300">
+          {/* Compact Mesh Stats + Quick Upload Shortcut */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-stone-950/75 border border-stone-800 rounded-xl px-2.5 py-1.5">
+            <div className="flex items-center gap-2.5 text-stone-300 font-mono">
+              <span>
                 Meshes: <strong className="text-amber-200">{previewStats?.meshCount ?? draft.modelMeta.meshCount}</strong>
               </span>
-              <span className="rounded-lg bg-stone-950 border border-stone-800 px-2.5 py-1 text-stone-300">
-                Tam giác:{' '}
+              <span>
+                Tris:{' '}
                 <strong className="text-amber-200">
                   {(previewStats?.triangleCount ?? draft.modelMeta.triangleCount).toLocaleString()}
                 </strong>
               </span>
-              <span className="rounded-lg bg-stone-950 border border-stone-800 px-2.5 py-1 text-stone-300 flex items-center gap-1">
+              <span className="inline-flex items-center gap-1">
                 <Film className="w-3 h-3 text-cyan-300" />
-                Animations: <strong className="text-cyan-200">{detectedAnimations.length}</strong>
+                <strong className="text-cyan-200">{detectedAnimations.length}</strong>
               </span>
             </div>
+            <label className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-200 cursor-pointer hover:bg-amber-500/20">
+              <Upload className="w-3 h-3" />
+              {uploading ? 'Đang tải...' : 'Đổi .glb'}
+              <input
+                type="file"
+                accept=".glb"
+                onChange={handleFileUpload}
+                disabled={uploading}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* PANE 3 (RIGHT): Tabbed Compact Parameter Inspector (Independent Scroll) */}
+        <section className="lg:col-span-4 flex flex-col min-h-0 rounded-2xl border border-stone-800 bg-stone-900/80 overflow-hidden">
+          {/* 5 Segmented Sub-Tabs */}
+          <div className="flex items-center gap-1 p-1.5 border-b border-stone-800 bg-stone-950/80 overflow-x-auto whitespace-nowrap shrink-0">
+            {(
+              [
+                ['TRANSFORM', '3D & Scale'],
+                ['ANIM_VFX', 'Anim & VFX'],
+                ['BEHAVIOR', 'Hành vi'],
+                ['GENERAL', 'Chung'],
+                ['PHYSICS', 'Vật lý'],
+              ] as const
+            ).map(([tabKey, tabLabel]) => (
+              <button
+                key={tabKey}
+                type="button"
+                onClick={() => setInspectorTab(tabKey)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition shrink-0 ${
+                  inspectorTab === tabKey
+                    ? 'bg-amber-500 text-stone-950 shadow'
+                    : 'text-stone-400 hover:text-stone-100 hover:bg-stone-800/70'
+                }`}
+              >
+                {tabLabel}
+              </button>
+            ))}
           </div>
 
-          {/* GROUP 1: Identity & Bilingual Info */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-4 space-y-3">
-            <h3 className="text-xs font-black uppercase tracking-wider text-amber-300">
-              1. Định danh & Mô tả Song ngữ
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+          {/* TAB GENERAL: Identity, Bilingual Info & Model Source */}
+          {inspectorTab === 'GENERAL' && (
+          <div className="space-y-3">
+            {/* Upload .glb & Model Source */}
+            <div className="rounded-xl border border-stone-800 bg-stone-950/60 p-2.5 space-y-2">
+              <label className="text-[11px] font-semibold text-stone-200 block">
+                Nguồn Model 3D (.glb tối đa 5MB)
+              </label>
+              <label className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-amber-400/60 bg-amber-500/10 px-3 py-2 text-xs font-bold text-amber-200 cursor-pointer hover:bg-amber-500/20">
+                <Upload className="w-4 h-4" />
+                {uploading ? 'Đang phân tích & tải lên...' : 'Chọn file .glb từ máy tính'}
+                <input
+                  type="file"
+                  accept=".glb"
+                  onChange={handleFileUpload}
+                  disabled={uploading}
+                  className="hidden"
+                />
+              </label>
+              <select
+                value={draft.blobSha256 ? '__CUSTOM__' : draft.defaultModelPath}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__CUSTOM__') return;
+                  setDraft((p) => ({
+                    ...p,
+                    blobSha256: null,
+                    defaultModelPath: val,
+                    modelUrl: val,
+                  }));
+                }}
+                className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-200 outline-none focus:border-amber-400"
+              >
+                {draft.blobSha256 && (
+                  <option value="__CUSTOM__">
+                    Đang dùng .glb tải lên ({draft.modelMeta?.filename || draft.blobSha256.slice(0, 10)})
+                  </option>
+                )}
+                {BUILTIN_MODEL_PATHS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="space-y-1">
                 <FieldHelpLabel label="Mã Slug (ID)" helpKey="slug" />
                 <input
@@ -713,11 +856,11 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                       slug: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '_'),
                     }))
                   }
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs font-mono text-stone-100 disabled:opacity-60"
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs font-mono text-stone-100 disabled:opacity-60"
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Thẻ phân loại (Tags, cách nhau bởi dấu phẩy)" helpKey="description" showInlineHint={false} />
+                <FieldHelpLabel label="Thẻ phân loại (Tags)" helpKey="description" />
                 <input
                   type="text"
                   value={draft.tags.join(', ')}
@@ -731,28 +874,28 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                     }))
                   }
                   placeholder="forest, magic, interact..."
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Tên hiển thị (Tiếng Việt)" helpKey="name" />
+                <FieldHelpLabel label="Tên hiển thị (VI)" helpKey="name" />
                 <input
                   type="text"
                   value={draft.name.vi}
                   onChange={(e) => setDraft((p) => ({ ...p, name: { ...p.name, vi: e.target.value } }))}
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Display Name (English)" helpKey="name" showInlineHint={false} />
+                <FieldHelpLabel label="Display Name (EN)" helpKey="name" />
                 <input
                   type="text"
                   value={draft.name.en}
                   onChange={(e) => setDraft((p) => ({ ...p, name: { ...p.name, en: e.target.value } }))}
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
                 />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 sm:col-span-2">
                 <FieldHelpLabel label="Mô tả (Tiếng Việt)" helpKey="description" />
                 <textarea
                   rows={2}
@@ -760,36 +903,33 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, description: { ...p.description, vi: e.target.value } }))
                   }
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
                 />
               </div>
-              <div className="space-y-1">
-                <FieldHelpLabel label="Description (English)" helpKey="description" showInlineHint={false} />
+              <div className="space-y-1 sm:col-span-2">
+                <FieldHelpLabel label="Description (English)" helpKey="description" />
                 <textarea
                   rows={2}
                   value={draft.description.en}
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, description: { ...p.description, en: e.target.value } }))
                   }
-                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
                 />
               </div>
             </div>
           </div>
+          )}
 
-          {/* GROUP 2: Behavior Type + Detailed Info Card + Behavior Config */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-4 space-y-3">
-            <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" />
-              2. Phân loại Hành vi & Thông số Gameplay
-            </h3>
-
-            <div className="space-y-1.5">
+          {/* TAB BEHAVIOR: Behavior Type + Collapsible Info Card + Behavior Config */}
+          {inspectorTab === 'BEHAVIOR' && (
+          <div className="space-y-3">
+            <div className="space-y-1">
               <FieldHelpLabel label="Loại Hành Vi (12 loại Data-Driven)" helpKey="behaviorType" />
               <select
                 value={draft.behaviorType}
                 onChange={(e) => handleBehaviorTypeChange(e.target.value as AssetBehaviorType)}
-                className="w-full rounded-xl border border-amber-500/50 bg-stone-950 px-3 py-2 text-xs font-bold text-amber-200 outline-none"
+                className="w-full rounded-xl border border-amber-500/50 bg-stone-950 px-2.5 py-2 text-xs font-bold text-amber-200 outline-none"
               >
                 {ASSET_BEHAVIOR_LIST.map((bt) => (
                   <option key={bt} value={bt}>
@@ -799,49 +939,58 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
               </select>
             </div>
 
-            {/* Behavior Detailed Info Card (with Trigger, Impact, Examples & Recommended Preset) */}
+            {/* Compact Collapsible Behavior Info Card */}
             <div
-              className="rounded-xl border p-3 space-y-2 text-xs"
+              className="rounded-xl border p-2.5 space-y-2 text-xs"
               style={{
                 borderColor: `${activeBehaviorMeta.badgeColor}66`,
                 backgroundColor: `${activeBehaviorMeta.badgeColor}14`,
               }}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-bold text-stone-100">
-                  <Info className="w-4 h-4 shrink-0" style={{ color: activeBehaviorMeta.badgeColor }} />
-                  <span>{activeBehaviorMeta.name.vi}</span>
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowBehaviorGuide((v) => !v)}
+                  className="inline-flex items-center gap-1.5 font-bold text-stone-100 text-left"
+                >
+                  <Info className="w-3.5 h-3.5 shrink-0" style={{ color: activeBehaviorMeta.badgeColor }} />
+                  <span className="text-[11px]">{activeBehaviorMeta.name.vi}</span>
+                  <span className="text-[10px] text-amber-300 underline ml-1">
+                    {showBehaviorGuide ? 'Thu gọn' : 'Chi tiết'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={applyRecommendedForBehavior}
-                  className="rounded-lg border border-stone-600 bg-stone-950/80 px-2.5 py-1 text-[10px] font-bold text-amber-200 hover:border-amber-400"
+                  className="rounded-lg border border-stone-600 bg-stone-950/80 px-2 py-1 text-[10px] font-bold text-amber-200 hover:border-amber-400"
                 >
-                  Áp dụng Collider & Animation gợi ý
+                  Áp dụng gợi ý
                 </button>
               </div>
-              <div className="text-[11px] text-stone-200 leading-relaxed space-y-1">
-                <div>
-                  <span className="font-semibold text-amber-300">Cơ chế kích hoạt: </span>
-                  {activeBehaviorMeta.triggerMechanism.vi}
+              {showBehaviorGuide && (
+                <div className="text-[11px] text-stone-200 leading-relaxed space-y-1 pt-1 border-t border-stone-700/50">
+                  <div>
+                    <span className="font-semibold text-amber-300">Kích hoạt: </span>
+                    {activeBehaviorMeta.triggerMechanism.vi}
+                  </div>
+                  <div>
+                    <span className="font-semibold text-emerald-300">Tác động: </span>
+                    {activeBehaviorMeta.gameplayImpact.vi}
+                  </div>
+                  <div>
+                    <span className="font-semibold text-cyan-300">Ví dụ: </span>
+                    {activeBehaviorMeta.examples.vi}
+                  </div>
+                  <div className="text-[10px] text-stone-400">
+                    Gợi ý: <code className="text-stone-200">{activeBehaviorMeta.recommendedCollider}</code> •{' '}
+                    <code className="text-stone-200">{activeBehaviorMeta.recommendedAnimationMode}</code>
+                  </div>
                 </div>
-                <div>
-                  <span className="font-semibold text-emerald-300">Tác động gameplay: </span>
-                  {activeBehaviorMeta.gameplayImpact.vi}
-                </div>
-                <div>
-                  <span className="font-semibold text-cyan-300">Ví dụ thực tế: </span>
-                  {activeBehaviorMeta.examples.vi}
-                </div>
-                <div className="text-[10px] text-stone-400 pt-0.5">
-                  Gợi ý chuẩn: Collider <code className="text-stone-200">{activeBehaviorMeta.recommendedCollider}</code> • Animation{' '}
-                  <code className="text-stone-200">{activeBehaviorMeta.recommendedAnimationMode}</code>
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Dynamic Behavior-Specific Fields */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
               {draft.behaviorType === 'STEALTH_HIDE' && (
                 <>
                   <div className="space-y-1">
@@ -1196,51 +1345,110 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
               )}
             </div>
           </div>
+          )}
 
-          {/* GROUP 3: Transform & Visuals */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-4 space-y-3">
-            <h3 className="text-xs font-black uppercase tracking-wider text-amber-300">
-              3. Biến đổi 3D & Hiển thị (Transform)
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          {/* TAB TRANSFORM: Live Sliders + Transform & Visuals */}
+          {inspectorTab === 'TRANSFORM' && (
+          <div className="space-y-3">
+            {/* Instant Live Sliders (Drag -> observe 3D model immediately on the left) */}
+            <div className="rounded-xl border border-stone-800 bg-stone-950/65 p-3 space-y-2.5">
               <div className="space-y-1">
-                <FieldHelpLabel label="Tỉ lệ gốc (Scale)" helpKey="defaultScale" />
-                <AdminNumericInput
-                  value={draft.transform.defaultScale}
-                  min={0.05}
-                  max={10}
-                  step={0.05}
-                  onChange={(v) =>
-                    setDraft((p) => ({ ...p, transform: { ...p.transform, defaultScale: v } }))
-                  }
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <FieldHelpLabel label="Tỉ lệ gốc (Scale)" helpKey="defaultScale" />
+                  <span className="font-mono text-xs font-bold text-amber-300">{draft.transform.defaultScale.toFixed(2)}×</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={4.0}
+                    step={0.05}
+                    value={Math.min(4, Math.max(0.1, draft.transform.defaultScale))}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, transform: { ...p.transform, defaultScale: Number(e.target.value) } }))
+                    }
+                    className="flex-1 accent-amber-400"
+                  />
+                  <div className="w-20">
+                    <AdminNumericInput
+                      value={draft.transform.defaultScale}
+                      min={0.05}
+                      max={10}
+                      step={0.05}
+                      onChange={(v) =>
+                        setDraft((p) => ({ ...p, transform: { ...p.transform, defaultScale: v } }))
+                      }
+                    />
+                  </div>
+                </div>
               </div>
+
               <div className="space-y-1">
-                <FieldHelpLabel label="Độ cao Offset Y (m)" helpKey="offsetY" />
-                <AdminNumericInput
-                  value={draft.transform.offsetY}
-                  min={-5}
-                  max={10}
-                  step={0.05}
-                  onChange={(v) =>
-                    setDraft((p) => ({ ...p, transform: { ...p.transform, offsetY: v } }))
-                  }
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <FieldHelpLabel label="Độ cao Offset Y (m)" helpKey="offsetY" />
+                  <span className="font-mono text-xs font-bold text-amber-300">{draft.transform.offsetY.toFixed(2)}m</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={-2.5}
+                    max={3.5}
+                    step={0.05}
+                    value={Math.min(3.5, Math.max(-2.5, draft.transform.offsetY))}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, transform: { ...p.transform, offsetY: Number(e.target.value) } }))
+                    }
+                    className="flex-1 accent-amber-400"
+                  />
+                  <div className="w-20">
+                    <AdminNumericInput
+                      value={draft.transform.offsetY}
+                      min={-5}
+                      max={10}
+                      step={0.05}
+                      onChange={(v) =>
+                        setDraft((p) => ({ ...p, transform: { ...p.transform, offsetY: v } }))
+                      }
+                    />
+                  </div>
+                </div>
               </div>
+
               <div className="space-y-1">
-                <FieldHelpLabel label="Góc xoay Y (°)" helpKey="rotationY" />
-                <AdminNumericInput
-                  value={draft.transform.rotationYDeg}
-                  min={-180}
-                  max={180}
-                  step={5}
-                  onChange={(v) =>
-                    setDraft((p) => ({ ...p, transform: { ...p.transform, rotationYDeg: v } }))
-                  }
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <FieldHelpLabel label="Góc xoay Y (°)" helpKey="rotationY" />
+                  <span className="font-mono text-xs font-bold text-amber-300">{draft.transform.rotationYDeg}°</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={5}
+                    value={Math.min(180, Math.max(-180, draft.transform.rotationYDeg))}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, transform: { ...p.transform, rotationYDeg: Number(e.target.value) } }))
+                    }
+                    className="flex-1 accent-amber-400"
+                  />
+                  <div className="w-20">
+                    <AdminNumericInput
+                      value={draft.transform.rotationYDeg}
+                      min={-180}
+                      max={180}
+                      step={5}
+                      onChange={(v) =>
+                        setDraft((p) => ({ ...p, transform: { ...p.transform, rotationYDeg: v } }))
+                      }
+                    />
+                  </div>
+                </div>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
               <div className="space-y-1">
-                <FieldHelpLabel label="Scale Min mặc định" helpKey="scaleRange" />
+                <FieldHelpLabel label="Scale Min" helpKey="scaleRange" />
                 <AdminNumericInput
                   value={draft.transform.scaleMin}
                   min={0.1}
@@ -1259,7 +1467,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Scale Max mặc định" helpKey="scaleRange" showInlineHint={false} />
+                <FieldHelpLabel label="Scale Max" helpKey="scaleRange" />
                 <AdminNumericInput
                   value={draft.transform.scaleMax}
                   min={draft.transform.scaleMin}
@@ -1270,69 +1478,97 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                 />
               </div>
-              <div className="flex flex-col justify-center gap-1.5 text-xs text-stone-200 pt-2">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.transform.foliageTintable}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        transform: { ...p.transform, foliageTintable: e.target.checked },
-                      }))
-                    }
-                    className="accent-amber-400"
-                  />
-                  <span>Nhuộm màu theo Biome</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.transform.randomRotationY}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        transform: { ...p.transform, randomRotationY: e.target.checked },
-                      }))
-                    }
-                    className="accent-amber-400"
-                  />
-                  <span>Xoay ngẫu nhiên 360°</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.transform.castShadow}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        transform: { ...p.transform, castShadow: e.target.checked },
-                      }))
-                    }
-                    className="accent-amber-400"
-                  />
-                  <span>Đổ bóng 3D (Cast Shadow)</span>
-                </label>
-              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-800 bg-stone-950/50 p-2.5 flex flex-col gap-2 text-xs text-stone-200">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.transform.foliageTintable}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      transform: { ...p.transform, foliageTintable: e.target.checked },
+                    }))
+                  }
+                  className="accent-amber-400"
+                />
+                <span>Nhuộm màu theo Biome</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.transform.randomRotationY}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      transform: { ...p.transform, randomRotationY: e.target.checked },
+                    }))
+                  }
+                  className="accent-amber-400"
+                />
+                <span>Xoay ngẫu nhiên 360° khi sinh trên map</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.transform.castShadow}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      transform: { ...p.transform, castShadow: e.target.checked },
+                    }))
+                  }
+                  className="accent-amber-400"
+                />
+                <span>Đổ bóng 3D (Cast Shadow)</span>
+              </label>
             </div>
           </div>
+          )}
 
-          {/* GROUP 4: Animation Binding */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-4 space-y-3">
-            <h3 className="text-xs font-black uppercase tracking-wider text-amber-300">
-              4. Hoạt ảnh 3D (Animation Clip Binding)
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* TAB ANIM_VFX: Animation Binding + Asset & Player VFX */}
+          {inspectorTab === 'ANIM_VFX' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="space-y-1">
                 <FieldHelpLabel label="Chế độ Hoạt ảnh" helpKey="animationMode" />
                 <select
                   value={draft.animation.mode}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextMode = e.target.value as AssetAnimationMode;
                     setDraft((p) => ({
                       ...p,
-                      animation: { ...p.animation, mode: e.target.value as AssetAnimationMode },
-                    }))
-                  }
+                      animation: { ...p.animation, mode: nextMode },
+                    }));
+                    const glbClips = previewStats?.animations ?? [];
+                    if (nextMode === 'NONE') {
+                      setSelectedPreviewAnim({ source: 'NONE', id: '' });
+                    } else if (nextMode === 'SHADER_SWAY') {
+                      setSelectedPreviewAnim({ source: 'PROCEDURAL', id: 'FOLIAGE_SWAY' });
+                      setPreviewAnimPlaying(true);
+                    } else if (nextMode === 'POOLED_TRIGGER') {
+                      const trig =
+                        (draft.animation.triggerClip && glbClips.find((c) => c.name === draft.animation.triggerClip)) ||
+                        (draft.animation.interactClip && glbClips.find((c) => c.name === draft.animation.interactClip));
+                      if (trig) {
+                        setSelectedPreviewAnim({ source: 'GLB', id: trig.name });
+                      } else {
+                        setSelectedPreviewAnim({ source: 'PROCEDURAL', id: 'PROP_TRIGGER_BOUNCE' });
+                      }
+                      setPreviewAnimPlaying(true);
+                    } else if (nextMode === 'GLB_CLIP_LOOP') {
+                      const idle = draft.animation.idleClip && glbClips.find((c) => c.name === draft.animation.idleClip);
+                      if (idle) {
+                        setSelectedPreviewAnim({ source: 'GLB', id: idle.name });
+                      } else if (glbClips.length > 0) {
+                        setSelectedPreviewAnim({ source: 'GLB', id: glbClips[0].name });
+                      } else if (proceduralPreviewAnims.length > 0) {
+                        setSelectedPreviewAnim({ source: 'PROCEDURAL', id: proceduralPreviewAnims[0].id });
+                      }
+                      setPreviewAnimPlaying(true);
+                    }
+                  }}
                   className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
                 >
                   {ANIMATION_MODES.map((m) => (
@@ -1349,9 +1585,10 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   min={0.1}
                   max={4}
                   step={0.1}
-                  onChange={(v) =>
-                    setDraft((p) => ({ ...p, animation: { ...p.animation, animSpeed: v } }))
-                  }
+                  onChange={(v) => {
+                    setDraft((p) => ({ ...p, animation: { ...p.animation, animSpeed: v } }));
+                    setPreviewAnimSpeed(v);
+                  }}
                 />
               </div>
 
@@ -1367,12 +1604,17 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   {detectedAnimations.length > 0 ? (
                     <select
                       value={draft.animation[field]}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const clipName = e.target.value;
                         setDraft((p) => ({
                           ...p,
-                          animation: { ...p.animation, [field]: e.target.value },
-                        }))
-                      }
+                          animation: { ...p.animation, [field]: clipName },
+                        }));
+                        if (clipName) {
+                          setSelectedPreviewAnim({ source: 'GLB', id: clipName });
+                          setPreviewAnimPlaying(true);
+                        }
+                      }}
                       className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-cyan-200"
                     >
                       <option value="">— Không gán clip —</option>
@@ -1399,15 +1641,242 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                 </div>
               ))}
             </div>
-          </div>
 
-          {/* GROUP 5: Collider & Placement Rules */}
-          <div className="rounded-2xl border border-stone-800 bg-stone-900/75 p-4 space-y-3">
-            <h3 className="text-xs font-black uppercase tracking-wider text-amber-300">
-              5. Vật lý Va chạm (Collider) & Luật đặt Bản đồ
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
+            {/* Sub-panel 4B: Asset Ambient Self-VFX */}
+            {(() => {
+              const av = (bc.assetVfx as Partial<AssetAmbientVfxConfig> | undefined) || buildDefaultAssetVfx('NONE');
+              const avPreset: AssetAmbientVfxPreset = ASSET_AMBIENT_VFX_PRESETS.includes(av.preset as AssetAmbientVfxPreset)
+                ? (av.preset as AssetAmbientVfxPreset)
+                : 'NONE';
+              const avMeta = ASSET_AMBIENT_VFX_META[avPreset] || ASSET_AMBIENT_VFX_META.NONE;
+              const updateAv = (patch: Partial<AssetAmbientVfxConfig>) => {
+                setBc('assetVfx', {
+                  preset: avPreset,
+                  color: av.color || avMeta.defaultColor,
+                  intensity: Number(av.intensity ?? 1.0),
+                  speed: Number(av.speed ?? 1.0),
+                  radius: Number(av.radius ?? 1.4),
+                  ...patch,
+                });
+              };
+              return (
+                <div className="mt-3 pt-3 border-t border-stone-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldHelpLabel label="Hiệu ứng tự thân Asset (Hạt / Vòng sáng quanh vật thể)" helpKey="assetVfx" />
+                    {avPreset !== 'NONE' && (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full border border-stone-700 bg-stone-950 px-2.5 py-0.5 text-[10px] font-bold text-stone-200"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: av.color || avMeta.defaultColor }}
+                        />
+                        {avPreset}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="col-span-2 space-y-1">
+                      <label className="text-[11px] font-semibold text-stone-300">Kiểu hạt tự thân</label>
+                      <select
+                        value={avPreset}
+                        onChange={(e) => {
+                          const nextPreset = e.target.value as AssetAmbientVfxPreset;
+                          const nextMeta = ASSET_AMBIENT_VFX_META[nextPreset];
+                          updateAv({ preset: nextPreset, color: nextMeta.defaultColor });
+                        }}
+                        className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+                      >
+                        {ASSET_AMBIENT_VFX_PRESETS.map((p) => (
+                          <option key={p} value={p}>
+                            {ASSET_AMBIENT_VFX_META[p].name.vi} ({p})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[10px] text-stone-400">{avMeta.desc.vi}</p>
+                    </div>
+                    {avPreset !== 'NONE' && (
+                      <>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-stone-300">Màu hạt</label>
+                          <input
+                            type="color"
+                            value={av.color || avMeta.defaultColor}
+                            onChange={(e) => updateAv({ color: e.target.value })}
+                            className="h-8 w-full cursor-pointer rounded-xl border border-stone-700 bg-stone-950 px-1"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-stone-300">Bán kính tỏa (m)</label>
+                          <AdminNumericInput
+                            value={Number(av.radius ?? 1.4)}
+                            min={0.4}
+                            max={4.5}
+                            step={0.1}
+                            onChange={(v) => updateAv({ radius: v })}
+                          />
+                        </div>
+                        <div className="col-span-2 space-y-1">
+                          <label className="text-[11px] font-semibold text-stone-300">Cường độ / Tốc độ</label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <AdminNumericInput
+                              value={Number(av.intensity ?? 1.0)}
+                              min={0.2}
+                              max={2.5}
+                              step={0.1}
+                              title="Cường độ sáng (0.2–2.5)"
+                              onChange={(v) => updateAv({ intensity: v })}
+                            />
+                            <AdminNumericInput
+                              value={Number(av.speed ?? 1.0)}
+                              min={0.2}
+                              max={3.0}
+                              step={0.1}
+                              title="Tốc độ chuyển động (0.2–3.0)"
+                              onChange={(v) => updateAv({ speed: v })}
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Sub-panel 4C: Player Interaction VFX & Body Reaction */}
+            {(() => {
+              const pe = (bc.playerEffect as Partial<PlayerInteractionEffectConfig> | undefined) || buildDefaultPlayerEffect('NONE');
+              const pePreset: PlayerEffectPreset = PLAYER_EFFECT_PRESETS.includes(pe.preset as PlayerEffectPreset)
+                ? (pe.preset as PlayerEffectPreset)
+                : 'NONE';
+              const peBodyAnim: PlayerEffectBodyAnim = PLAYER_EFFECT_BODY_ANIMS.includes(pe.bodyAnim as PlayerEffectBodyAnim)
+                ? (pe.bodyAnim as PlayerEffectBodyAnim)
+                : 'NONE';
+              const peMeta = PLAYER_EFFECT_PRESET_META[pePreset] || PLAYER_EFFECT_PRESET_META.NONE;
+              const updatePe = (patch: Partial<PlayerInteractionEffectConfig>) => {
+                setBc('playerEffect', {
+                  preset: pePreset,
+                  color: pe.color || peMeta.defaultColor,
+                  durationSec: Number(pe.durationSec ?? 1.2),
+                  intensity: Number(pe.intensity ?? 1.0),
+                  bodyAnim: peBodyAnim,
+                  ...patch,
+                });
+              };
+              return (
+                <div className="mt-3 pt-3 border-t border-stone-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <FieldHelpLabel label="Hiệu ứng tương tác lên Player (VFX & Hoạt ảnh nhân vật)" helpKey="playerEffect" />
+                    <div className="flex items-center gap-1.5">
+                      {pePreset !== 'NONE' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setShowPlayerVfxOnPreview((v) => !v)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold transition ${
+                              showPlayerVfxOnPreview
+                                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                                : 'border-stone-700 bg-stone-950 text-stone-300 hover:border-cyan-500/50'
+                            }`}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            {showPlayerVfxOnPreview ? 'Đang hiện trên 3D' : 'Xem thử lên 3D'}
+                          </button>
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-full border border-stone-700 bg-stone-950 px-2.5 py-0.5 text-[10px] font-bold text-stone-200"
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: pe.color || peMeta.defaultColor }}
+                            />
+                            {pePreset}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="col-span-2 space-y-1">
+                      <label className="text-[11px] font-semibold text-stone-300">Hiệu ứng 3D trên Player</label>
+                      <select
+                        value={pePreset}
+                        onChange={(e) => {
+                          const nextPreset = e.target.value as PlayerEffectPreset;
+                          const nextMeta = PLAYER_EFFECT_PRESET_META[nextPreset];
+                          updatePe({ preset: nextPreset, color: nextMeta.defaultColor });
+                          setShowPlayerVfxOnPreview(nextPreset !== 'NONE');
+                        }}
+                        className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+                      >
+                        {PLAYER_EFFECT_PRESETS.map((p) => (
+                          <option key={p} value={p}>
+                            {PLAYER_EFFECT_PRESET_META[p].name.vi} ({p})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[10px] text-stone-400">{peMeta.desc.vi}</p>
+                    </div>
+                    {pePreset !== 'NONE' && (
+                      <>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-stone-300">Màu hiệu ứng</label>
+                          <input
+                            type="color"
+                            value={pe.color || peMeta.defaultColor}
+                            onChange={(e) => updatePe({ color: e.target.value })}
+                            className="h-8 w-full cursor-pointer rounded-xl border border-stone-700 bg-stone-950 px-1"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-stone-300">Phản ứng Player</label>
+                          <select
+                            value={peBodyAnim}
+                            onChange={(e) => updatePe({ bodyAnim: e.target.value as PlayerEffectBodyAnim })}
+                            className="w-full rounded-xl border border-stone-700 bg-stone-950 px-2 py-1.5 text-xs text-stone-100"
+                          >
+                            {PLAYER_EFFECT_BODY_ANIMS.map((b) => (
+                              <option key={b} value={b}>
+                                {PLAYER_EFFECT_BODY_ANIM_META[b].name.vi}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="col-span-2 space-y-1">
+                          <label className="text-[11px] font-semibold text-stone-300">Thời lượng (s) / Cường độ</label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <AdminNumericInput
+                              value={Number(pe.durationSec ?? 1.2)}
+                              min={0.3}
+                              max={12}
+                              step={0.1}
+                              title="Thời lượng (giây)"
+                              onChange={(v) => updatePe({ durationSec: v })}
+                            />
+                            <AdminNumericInput
+                              value={Number(pe.intensity ?? 1.0)}
+                              min={0.2}
+                              max={2.5}
+                              step={0.1}
+                              title="Cường độ (0.2–2.5)"
+                              onChange={(v) => updatePe({ intensity: v })}
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+          )}
+
+          {/* TAB PHYSICS: Collider & Placement Rules */}
+          {inspectorTab === 'PHYSICS' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="col-span-2 space-y-1">
                 <FieldHelpLabel label="Loại Collider" helpKey="colliderType" />
                 <select
                   value={draft.collider.type}
@@ -1427,7 +1896,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                 </select>
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Bán kính Collider (m)" helpKey="colliderType" showInlineHint={false} />
+                <FieldHelpLabel label="Bán kính Collider (m)" helpKey="colliderType" />
                 <AdminNumericInput
                   value={draft.collider.radius}
                   min={0.15}
@@ -1439,7 +1908,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Chiều cao Collider (m)" helpKey="colliderType" showInlineHint={false} />
+                <FieldHelpLabel label="Chiều cao Collider (m)" helpKey="colliderType" />
                 <AdminNumericInput
                   value={draft.collider.height}
                   min={0.2}
@@ -1451,7 +1920,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Bán kính chiếm chỗ (Footprint)" helpKey="footprintRadius" />
+                <FieldHelpLabel label="Bán kính chiếm chỗ" helpKey="footprintRadius" />
                 <AdminNumericInput
                   value={draft.placement.footprintRadius}
                   min={0.3}
@@ -1463,7 +1932,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                 />
               </div>
               <div className="space-y-1">
-                <FieldHelpLabel label="Khoảng cách tối thiểu (m)" helpKey="defaultMinSpacing" />
+                <FieldHelpLabel label="Khoảng cách min (m)" helpKey="defaultMinSpacing" />
                 <AdminNumericInput
                   value={draft.placement.defaultMinSpacing}
                   min={0.5}
@@ -1474,53 +1943,55 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                 />
               </div>
-              <div className="flex flex-col justify-center gap-1.5 text-xs text-stone-200 pt-2">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.placement.allowOnRoad}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        placement: { ...p.placement, allowOnRoad: e.target.checked },
-                      }))
-                    }
-                    className="accent-amber-400"
-                  />
-                  <span>Cho phép trên đường mòn</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.placement.allowNearWater}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        placement: { ...p.placement, allowNearWater: e.target.checked },
-                      }))
-                    }
-                    className="accent-amber-400"
-                  />
-                  <span>Cho phép sát bờ nước</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.placement.showOnMinimap}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        placement: { ...p.placement, showOnMinimap: e.target.checked },
-                      }))
-                    }
-                    className="accent-amber-400"
-                  />
-                  <span>Hiện mốc trên Minimap</span>
-                </label>
-              </div>
+            </div>
+            <div className="rounded-xl border border-stone-800 bg-stone-950/50 p-2.5 flex flex-col gap-2 text-xs text-stone-200">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.placement.allowOnRoad}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      placement: { ...p.placement, allowOnRoad: e.target.checked },
+                    }))
+                  }
+                  className="accent-amber-400"
+                />
+                <span>Cho phép trên đường mòn</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.placement.allowNearWater}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      placement: { ...p.placement, allowNearWater: e.target.checked },
+                    }))
+                  }
+                  className="accent-amber-400"
+                />
+                <span>Cho phép sát bờ nước</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.placement.showOnMinimap}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      placement: { ...p.placement, showOnMinimap: e.target.checked },
+                    }))
+                  }
+                  className="accent-amber-400"
+                />
+                <span>Hiện mốc trên Minimap</span>
+              </label>
             </div>
           </div>
-        </div>
+          )}
+          </div>
+        </section>
       </div>
     </div>
   );
