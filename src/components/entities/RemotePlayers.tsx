@@ -184,7 +184,7 @@ const RemoteWarden = memo(function RemoteWarden({
     surfaceOffsetYRef.current = THREE.MathUtils.damp(
       surfaceOffsetYRef.current,
       targetRemoteOffsetY,
-      16,
+      (remoteSurface?.elevationY ?? 0) > 0.001 ? 28 : 16,
       dt
     );
 

@@ -1,5 +1,6 @@
 import { GameBalanceConfig } from '../data/gameConfig';
 import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
+import { TerrainMaterialKind } from '../../shared/terrainMaterials.mjs';
 import { MapAssetDefinition, MapAssetModelMeta } from '../../shared/mapAssetTypes.mjs';
 import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
 import type { EmbeddedBossSkill } from '../../shared/bossSkillFromModel.mjs';
@@ -703,11 +704,69 @@ export async function deleteAdminCreatureAsset(creatureId: string): Promise<{
   }
 }
 
+export interface AdminBlobUsageRef {
+  source: 'MAP_ASSET' | 'CREATURE' | 'TERRAIN';
+  id: string;
+  name: string;
+  kind?: string;
+}
+
+export interface AdminAssetBlobItem {
+  sha256: string;
+  filename: string;
+  mimeType: string;
+  byteSize: number;
+  createdAt: string | null;
+  isOrphan: boolean;
+  usedBy: AdminBlobUsageRef[];
+}
+
+export async function fetchAdminBlobStorage(): Promise<{
+  ok: boolean;
+  blobs: AdminAssetBlobItem[];
+  storage: AdminMapAssetStorageStats;
+  skinStats?: AdminAssetsListResponse['stats'] | null;
+  skinCatalog?: AdminAssetsListResponse['catalog'];
+  skinVersionsByAsset?: AdminAssetsListResponse['versionsByAsset'];
+  error?: string;
+} | null> {
+  try {
+    const res = await fetch('/api/admin/blobs', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteAdminBlob(sha256: string): Promise<{
+  ok: boolean;
+  deletedCount?: number;
+  freedBytes?: number;
+  storage?: AdminMapAssetStorageStats;
+  blobs?: AdminAssetBlobItem[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/blobs/${encodeURIComponent(sha256)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xoá blob.' };
+  }
+}
+
 export async function pruneAdminOrphanBlobs(): Promise<{
   ok: boolean;
   deletedCount?: number;
   freedBytes?: number;
   storage?: AdminMapAssetStorageStats;
+  blobs?: AdminAssetBlobItem[];
   error?: string;
 }> {
   try {
@@ -719,6 +778,49 @@ export async function pruneAdminOrphanBlobs(): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể dọn dẹp blob mồ côi.' };
+  }
+}
+
+export interface AdminTerrainGlbInspectInfo {
+  kind: TerrainMaterialKind;
+  materialNames: string[];
+  nodeNames: string[];
+  imageCount: number;
+  animationCount: number;
+  extras: {
+    luminaTerrainMaterial?: Record<string, unknown>;
+    luminaWater?: Record<string, unknown>;
+    luminaGroundCover?: Record<string, unknown>;
+  };
+  warnings: string[];
+  sizeBytes: number;
+}
+
+export async function uploadAdminTerrainMaterialGlb(
+  file: File,
+  kind: TerrainMaterialKind
+): Promise<{
+  ok: boolean;
+  sha256?: string;
+  url?: string;
+  byteSize?: number;
+  filename?: string;
+  terrain?: AdminTerrainGlbInspectInfo;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/terrain-materials/upload-glb', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-Asset-Filename': encodeURIComponent(file.name || 'terrain.glb'),
+        'X-Terrain-Kind': kind,
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải file .glb vật liệu địa hình lên máy chủ.' };
   }
 }
 

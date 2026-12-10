@@ -32,6 +32,11 @@ jobs:
         run: |
           node --check server/db.mjs
           node --check server/multiplayer.mjs
+          node --check server/contentSnapshot.mjs
+          node --check scripts/content-sync.mjs
+
+      - name: Validate Content Snapshot integrity (if present)
+        run: npm run content:validate -- --allow-missing
 
       - name: TypeScript check & Vite production build
         run: npm run build

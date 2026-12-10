@@ -75,8 +75,14 @@ const AdminCreatureAssetsTab = lazy(() =>
 const AdminSkillsTab = lazy(() =>
   import('./AdminSkillsTab').then((m) => ({ default: m.AdminSkillsTab }))
 );
+const AdminTerrainMaterialsTab = lazy(() =>
+  import('./AdminTerrainMaterialsTab').then((m) => ({ default: m.AdminTerrainMaterialsTab }))
+);
+const AdminBlobStorageTab = lazy(() =>
+  import('./AdminBlobStorageTab').then((m) => ({ default: m.AdminBlobStorageTab }))
+);
 
-type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'MAP_ASSETS' | 'CREATURE_ASSETS' | 'BOSS_SKILLS' | 'SKINS' | 'ROOMS';
+type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'TERRAIN_MATERIALS' | 'MAP_ASSETS' | 'CREATURE_ASSETS' | 'BOSS_SKILLS' | 'SKINS' | 'STORAGE' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 type ConfigGroupFilter = 'WORLD' | 'PLAYER' | 'COMBAT' | 'BOSS_TIMERS' | 'ALL';
 
@@ -815,6 +821,19 @@ export function AdminPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab('TERRAIN_MATERIALS')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+              activeTab === 'TERRAIN_MATERIALS'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Kho Vật Liệu Địa Hình
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('MAP_ASSETS')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
               activeTab === 'MAP_ASSETS'
@@ -863,6 +882,19 @@ export function AdminPage() {
           >
             <Box className="w-3.5 h-3.5" />
             Skin 3D (.glb)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('STORAGE')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+              activeTab === 'STORAGE'
+                ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Kho Lưu Trữ
           </button>
 
           <button
@@ -1957,6 +1989,19 @@ export function AdminPage() {
           </Suspense>
         )}
 
+        {/* ================= TAB 2b-bis: TERRAIN MATERIALS LIBRARY ================= */}
+        {activeTab === 'TERRAIN_MATERIALS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-emerald-200 font-semibold">
+                Đang tải Kho Vật Liệu Địa Hình...
+              </div>
+            }
+          >
+            <AdminTerrainMaterialsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
         {/* ================= TAB 2c: MAP ASSET LIBRARY ================= */}
         {activeTab === 'MAP_ASSETS' && (
           <Suspense
@@ -2009,6 +2054,19 @@ export function AdminPage() {
             }
           >
             <AdminSkinsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 3b: BLOB STORAGE & ORPHAN REVIEW ================= */}
+        {activeTab === 'STORAGE' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-sky-200 font-semibold">
+                Đang tải Kho Lưu Trữ...
+              </div>
+            }
+          >
+            <AdminBlobStorageTab pushToast={pushToast} />
           </Suspense>
         )}
 

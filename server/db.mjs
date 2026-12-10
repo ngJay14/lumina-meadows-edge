@@ -31,6 +31,7 @@ import {
   sanitizeSkillDefinition,
 } from '../shared/bossSkillTypes.mjs';
 import { inspectGlbBuffer } from './glbInspector.mjs';
+import { applyContentSnapshot } from './contentSnapshot.mjs';
 
 const { Pool, Client } = pg;
 
@@ -427,6 +428,14 @@ CREATE TABLE IF NOT EXISTS active_rooms (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS content_sync_state (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  applied_snapshot_hash TEXT,
+  sync_mode TEXT NOT NULL DEFAULT 'upsert',
+  summary_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_players_rank
   ON players (pvp_wins DESC, coop_wins DESC, total_kills DESC, total_damage_dealt DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_ended
@@ -480,6 +489,39 @@ export async function initDatabase() {
     dbLastError = null;
 
     await ensureAdminAccount();
+
+    const autoSyncRaw = String(process.env.AUTO_SYNC_CONTENT_SNAPSHOT ?? '').trim().toLowerCase();
+    const shouldAutoSyncSnapshot =
+      autoSyncRaw === 'true' || autoSyncRaw === '1'
+        ? true
+        : autoSyncRaw === 'false' || autoSyncRaw === '0'
+          ? false
+          : process.env.NODE_ENV === 'production';
+
+    if (shouldAutoSyncSnapshot) {
+      const syncMode = String(process.env.CONTENT_SYNC_MODE || 'upsert').trim().toLowerCase();
+      try {
+        const syncResult = await applyContentSnapshot(pool, { mode: syncMode });
+        if (syncResult.skipped) {
+          if (syncResult.reason === 'already_applied') {
+            console.log(
+              `[Lumina DB] Content snapshot up to date (hash=${String(syncResult.snapshotHash || '').slice(0, 12)}).`
+            );
+          }
+        } else {
+          console.log(
+            `[Lumina DB] Auto-synced content snapshot (hash=${String(syncResult.snapshotHash || '').slice(0, 12)}, mode=${syncResult.mode}):`,
+            JSON.stringify(syncResult.stats)
+          );
+        }
+      } catch (syncErr) {
+        console.error(
+          '[Lumina DB] Content snapshot auto-sync failed (continuing with existing DB state):',
+          syncErr instanceof Error ? syncErr.message : syncErr
+        );
+      }
+    }
+
     await loadPersistedGameConfig();
     await loadPersistedWorldRegions();
     await seedAndLoadMapAssets();
@@ -2634,7 +2676,15 @@ export async function getMapAssetStorageStats() {
     };
   }
   try {
-    const res = await pool.query(`
+    const terrainShas = Array.from(
+      new Set(
+        (activeWorldRegionsConfig?.terrainMaterials || [])
+          .map((m) => m?.blobSha256)
+          .filter((s) => typeof s === 'string' && s.length === 64)
+      )
+    );
+    const res = await pool.query(
+      `
       SELECT
         COUNT(*)::int AS total_blobs,
         COALESCE(SUM(byte_size), 0)::bigint AS total_bytes,
@@ -2645,9 +2695,12 @@ export async function getMapAssetStorageStats() {
           AND NOT EXISTS (
             SELECT 1 FROM creature_assets c WHERE c.blob_sha256 = asset_blobs.sha256
           )
+          AND NOT (asset_blobs.sha256 = ANY($1::text[]))
         )::int AS orphan_blobs
       FROM asset_blobs
-    `);
+    `,
+      [terrainShas]
+    );
     const row = res.rows[0] || {};
     return {
       totalBlobs: Number(row.total_blobs || 0),
@@ -2792,21 +2845,209 @@ export async function deleteMapAsset(assetId) {
   return { ok: true, assets: activeMapAssetsList, version: activeMapAssetsVersion };
 }
 
-export async function pruneOrphanAssetBlobs() {
+function collectTerrainBlobUsageMap() {
+  const map = new Map();
+  const mats = activeWorldRegionsConfig?.terrainMaterials || [];
+  for (const m of mats) {
+    if (typeof m?.blobSha256 === 'string' && m.blobSha256.length === 64) {
+      const list = map.get(m.blobSha256) || [];
+      list.push({
+        source: 'TERRAIN',
+        id: m.id,
+        name: m.name?.vi || m.name?.en || m.id,
+        kind: m.kind,
+      });
+      map.set(m.blobSha256, list);
+    }
+  }
+  return map;
+}
+
+export async function listAssetBlobsWithUsage() {
+  const terrainMap = collectTerrainBlobUsageMap();
   if (!dbReady || !pool) {
-    return { ok: true, deletedCount: 0, freedBytes: 0 };
+    const blobs = [];
+    for (const [sha256, v] of blobLruMap.entries()) {
+      const usedBy = [];
+      for (const a of activeMapAssetsList) {
+        if (a.blobSha256 === sha256) {
+          usedBy.push({ source: 'MAP_ASSET', id: a.id, name: a.name?.vi || a.id });
+        }
+      }
+      for (const c of activeCreatureAssetsList) {
+        if (c.blobSha256 === sha256) {
+          usedBy.push({ source: 'CREATURE', id: c.id, name: c.name?.vi || c.id });
+        }
+      }
+      const tList = terrainMap.get(sha256);
+      if (tList) usedBy.push(...tList);
+      blobs.push({
+        sha256,
+        filename: v.filename || 'model.glb',
+        mimeType: v.mimeType || 'model/gltf-binary',
+        byteSize: Number(v.byteSize || 0),
+        createdAt: null,
+        isOrphan: usedBy.length === 0,
+        usedBy,
+      });
+    }
+    const storage = await getMapAssetStorageStats();
+    return { ok: true, blobs, storage };
   }
   try {
-    const res = await pool.query(`
+    const [blobRes, mapRes, creatureRes] = await Promise.all([
+      pool.query(
+        `SELECT sha256, mime_type, byte_size, filename, created_at
+         FROM asset_blobs
+         ORDER BY created_at DESC`
+      ),
+      pool.query(
+        `SELECT id, name_i18n, blob_sha256 FROM map_assets WHERE blob_sha256 IS NOT NULL`
+      ),
+      pool.query(
+        `SELECT id, name_i18n, blob_sha256 FROM creature_assets WHERE blob_sha256 IS NOT NULL`
+      ),
+    ]);
+
+    const usageBySha = new Map();
+    const pushUse = (sha, entry) => {
+      if (!sha) return;
+      const arr = usageBySha.get(sha) || [];
+      arr.push(entry);
+      usageBySha.set(sha, arr);
+    };
+    for (const r of mapRes.rows) {
+      pushUse(r.blob_sha256, {
+        source: 'MAP_ASSET',
+        id: r.id,
+        name: r.name_i18n?.vi || r.name_i18n?.en || r.id,
+      });
+    }
+    for (const r of creatureRes.rows) {
+      pushUse(r.blob_sha256, {
+        source: 'CREATURE',
+        id: r.id,
+        name: r.name_i18n?.vi || r.name_i18n?.en || r.id,
+      });
+    }
+    for (const [sha, list] of terrainMap.entries()) {
+      for (const item of list) pushUse(sha, item);
+    }
+
+    let totalBytes = 0;
+    let orphanBlobs = 0;
+    const blobs = blobRes.rows.map((row) => {
+      const usedBy = usageBySha.get(row.sha256) || [];
+      const byteSize = Number(row.byte_size || 0);
+      totalBytes += byteSize;
+      const isOrphan = usedBy.length === 0;
+      if (isOrphan) orphanBlobs += 1;
+      return {
+        sha256: row.sha256,
+        filename: row.filename || 'model.glb',
+        mimeType: row.mime_type || 'model/gltf-binary',
+        byteSize,
+        createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+        isOrphan,
+        usedBy,
+      };
+    });
+
+    return {
+      ok: true,
+      blobs,
+      storage: {
+        totalBlobs: blobs.length,
+        totalBytes,
+        orphanBlobs,
+        dbConnected: true,
+      },
+    };
+  } catch (err) {
+    console.warn('[Lumina DB] listAssetBlobsWithUsage failed:', err.message);
+    return { ok: false, error: `Không thể đọc danh sách blob: ${err.message}`, blobs: [] };
+  }
+}
+
+export async function deleteAssetBlobBySha256(sha256) {
+  if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+    return { ok: false, error: 'Mã SHA-256 không hợp lệ.' };
+  }
+  const terrainMap = collectTerrainBlobUsageMap();
+  if (terrainMap.has(sha256)) {
+    return { ok: false, error: 'Blob đang được sử dụng bởi Vật liệu địa hình, không thể xoá.' };
+  }
+  if (!dbReady || !pool) {
+    const old = blobLruMap.get(sha256);
+    if (!old) return { ok: false, error: 'Không tìm thấy blob.' };
+    blobLruCurrentBytes -= old.byteSize;
+    blobLruMap.delete(sha256);
+    return { ok: true, deletedCount: 1, freedBytes: old.byteSize };
+  }
+  try {
+    const res = await pool.query(
+      `
       DELETE FROM asset_blobs
-      WHERE NOT EXISTS (
+      WHERE sha256 = $1
+      AND NOT EXISTS (
         SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
       )
       AND NOT EXISTS (
         SELECT 1 FROM creature_assets c WHERE c.blob_sha256 = asset_blobs.sha256
       )
       RETURNING sha256, byte_size
-    `);
+      `,
+      [sha256]
+    );
+    if ((res.rowCount || 0) === 0) {
+      return {
+        ok: false,
+        error: 'Blob không tồn tại hoặc đang được một Asset khác sử dụng.',
+      };
+    }
+    const freedBytes = Number(res.rows[0]?.byte_size || 0);
+    if (blobLruMap.has(sha256)) {
+      const old = blobLruMap.get(sha256);
+      blobLruCurrentBytes -= old.byteSize;
+      blobLruMap.delete(sha256);
+    }
+    return { ok: true, deletedCount: 1, freedBytes };
+  } catch (err) {
+    console.warn('[Lumina DB] deleteAssetBlobBySha256 failed:', err.message);
+    return { ok: false, error: `Không thể xoá blob: ${err.message}` };
+  }
+}
+
+export async function pruneOrphanAssetBlobs() {
+  if (!dbReady || !pool) {
+    return { ok: true, deletedCount: 0, freedBytes: 0 };
+  }
+  try {
+    const terrainShas = Array.from(collectTerrainBlobUsageMap().keys());
+    const sql =
+      terrainShas.length > 0
+        ? `
+          DELETE FROM asset_blobs
+          WHERE NOT EXISTS (
+            SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM creature_assets c WHERE c.blob_sha256 = asset_blobs.sha256
+          )
+          AND NOT (asset_blobs.sha256 = ANY($1::text[]))
+          RETURNING sha256, byte_size
+        `
+        : `
+          DELETE FROM asset_blobs
+          WHERE NOT EXISTS (
+            SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM creature_assets c WHERE c.blob_sha256 = asset_blobs.sha256
+          )
+          RETURNING sha256, byte_size
+        `;
+    const res = terrainShas.length > 0 ? await pool.query(sql, [terrainShas]) : await pool.query(sql);
     let freedBytes = 0;
     for (const row of res.rows) {
       freedBytes += Number(row.byte_size || 0);
@@ -2823,7 +3064,7 @@ export async function pruneOrphanAssetBlobs() {
     };
   } catch (err) {
     console.warn('[Lumina DB] pruneOrphanAssetBlobs failed:', err.message);
-    return { ok: false, error: 'Không thể dọn dẹp blob mồ côi.' };
+    return { ok: false, error: `Không thể dọn dẹp blob thừa: ${err.message}` };
   }
 }
 

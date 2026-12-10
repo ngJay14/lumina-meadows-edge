@@ -11,6 +11,18 @@ import {
   sanitizeRegionBossSpawns,
   sanitizeRegionMobSpawns,
 } from './creatureAssetTypes.mjs';
+import {
+  DEFAULT_REGION_TERRAIN,
+  DEFAULT_TERRAIN_MATERIALS,
+  DEFAULT_TERRAIN_SURFACES,
+  FALLBACK_COVER_ID,
+  FALLBACK_GROUND_ID,
+  sanitizeBankMaterialRef,
+  sanitizeRegionTerrainRefs,
+  sanitizeTerrainMaterials,
+  sanitizeTerrainSurfaces,
+  sanitizeWaterMaterialRef,
+} from './terrainMaterials.mjs';
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -738,6 +750,34 @@ for (const reg of DEFAULT_WORLD_REGIONS_CONFIG.regions) {
   if (!Array.isArray(reg.assetSpawns)) {
     reg.assetSpawns = buildDefaultAssetSpawnsFromWeights(reg.propWeights, reg);
   }
+  const terr = DEFAULT_REGION_TERRAIN[reg.id];
+  reg.groundMaterialId = terr?.ground || FALLBACK_GROUND_ID;
+  reg.groundCoverId = terr?.cover || FALLBACK_COVER_ID;
+}
+DEFAULT_WORLD_REGIONS_CONFIG.terrainMaterials = JSON.parse(JSON.stringify(DEFAULT_TERRAIN_MATERIALS));
+DEFAULT_WORLD_REGIONS_CONFIG.terrainSurfaces = { ...DEFAULT_TERRAIN_SURFACES };
+const DEFAULT_WATER_MATERIAL_BY_ID = {
+  misty_stream: 'water_swamp',
+  snowfell_lake: 'water_glacial',
+  fen_pool_1: 'water_swamp',
+  fen_pool_2: 'water_swamp',
+};
+const DEFAULT_BANK_MATERIAL_BY_ID = {
+  main_river: 'bank_sand',
+  misty_stream: 'bank_mud',
+  snowfell_lake: 'bank_snow_ice',
+  quiet_bay: 'bank_sand',
+  autumn_pond: 'bank_pebble',
+  fen_pool_1: 'bank_mud',
+  fen_pool_2: 'bank_mud',
+  red_oasis: 'bank_sand',
+};
+for (const w of [
+  ...DEFAULT_WORLD_REGIONS_CONFIG.waterways.rivers,
+  ...DEFAULT_WORLD_REGIONS_CONFIG.waterways.lakes,
+]) {
+  w.waterMaterialId = DEFAULT_WATER_MATERIAL_BY_ID[w.id] || 'water_default';
+  w.bankMaterialId = DEFAULT_BANK_MATERIAL_BY_ID[w.id] || 'bank_sand';
 }
 
 export function cloneDefaultWorldRegionsConfig() {
@@ -763,6 +803,9 @@ export function sanitizeWorldRegionsConfig(raw) {
       4
     ),
   };
+
+  const terrainMaterials = sanitizeTerrainMaterials(src.terrainMaterials);
+  const terrainSurfaces = sanitizeTerrainSurfaces(src.terrainSurfaces, terrainMaterials);
 
   const rawRegions = Array.isArray(src.regions) && src.regions.length > 0 ? src.regions : d.regions;
   const seenIds = new Set();
@@ -840,6 +883,7 @@ export function sanitizeWorldRegionsConfig(raw) {
             .map((cid) => cid.trim().toLowerCase())
             .slice(0, 16)
         : [...fallback.connectedRegionIds],
+      ...sanitizeRegionTerrainRefs(r, id, terrainMaterials),
       theme: {
         groundColor: sanitizeHexColor(th.groundColor, fallback.theme.groundColor),
         groundAccentColor: sanitizeHexColor(th.groundAccentColor, fallback.theme.groundAccentColor),
@@ -929,6 +973,12 @@ export function sanitizeWorldRegionsConfig(raw) {
         width: clampFloat(rv?.width, depth === 'DEEP' ? 14 : 7.5, 3, 45, 1),
         slowFactor: clampFloat(rv?.slowFactor, depth === 'SHALLOW' ? 0.72 : 1.0, 0.35, 1.0, 2),
         color: sanitizeHexColor(rv?.color, depth === 'DEEP' ? '#2b6cb0' : '#3b8299'),
+        waterMaterialId: sanitizeWaterMaterialRef(rv?.waterMaterialId, terrainMaterials),
+        bankMaterialId: sanitizeBankMaterialRef(
+          rv?.bankMaterialId,
+          terrainMaterials,
+          DEFAULT_BANK_MATERIAL_BY_ID[rv?.id] || terrainSurfaces.bankMaterialId
+        ),
         points: pts,
       };
     })
@@ -951,6 +1001,12 @@ export function sanitizeWorldRegionsConfig(raw) {
       depth,
       slowFactor: clampFloat(lk?.slowFactor, depth === 'SHALLOW' ? 0.74 : 1.0, 0.35, 1.0, 2),
       color: sanitizeHexColor(lk?.color, depth === 'DEEP' ? '#1e4e79' : '#2f7a96'),
+      waterMaterialId: sanitizeWaterMaterialRef(lk?.waterMaterialId, terrainMaterials),
+      bankMaterialId: sanitizeBankMaterialRef(
+        lk?.bankMaterialId,
+        terrainMaterials,
+        DEFAULT_BANK_MATERIAL_BY_ID[lk?.id] || terrainSurfaces.bankMaterialId
+      ),
     };
   });
 
@@ -1003,6 +1059,8 @@ export function sanitizeWorldRegionsConfig(raw) {
   return {
     worldBounds,
     regions,
+    terrainMaterials,
+    terrainSurfaces,
     waterways: {
       rivers,
       lakes,
@@ -1292,6 +1350,7 @@ export function distanceToRoadNetwork(x, z, roadSegments) {
 }
 
 export const BRIDGE_DECK_TOP_Y = 0.34;
+export const BRIDGE_RAMP_LENGTH = 1.8;
 
 export function getBridgeSurfaceAt(x, z, bridges) {
   if (!Array.isArray(bridges) || bridges.length === 0) {
@@ -1305,15 +1364,19 @@ export function getBridgeSurfaceAt(x, z, bridges) {
     const sin = Math.sin(-b.angle);
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    const halfL = b.length * 0.5 + 0.45;
-    const halfW = Math.max(1.2, b.width * 0.5 - 0.12);
-    if (Math.abs(lx) <= halfL && Math.abs(lz) <= halfW) {
-      const distFromEnd = halfL - Math.abs(lx);
-      const ramp = clamp(distFromEnd / 1.8, 0, 1);
-      const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+    const halfDeck = b.length * 0.5;
+    const halfTotal = halfDeck + BRIDGE_RAMP_LENGTH;
+    const halfW = Math.max(1.2, b.width * 0.5 - 0.08);
+    const absLx = Math.abs(lx);
+    if (absLx <= halfTotal && Math.abs(lz) <= halfW) {
+      let elevationY = BRIDGE_DECK_TOP_Y;
+      if (absLx > halfDeck) {
+        const t = clamp(1 - (absLx - halfDeck) / BRIDGE_RAMP_LENGTH, 0, 1);
+        elevationY = BRIDGE_DECK_TOP_Y * t;
+      }
       return {
         onBridge: true,
-        elevationY: BRIDGE_DECK_TOP_Y * smoothRamp,
+        elevationY,
         bridge: b,
         localX: lx,
         localZ: lz,
@@ -1333,7 +1396,7 @@ export function isPointOnBridge(x, z, bridges, extraMargin = 0) {
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
     if (
-      Math.abs(lx) <= b.length * 0.5 + extraMargin &&
+      Math.abs(lx) <= b.length * 0.5 + BRIDGE_RAMP_LENGTH + extraMargin &&
       Math.abs(lz) <= b.width * 0.5 + extraMargin
     ) {
       return true;

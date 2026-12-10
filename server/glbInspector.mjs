@@ -187,3 +187,109 @@ export function inspectGlbBuffer(buf) {
     },
   };
 }
+
+function parseGlbJsonChunk(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 20) {
+    return { ok: false, error: 'File .glb không hợp lệ hoặc bị rỗng.' };
+  }
+  if (buf.readUInt32LE(0) !== GLB_MAGIC || buf.readUInt32LE(4) !== 2) {
+    return { ok: false, error: 'File không đúng định dạng glTF 2.0 Binary (.glb).' };
+  }
+  const len0 = buf.readUInt32LE(12);
+  if (buf.readUInt32LE(16) !== CHUNK_TYPE_JSON || 20 + len0 > buf.length) {
+    return { ok: false, error: 'Không tìm thấy JSON chunk hợp lệ trong file .glb.' };
+  }
+  try {
+    const text = buf.subarray(20, 20 + len0).toString('utf8').replace(/\0+$/, '').trim();
+    return { ok: true, gltf: JSON.parse(text) };
+  } catch {
+    return { ok: false, error: 'Không thể giải mã JSON metadata bên trong file .glb.' };
+  }
+}
+
+const TERRAIN_NAME_PREFIX = {
+  GROUND: /^lumina_ground/i,
+  TRAIL: /^lumina_trail/i,
+  WATER: /^lumina_water/i,
+  BANK: /^lumina_bank/i,
+};
+
+/**
+ * Validates + summarises a Terrain Material `.glb` (no DOM, header-only parse).
+ *  - GROUND / TRAIL / WATER: needs >= 1 material (prefers `Lumina_Ground|Trail|Water*`); GROUND/TRAIL warn
+ *    when no embedded baseColor texture is found (the flat baseColorFactor is then used).
+ *  - BRIDGE: needs a node named Deck* (Rail*, Post*, Ramp* optional).
+ *  - GROUND_COVER: needs at least one Grass_* or Pebble_* node.
+ */
+export function inspectTerrainGlbBuffer(buf, kind) {
+  const parsed = parseGlbJsonChunk(buf);
+  if (!parsed.ok) return parsed;
+  const gltf = parsed.gltf;
+  const materials = Array.isArray(gltf.materials) ? gltf.materials : [];
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const images = Array.isArray(gltf.images) ? gltf.images : [];
+  const materialNames = materials
+    .map((m) => (typeof m?.name === 'string' ? m.name.trim().slice(0, 64) : ''))
+    .filter(Boolean)
+    .slice(0, 16);
+  const nodeNames = nodes
+    .map((n) => (typeof n?.name === 'string' ? n.name.trim().slice(0, 64) : ''))
+    .filter(Boolean)
+    .slice(0, 48);
+
+  const warnings = [];
+  const luminaExtras = {};
+  const collect = (ex) => {
+    if (!ex || typeof ex !== 'object') return;
+    for (const k of ['luminaTerrainMaterial', 'luminaWater', 'luminaGroundCover']) {
+      if (ex[k] && typeof ex[k] === 'object') luminaExtras[k] = ex[k];
+    }
+  };
+  collect(gltf.asset?.extras);
+  collect(gltf.scene !== undefined ? gltf.scenes?.[gltf.scene]?.extras : undefined);
+  for (const n of nodes) collect(n?.extras);
+
+  if (kind === 'GROUND' || kind === 'TRAIL' || kind === 'WATER' || kind === 'BANK') {
+    if (materials.length === 0) {
+      return { ok: false, error: 'File .glb không có material nào (cần material PBR đặt tên Lumina_*).' };
+    }
+    const re = TERRAIN_NAME_PREFIX[kind];
+    if (!materialNames.some((n) => re.test(n))) {
+      const expected =
+        kind === 'GROUND' ? 'Ground' : kind === 'TRAIL' ? 'Trail' : kind === 'BANK' ? 'Bank' : 'Water';
+      warnings.push(
+        `Không thấy material tên "Lumina_${expected}*" — sẽ dùng material đầu tiên.`
+      );
+    }
+    if (kind !== 'WATER' && images.length === 0) {
+      warnings.push('Không có texture nhúng — chỉ dùng baseColorFactor (bề mặt sẽ không có chi tiết).');
+    }
+  } else if (kind === 'BRIDGE') {
+    if (!nodeNames.some((n) => /^deck/i.test(n))) {
+      return { ok: false, error: 'Cầu cần ít nhất 1 node tên "Deck*" (ván cầu).' };
+    }
+    if (!Array.isArray(gltf.meshes) || gltf.meshes.length === 0) {
+      return { ok: false, error: 'File cầu không chứa mesh.' };
+    }
+  } else if (kind === 'GROUND_COVER') {
+    if (!nodeNames.some((n) => /^(grass|pebble)_/i.test(n))) {
+      return { ok: false, error: 'Ground-cover cần ít nhất 1 node tên "Grass_*" hoặc "Pebble_*".' };
+    }
+  } else {
+    return { ok: false, error: 'Loại vật liệu không hợp lệ.' };
+  }
+
+  return {
+    ok: true,
+    info: {
+      kind,
+      materialNames,
+      nodeNames,
+      imageCount: images.length,
+      animationCount: Array.isArray(gltf.animations) ? gltf.animations.length : 0,
+      extras: luminaExtras,
+      warnings,
+      sizeBytes: buf.length,
+    },
+  };
+}

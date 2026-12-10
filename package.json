@@ -1,7 +1,7 @@
 {
   "name": "lumina-meadows-edge",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.9.0",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -13,7 +13,10 @@
     "dev:server": "node server/multiplayer.mjs",
     "start": "node server/multiplayer.mjs",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "content:export": "node scripts/content-sync.mjs export",
+    "content:validate": "node scripts/content-sync.mjs validate",
+    "content:import": "node scripts/content-sync.mjs import"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",

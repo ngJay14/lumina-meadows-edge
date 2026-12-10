@@ -7,13 +7,24 @@ import {
   sampleRiverPolyline,
   WorldRegionsConfig,
 } from '../../shared/worldRegions.mjs';
+import { findTerrainMaterial, FALLBACK_TRAIL_ID, TerrainMaterial } from '../../shared/terrainMaterials.mjs';
 import { getLiveWorldRegions, getLiveWorldRegionsVersion } from '../data/worldRegionsStore';
+import {
+  buildTerrainLayerSet,
+  getGroundDetail,
+  getTerrainRuntimeVersion,
+  TerrainLayerSet,
+} from './terrainMaterialRuntime';
 
 export interface BakedWorldBiomeAssets {
-  /** 512x512 RGBA DataTexture: R=regionA, G=regionB, B=blendWeight(0..255), A=road+accent */
+  /** RGBA8 LINEAR-filtered DataTexture: RGB = fully resolved ground colour (biome blend + accent + trail), A = trail mask. Smooth by construction. */
+  colorTexture: THREE.DataTexture;
+  /** RGBA8 NEAREST DataTexture: R=layerA, G=layerB, B=blendWeight(0..255), A=trail mask (detail-layer lookup only) */
   indexWeightTexture: THREE.DataTexture;
-  /** 64x2 RGBA DataTexture: row 0 = groundColor, row 1 = groundAccentColor */
-  paletteTexture: THREE.DataTexture;
+  /** Ground / trail detail layers (null for cheap admin-preview bakes) */
+  layerSet: TerrainLayerSet | null;
+  /** Layer index sampled for trails */
+  trailLayer: number;
   /** 512x512 painted top-down map canvas for HUD Minimap & World Map overlay */
   paintedMapCanvas: HTMLCanvasElement;
   /** World half-span covered by the textures ([-span, +span]) */
@@ -41,51 +52,58 @@ function lerpByte(a: number, b: number, t: number): number {
 export function bakeWorldBiomeAssets(
   config: WorldRegionsConfig,
   halfSize: number,
-  resolution = 384
+  resolution = 384,
+  includeLayers = false
 ): BakedWorldBiomeAssets {
   const spanHalf = Math.max(halfSize + 60, 160);
   const fullSpan = spanHalf * 2;
   const regions = config.regions;
   const roads = getWorldRoadSegments(config);
   const bridges = computeWorldBridges(config);
+  const materials = (config.terrainMaterials || []) as TerrainMaterial[];
 
-  // 1. Build 64x2 palette texture (row 0: groundColor, row 1: groundAccentColor)
-  const PALETTE_W = 64;
-  const paletteData = new Uint8Array(PALETTE_W * 2 * 4);
-  const regionMapRgb: [number, number, number][] = [];
+  // 1. Per-region ground colour / detail layer (Blender .glb average colour wins, else theme colour)
+  const layerMaterials: TerrainMaterial[] = [];
+  const regionLayer: number[] = [];
+  const regionGroundRgb: [number, number, number][] = [];
   const regionAccentRgb: [number, number, number][] = [];
+  const regionMapRgb: [number, number, number][] = [];
 
+  const trailMat =
+    findTerrainMaterial(materials, config.terrainSurfaces?.trailMaterialId || FALLBACK_TRAIL_ID, 'TRAIL') ||
+    findTerrainMaterial(materials, FALLBACK_TRAIL_ID, 'TRAIL');
+  if (trailMat) layerMaterials.push(trailMat);
+  const trailLayer = 0;
+  const trailRgb: [number, number, number] = trailMat
+    ? (getGroundDetail(trailMat).avgRgb ?? hexToRgb(trailMat.color))
+    : [194, 158, 110];
+
+  const PALETTE_W = 64;
   for (let i = 0; i < PALETTE_W; i++) {
     const r = regions[i] || regions[0];
-    const [gr, gg, gb] = hexToRgb(r?.theme?.groundColor || '#4c7a44');
-    const [ar, ag, ab] = hexToRgb(r?.theme?.groundAccentColor || '#3a6235');
-    const [mr, mg, mb] = hexToRgb(r?.theme?.mapColor || r?.theme?.groundColor || '#4c7a44');
-
-    regionMapRgb.push([mr, mg, mb]);
-    regionAccentRgb.push([ar, ag, ab]);
-
-    const idx0 = i * 4;
-    paletteData[idx0] = gr;
-    paletteData[idx0 + 1] = gg;
-    paletteData[idx0 + 2] = gb;
-    paletteData[idx0 + 3] = 255;
-
-    const idx1 = (PALETTE_W + i) * 4;
-    paletteData[idx1] = ar;
-    paletteData[idx1 + 1] = ag;
-    paletteData[idx1 + 2] = ab;
-    paletteData[idx1 + 3] = 255;
+    const mat = r ? findTerrainMaterial(materials, r.groundMaterialId, 'GROUND') : null;
+    let layer = 0;
+    if (mat) {
+      let idx = layerMaterials.findIndex((m) => m.id === mat.id);
+      if (idx < 0) {
+        layerMaterials.push(mat);
+        idx = layerMaterials.length - 1;
+      }
+      layer = idx;
+    }
+    regionLayer.push(layer);
+    const glbRgb = mat ? getGroundDetail(mat).avgRgb : null;
+    regionGroundRgb.push(glbRgb ?? hexToRgb(r?.theme?.groundColor || '#4c7a44'));
+    regionAccentRgb.push(hexToRgb(r?.theme?.groundAccentColor || '#3a6235'));
+    regionMapRgb.push(hexToRgb(r?.theme?.mapColor || r?.theme?.groundColor || '#4c7a44'));
   }
 
-  const paletteTexture = new THREE.DataTexture(paletteData, PALETTE_W, 2, THREE.RGBAFormat);
-  paletteTexture.minFilter = THREE.NearestFilter;
-  paletteTexture.magFilter = THREE.NearestFilter;
-  paletteTexture.wrapS = THREE.ClampToEdgeWrapping;
-  paletteTexture.wrapT = THREE.ClampToEdgeWrapping;
-  paletteTexture.needsUpdate = true;
+  const layerSet = includeLayers && layerMaterials.length > 0 ? buildTerrainLayerSet(layerMaterials) : null;
+  const layerIdxOf = (matIdx: number): number => Math.min(matIdx, 15);
 
-  // 2. Build Index+Weight DataTexture AND base painted map ImageData in one pass
+  // 2. Bake colour (linear) + index (nearest) textures AND the painted map in one pass
   const indexData = new Uint8Array(resolution * resolution * 4);
+  const colorData = new Uint8Array(resolution * resolution * 4);
   const mapCanvas = document.createElement('canvas');
   mapCanvas.width = resolution;
   mapCanvas.height = resolution;
@@ -106,32 +124,51 @@ export function bakeWorldBiomeAssets(
       const sample = sampleBiomeAt(wx, wz, config);
       const pIdx = Math.min(PALETTE_W - 1, sample.primaryIndex);
       const sIdx = Math.min(PALETTE_W - 1, sample.secondaryIndex);
-      const blendByte = Math.round(Math.max(0, Math.min(1, sample.blendWeight)) * 255);
+      const bw = Math.max(0, Math.min(1, sample.blendWeight));
+      const blendByte = Math.round(bw * 255);
 
       const dRoad = distanceToRoadNetwork(wx, wz, roads);
       const roadFactor =
         dRoad < roadHalfWidth
           ? 1.0 - Math.max(0, (dRoad - roadHalfWidth * 0.45) / (roadHalfWidth * 0.55))
           : 0;
-      // Pack accent (low 4 bits) and road mask (high 4 bits) or simple road/accent byte:
-      // 0..199 = accent noise, 200..255 = road factor
-      const alphaByte =
-        roadFactor > 0.02
-          ? Math.min(255, 200 + Math.round(roadFactor * 55))
-          : Math.round(sample.accentNoise * 199);
+      const roadByte = Math.round(Math.max(0, Math.min(1, roadFactor)) * 255);
+
+      // Resolved ground colour: biome blend -> accent patches -> trail
+      const gA = regionGroundRgb[pIdx];
+      const gB = regionGroundRgb[sIdx];
+      const aA = regionAccentRgb[pIdx];
+      let cr = lerpByte(gA[0], gB[0], bw);
+      let cg = lerpByte(gA[1], gB[1], bw);
+      let cb = lerpByte(gA[2], gB[2], bw);
+      const accAmt = Math.max(0, Math.min(0.42, (sample.accentNoise - 0.42) * 0.65));
+      if (accAmt > 0) {
+        cr = lerpByte(cr, aA[0], accAmt);
+        cg = lerpByte(cg, aA[1], accAmt);
+        cb = lerpByte(cb, aA[2], accAmt);
+      }
+      if (roadFactor > 0.001) {
+        const ra = roadFactor * 0.85;
+        cr = lerpByte(cr, trailRgb[0], ra);
+        cg = lerpByte(cg, trailRgb[1], ra);
+        cb = lerpByte(cb, trailRgb[2], ra);
+      }
 
       // DataTexture flipY=false -> row 0 is -Z (top), matching our UV mapping
       const texIdx = (py * resolution + px) * 4;
-      indexData[texIdx] = pIdx;
-      indexData[texIdx + 1] = sIdx;
+      colorData[texIdx] = cr;
+      colorData[texIdx + 1] = cg;
+      colorData[texIdx + 2] = cb;
+      colorData[texIdx + 3] = roadByte;
+      indexData[texIdx] = layerIdxOf(regionLayer[pIdx]);
+      indexData[texIdx + 1] = layerIdxOf(regionLayer[sIdx]);
       indexData[texIdx + 2] = blendByte;
-      indexData[texIdx + 3] = alphaByte;
+      indexData[texIdx + 3] = roadByte;
 
       if (mapPixels) {
         const cA = regionMapRgb[pIdx];
         const cB = regionMapRgb[sIdx];
-        const aA = regionAccentRgb[pIdx];
-        const bw = sample.blendWeight;
+        const mapAccent = regionAccentRgb[pIdx];
         const acc = (sample.accentNoise - 0.5) * 0.28;
 
         let rr = lerpByte(cA[0], cB[0], bw);
@@ -139,9 +176,9 @@ export function bakeWorldBiomeAssets(
         let bb = lerpByte(cA[2], cB[2], bw);
 
         if (acc > 0) {
-          rr = lerpByte(rr, aA[0], acc);
-          gg = lerpByte(gg, aA[1], acc);
-          bb = lerpByte(bb, aA[2], acc);
+          rr = lerpByte(rr, mapAccent[0], acc);
+          gg = lerpByte(gg, mapAccent[1], acc);
+          bb = lerpByte(bb, mapAccent[2], acc);
         }
 
         // Subtle stipple/foliage dots for hand-painted map feel
@@ -257,14 +294,27 @@ export function bakeWorldBiomeAssets(
   indexWeightTexture.flipY = false;
   indexWeightTexture.needsUpdate = true;
 
+  const colorTexture = new THREE.DataTexture(colorData, resolution, resolution, THREE.RGBAFormat);
+  colorTexture.minFilter = THREE.LinearFilter;
+  colorTexture.magFilter = THREE.LinearFilter;
+  colorTexture.wrapS = THREE.ClampToEdgeWrapping;
+  colorTexture.wrapT = THREE.ClampToEdgeWrapping;
+  colorTexture.colorSpace = THREE.NoColorSpace;
+  colorTexture.generateMipmaps = false;
+  colorTexture.flipY = false;
+  colorTexture.needsUpdate = true;
+
   return {
+    colorTexture,
     indexWeightTexture,
-    paletteTexture,
+    layerSet,
+    trailLayer,
     paintedMapCanvas: mapCanvas,
     worldSpanHalf: spanHalf,
     dispose: () => {
+      colorTexture.dispose();
       indexWeightTexture.dispose();
-      paletteTexture.dispose();
+      layerSet?.dispose();
     },
   };
 }
@@ -272,13 +322,16 @@ export function bakeWorldBiomeAssets(
 let cachedBakedAssets: BakedWorldBiomeAssets | null = null;
 let cachedBakedVersion = -1;
 let cachedBakedHalfSize = -1;
+let cachedBakedRuntimeVersion = -1;
 
 export function getOrBakeWorldBiomeAssets(halfSize: number): BakedWorldBiomeAssets {
   const ver = getLiveWorldRegionsVersion();
   const roundedHalf = Math.round(halfSize);
+  const rtVer = getTerrainRuntimeVersion();
   if (
     cachedBakedAssets &&
     cachedBakedVersion === ver &&
+    cachedBakedRuntimeVersion === rtVer &&
     Math.abs(cachedBakedHalfSize - roundedHalf) < 4
   ) {
     return cachedBakedAssets;
@@ -286,8 +339,9 @@ export function getOrBakeWorldBiomeAssets(halfSize: number): BakedWorldBiomeAsse
   if (cachedBakedAssets) {
     cachedBakedAssets.dispose();
   }
-  cachedBakedAssets = bakeWorldBiomeAssets(getLiveWorldRegions(), roundedHalf, 384);
+  cachedBakedAssets = bakeWorldBiomeAssets(getLiveWorldRegions(), roundedHalf, 448, true);
   cachedBakedVersion = ver;
+  cachedBakedRuntimeVersion = rtVer;
   cachedBakedHalfSize = roundedHalf;
   return cachedBakedAssets;
 }

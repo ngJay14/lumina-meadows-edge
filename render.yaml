@@ -20,6 +20,10 @@ services:
         value: "10"
       - key: MAX_ROOMS
         value: "300"
+      - key: AUTO_SYNC_CONTENT_SNAPSHOT
+        value: "true"
+      - key: CONTENT_SYNC_MODE
+        value: "upsert"
       - key: DATABASE_URL
         sync: false
       - key: ADMIN_USERNAME

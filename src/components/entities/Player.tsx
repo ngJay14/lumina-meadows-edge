@@ -1306,7 +1306,7 @@ export function Player() {
     surfaceOffsetYRef.current = THREE.MathUtils.damp(
       surfaceOffsetYRef.current,
       targetSurfaceOffsetY,
-      16,
+      (curSurface?.elevationY ?? 0) > 0.001 ? 28 : 16,
       dt
     );
 

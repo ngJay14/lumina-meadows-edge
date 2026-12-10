@@ -3,7 +3,6 @@ import {
   Box,
   Copy,
   Crown,
-  Database,
   Download,
   Flame,
   HardDrive,
@@ -56,7 +55,6 @@ import {
   downloadAdminGltfTemplate,
   fetchAdminCreatureAssets,
   getAdminToken,
-  pruneAdminOrphanBlobs,
   saveAdminCreatureAsset,
   uploadAdminCreatureAssetGlb,
 } from '../../net/adminClient';
@@ -565,16 +563,6 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
     pushToast('ok', `Đã xóa "${draft.name.vi}".`);
   };
 
-  const handlePruneOrphans = async () => {
-    const res = await pruneAdminOrphanBlobs();
-    if (res.ok) {
-      if (res.storage) setStorage(res.storage);
-      pushToast('ok', `Đã dọn ${res.deletedCount ?? 0} blob thừa (${formatBytes(res.freedBytes ?? 0)}).`);
-    } else {
-      pushToast('err', res.error || 'Dọn dẹp thất bại.');
-    }
-  };
-
   const handleDownloadTemplate = async (key: string) => {
     const filename = templates[key]?.filename || `lumina_${key}_template.gltf`;
     const ok = await downloadAdminGltfTemplate(key, filename);
@@ -629,16 +617,6 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
             <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
             {storage.totalBlobs} GLB • {formatBytes(storage.totalBytes)}
           </span>
-          {storage.orphanBlobs > 0 && (
-            <button
-              type="button"
-              onClick={handlePruneOrphans}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
-            >
-              <Database className="w-3.5 h-3.5" />
-              Dọn {storage.orphanBlobs} blob thừa
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setShowTemplatesPanel((v) => !v)}

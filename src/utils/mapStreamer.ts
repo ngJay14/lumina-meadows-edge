@@ -17,9 +17,17 @@ import { GraphicsQuality } from './graphicsQuality';
 import {
   canGrowLiveFlowersAt,
   canGrowLiveGrassAt,
+  canPlaceLiveSolidPropAt,
+  getLiveWorldRegions,
   getLiveWorldRegionsVersion,
+  sampleLiveBiomeAt,
   subscribeWorldRegions,
 } from '../data/worldRegionsStore';
+import {
+  FALLBACK_COVER_ID,
+  findTerrainMaterial,
+  TerrainMaterial,
+} from '../../shared/terrainMaterials.mjs';
 
 /**
  * Spatial Chunk Streaming (Lazy Map Loader)
@@ -344,9 +352,26 @@ export function useStreamedChunkKeys(
 // ---------------------------------------------------------------------------
 // Lazy Per-Chunk Grass Buffer Cache (generated ONLY when player visits chunk!)
 // ---------------------------------------------------------------------------
+export const PEBBLE_VARIANTS = 3;
+
+export interface CoverInstanceSet {
+  /** 16 floats per instance */
+  matrices: Float32Array;
+  /** 3 floats per instance (RGB multiplier / colour) */
+  colors: Float32Array;
+  count: number;
+}
+
+export interface GroundCoverGroupBuffer {
+  coverId: string;
+  grass: CoverInstanceSet;
+  pebbles: CoverInstanceSet[];
+}
+
 export interface LazyGrassChunkBuffer {
   key: string;
-  matrices: Float32Array;
+  groups: GroundCoverGroupBuffer[];
+  /** total instances (grass + pebbles) */
   count: number;
   center: [number, number, number];
   radius: number;
@@ -369,6 +394,37 @@ subscribeWorldRegions(() => {
   flowerCacheByWorld.clear();
 });
 
+function hexToRgb01(hex: string): [number, number, number] {
+  const n = parseInt(hex.replace('#', ''), 16);
+  if (!Number.isFinite(n)) return [0.5, 0.5, 0.5];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+interface CoverBuilder {
+  coverId: string;
+  grassM: number[];
+  grassC: number[];
+  pebM: number[][];
+  pebC: number[][];
+  pebbleRgb: [number, number, number];
+  grassDensity: number;
+  grassScaleMin: number;
+  grassScaleMax: number;
+  grassHeightMult: number;
+  pebbleDensity: number;
+  pebMin: number;
+  pebMax: number;
+}
+
+function toSet(m: number[], c: number[]): CoverInstanceSet {
+  return { matrices: new Float32Array(m), colors: new Float32Array(c), count: m.length / 16 };
+}
+
+/**
+ * Builds one streamed chunk of Ground Cover (grass tufts + pebbles) in a single pass.
+ * Per-point cover settings come from the region's `groundCoverId` (Blender .glb or built-in preset);
+ * deterministic per (seed, chunk) so Server/Clients agree and revisits are identical.
+ */
 export function getOrBuildLazyGrassChunk(
   worldKey: string,
   seed: number,
@@ -398,17 +454,55 @@ export function getOrBuildLazyGrassChunk(
   const chunkSeed = ((seed ^ Math.imul(cx + 1024, 374761393) ^ Math.imul(cz + 1024, 668265263)) >>> 0) || 1;
   const rng = createRng(chunkSeed);
 
-  // Target blades per 24x24m chunk (~460 at full density, scaled by Eco/Balanced/High)
-  const targetAttempts = Math.max(80, Math.round(460 * densityScale));
   const minX = Math.max(-halfSize + 1.5, cx * MAP_CHUNK_SIZE);
   const maxX = Math.min(halfSize - 1.5, (cx + 1) * MAP_CHUNK_SIZE);
   const minZ = Math.max(-halfSize + 1.5, cz * MAP_CHUNK_SIZE);
   const maxZ = Math.min(halfSize - 1.5, (cz + 1) * MAP_CHUNK_SIZE);
 
-  const rawMats: number[] = [];
+  const materials = getLiveWorldRegions().terrainMaterials as TerrainMaterial[];
+  const builders = new Map<string, CoverBuilder>();
+  const builderAt = (x: number, z: number): CoverBuilder | null => {
+    const region = sampleLiveBiomeAt(x, z).primaryRegion;
+    if (!region.groundCoverId) return null;
+    const id = region.groundCoverId;
+    let b = builders.get(id);
+    if (!b) {
+      const mat =
+        findTerrainMaterial(materials, id, 'GROUND_COVER') ||
+        findTerrainMaterial(materials, FALLBACK_COVER_ID, 'GROUND_COVER');
+      const p = mat?.params || {};
+      const gMin = p.grassScaleMin ?? 0.72;
+      const gMax = Math.max(gMin, p.grassScaleMax ?? 1.3);
+      b = {
+        coverId: mat?.id || id,
+        grassM: [],
+        grassC: [],
+        pebM: Array.from({ length: PEBBLE_VARIANTS }, () => []),
+        pebC: Array.from({ length: PEBBLE_VARIANTS }, () => []),
+        pebbleRgb: hexToRgb01(mat?.accentColor || '#8a8f86'),
+        grassDensity: p.grassDensity ?? 1,
+        grassScaleMin: gMin,
+        grassScaleMax: gMax,
+        grassHeightMult: p.grassHeightMult ?? 1.0,
+        pebbleDensity: p.pebbleDensity ?? 0.25,
+        pebMin: p.pebbleScaleMin ?? 0.07,
+        pebMax: Math.max(p.pebbleScaleMin ?? 0.07, p.pebbleScaleMax ?? 0.19),
+      };
+      builders.set(id, b);
+    }
+    return b;
+  };
+
   if (maxX > minX && maxZ > minZ) {
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < targetAttempts; i++) {
+    const pushMat = (arr: number[]) => {
+      dummy.updateMatrix();
+      for (let k = 0; k < 16; k++) arr.push(dummy.matrix.elements[k]);
+    };
+
+    // --- Grass tufts (one attempt budget per chunk, scaled by quality) ---
+    const grassAttempts = Math.max(80, Math.round(460 * densityScale));
+    for (let i = 0; i < grassAttempts; i++) {
       const x = minX + rng() * (maxX - minX);
       const z = minZ + rng() * (maxZ - minZ);
 
@@ -419,22 +513,66 @@ export function getOrBuildLazyGrassChunk(
       if (Math.hypot(x - START_CHEST_POS[0], z - START_CHEST_POS[2]) < 1.9) continue;
       if (Math.hypot(x - SIGNPOST_POS[0], z - SIGNPOST_POS[2]) < 1.5) continue;
 
-      const scale = 0.72 + rng() * 0.58;
-      dummy.position.set(x, 0, z);
-      dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-      dummy.scale.set(scale, scale * (0.85 + rng() * 0.35), scale);
-      dummy.updateMatrix();
-      for (let k = 0; k < 16; k++) {
-        rawMats.push(dummy.matrix.elements[k]);
+      const b = builderAt(x, z);
+      if (!b) continue;
+      const gd = b.grassDensity;
+      const roll = rng();
+      if (roll > Math.min(1, gd)) continue;
+      const copies = gd > 1 && rng() < gd - 1 ? 2 : 1;
+      for (let c = 0; c < copies; c++) {
+        const scale = b.grassScaleMin + rng() * (b.grassScaleMax - b.grassScaleMin);
+        dummy.position.set(x + (c > 0 ? (rng() - 0.5) * 0.7 : 0), 0, z + (c > 0 ? (rng() - 0.5) * 0.7 : 0));
+        dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+        dummy.scale.set(scale, scale * b.grassHeightMult * (0.85 + rng() * 0.35), scale);
+        pushMat(b.grassM);
+        const j = 0.88 + rng() * 0.24;
+        b.grassC.push(j, j, j);
+      }
+    }
+
+    // --- Pebbles (allowed on banks/shore, never on trails / water / shrine) ---
+    const pebbleAttempts = Math.max(24, Math.round(120 * densityScale));
+    for (let i = 0; i < pebbleAttempts; i++) {
+      const x = minX + rng() * (maxX - minX);
+      const z = minZ + rng() * (maxZ - minZ);
+      if (isOnRoad(x, z, 0.2)) continue;
+      if (isInShrine(x, z, 0.6)) continue;
+      if (Math.hypot(x, z - 28) < 3.2) continue;
+      if (!canPlaceLiveSolidPropAt(x, z, 0.15)) continue;
+      const b = builderAt(x, z);
+      if (!b) continue;
+      const pd = b.pebbleDensity;
+      if (rng() > Math.min(1, pd)) continue;
+      const copies = pd > 1 && rng() < pd - 1 ? 3 : rng() < 0.35 ? 2 : 1; // pebbles cluster
+      for (let c = 0; c < copies; c++) {
+        const v = Math.min(PEBBLE_VARIANTS - 1, Math.floor(rng() * PEBBLE_VARIANTS));
+        const size = b.pebMin + rng() * (b.pebMax - b.pebMin);
+        dummy.position.set(x + (rng() - 0.5) * 0.9, -0.015, z + (rng() - 0.5) * 0.9);
+        dummy.rotation.set((rng() - 0.5) * 0.25, rng() * Math.PI * 2, (rng() - 0.5) * 0.25);
+        dummy.scale.set(size, size * (0.7 + rng() * 0.5), size * (0.8 + rng() * 0.4));
+        pushMat(b.pebM[v]);
+        const j = 0.78 + rng() * 0.44;
+        b.pebC[v].push(b.pebbleRgb[0] * j, b.pebbleRgb[1] * j, b.pebbleRgb[2] * j);
       }
     }
   }
 
+  const groups: GroundCoverGroupBuffer[] = [];
+  let total = 0;
+  builders.forEach((b) => {
+    const grass = toSet(b.grassM, b.grassC);
+    const pebbles = b.pebM.map((m, i) => toSet(m, b.pebC[i]));
+    const n = grass.count + pebbles.reduce((a, p) => a + p.count, 0);
+    if (n === 0) return;
+    total += n;
+    groups.push({ coverId: b.coverId, grass, pebbles });
+  });
+
   const [centerX, centerZ] = getChunkCenter(cx, cz);
   const built: LazyGrassChunkBuffer = {
     key: chunkKey,
-    matrices: new Float32Array(rawMats),
-    count: rawMats.length / 16,
+    groups,
+    count: total,
     center: [centerX, 0.5, centerZ],
     radius: MAP_CHUNK_SIZE * 0.78,
   };

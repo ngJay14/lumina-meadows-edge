@@ -475,23 +475,13 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
           )}
         </div>
 
-        {/* Compact DB Storage Footer */}
+        {/* Compact DB Storage Footer (cleanup moved to dedicated Kho Lưu Trữ tab) */}
         <div className="pt-2 border-t border-stone-800 flex items-center justify-between gap-2 text-[11px]">
           <div className="flex items-center gap-1.5 min-w-0">
             <HardDrive className="w-3.5 h-3.5 text-purple-300 shrink-0" />
             <span className="font-mono font-bold text-amber-200 truncate">{formatBytes(stats.totalBytes)}</span>
             <span className="text-[10px] text-stone-500 shrink-0">({stats.activeCount}/{stats.totalVersions})</span>
           </div>
-          <button
-            type="button"
-            disabled={busy || stats.inactiveBytes === 0}
-            onClick={() => void handlePruneInactive(false)}
-            title={`Dọn toàn bộ bản cũ (${formatBytes(stats.inactiveBytes)})`}
-            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900/80 border border-rose-500/50 text-[10px] font-bold text-rose-200 transition disabled:opacity-40"
-          >
-            <Trash2 className="w-3 h-3" />
-            Dọn ({formatBytes(stats.inactiveBytes)})
-          </button>
         </div>
       </aside>
 

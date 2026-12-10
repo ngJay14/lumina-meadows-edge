@@ -46,6 +46,8 @@ import {
   loginAdmin,
   loginUser,
   logoutSession,
+  deleteAssetBlobBySha256,
+  listAssetBlobsWithUsage,
   pruneOrphanAssetBlobs,
   queueChatLog,
   recordCompletedMatch,
@@ -68,6 +70,8 @@ import { DEFAULT_WORLD_REGIONS_CONFIG } from '../shared/worldRegions.mjs';
 import { MAX_MAP_ASSET_GLB_BYTES } from '../shared/mapAssetTypes.mjs';
 import { MAX_GLB_UPLOAD_BYTES } from './assetCatalog.mjs';
 import { GLTF_TEMPLATE_PRESETS, generateGltfTemplate } from './gltfTemplateGenerator.mjs';
+import { inspectTerrainGlbBuffer } from './glbInspector.mjs';
+import { TERRAIN_MATERIAL_KINDS } from '../shared/terrainMaterials.mjs';
 import { RoomSimulation } from './roomSim.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1339,6 +1343,30 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/admin/terrain-materials/upload-glb' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const kind = String(req.headers['x-terrain-kind'] || '').toUpperCase();
+        if (!TERRAIN_MATERIAL_KINDS.includes(kind)) {
+          sendHttpJson(res, 400, { ok: false, error: 'Thiếu hoặc sai header X-Terrain-Kind.' });
+          return;
+        }
+        const buffer = await readRawBody(req, MAX_MAP_ASSET_GLB_BYTES + 1024);
+        const inspected = inspectTerrainGlbBuffer(buffer, kind);
+        if (!inspected.ok) {
+          sendHttpJson(res, 400, inspected);
+          return;
+        }
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'terrain.glb'));
+        const stored = await storeMapAssetGlbBlob(buffer, rawName);
+        sendHttpJson(res, stored.ok ? 200 : 400, stored.ok ? { ...stored, terrain: inspected.info } : stored);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
     if (pathname === '/api/admin/map-assets/upload-glb' && req.method === 'POST') {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
@@ -1543,12 +1571,47 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/admin/blobs' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const [blobList, skins] = await Promise.all([
+        listAssetBlobsWithUsage(),
+        adminListAssetSkins(),
+      ]);
+      sendHttpJson(res, blobList.ok ? 200 : 500, {
+        ...blobList,
+        skinStats: skins?.stats || null,
+        skinCatalog: skins?.catalog || [],
+        skinVersionsByAsset: skins?.versionsByAsset || {},
+      });
+      return;
+    }
+
+    const adminBlobShaMatch = pathname.match(/^\/api\/admin\/blobs\/([a-f0-9]{64})$/);
+    if (adminBlobShaMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await deleteAssetBlobBySha256(adminBlobShaMatch[1]);
+      const refreshed = await listAssetBlobsWithUsage();
+      sendHttpJson(res, result.ok ? 200 : 400, {
+        ...result,
+        storage: refreshed.storage,
+        blobs: refreshed.blobs,
+      });
+      return;
+    }
+
     if (pathname === '/api/admin/blobs/prune' && req.method === 'POST') {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
+      await readJsonBody(req).catch(() => ({}));
       const result = await pruneOrphanAssetBlobs();
-      const storage = await getMapAssetStorageStats();
-      sendHttpJson(res, result.ok ? 200 : 500, { ...result, storage });
+      const refreshed = await listAssetBlobsWithUsage();
+      sendHttpJson(res, result.ok ? 200 : 500, {
+        ...result,
+        storage: refreshed.storage,
+        blobs: refreshed.blobs,
+      });
       return;
     }
 

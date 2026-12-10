@@ -10,6 +10,8 @@ import {
   PLAYER_EFFECT_PRESETS,
 } from '../shared/mapAssetTypes.mjs';
 
+import zlib from 'node:zlib';
+
 function packFloat32(arr) {
   const buf = Buffer.alloc(arr.length * 4);
   for (let i = 0; i < arr.length; i++) {
@@ -100,7 +102,7 @@ class GltfBuilder {
 
   addFloatAccessor(arr, type, min = undefined, max = undefined, target = undefined) {
     const bv = this.addBufferView(packFloat32(arr), target);
-    const compPerElem = type === 'SCALAR' ? 1 : type === 'VEC3' ? 3 : 4;
+    const compPerElem = type === 'SCALAR' ? 1 : type === 'VEC2' ? 2 : type === 'VEC3' ? 3 : 4;
     const acc = {
       bufferView: bv,
       componentType: 5126, // FLOAT
@@ -129,12 +131,15 @@ class GltfBuilder {
   addMesh(geo, materialIndex, name) {
     const posAcc = this.addFloatAccessor(geo.positions, 'VEC3', geo.minPos, geo.maxPos, 34962);
     const normAcc = this.addFloatAccessor(geo.normals, 'VEC3', undefined, undefined, 34962);
+    const uvAcc = geo.uvs ? this.addFloatAccessor(geo.uvs, 'VEC2', undefined, undefined, 34962) : null;
     const idxAcc = this.addIndexAccessor(geo.indices);
+    const attributes = { POSITION: posAcc, NORMAL: normAcc };
+    if (uvAcc !== null) attributes.TEXCOORD_0 = uvAcc;
     return {
       name,
       primitives: [
         {
-          attributes: { POSITION: posAcc, NORMAL: normAcc },
+          attributes,
           indices: idxAcc,
           material: materialIndex,
         },
@@ -151,7 +156,456 @@ class GltfBuilder {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Terrain Material templates (GROUND / TRAIL / WATER / BRIDGE / GROUND_COVER)
+// ---------------------------------------------------------------------------
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+
+/** Seamlessly tileable value-noise RGB PNG (size x size) tinted around `rgb` (0..255). */
+function buildTileablePng(size, rgb, contrast = 0.18) {
+  const lattice = 8;
+  const grid = [];
+  let seed = 1337;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < lattice * lattice; i++) grid.push(rnd());
+  const g = (x, y) => grid[(((y % lattice) + lattice) % lattice) * lattice + (((x % lattice) + lattice) % lattice)];
+  const sm = (t) => t * t * (3 - 2 * t);
+  const noise = (u, v, freq) => {
+    const x = u * lattice * freq;
+    const y = v * lattice * freq;
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const fx = sm(x - x0);
+    const fy = sm(y - y0);
+    const top = g(x0, y0) * (1 - fx) + g(x0 + 1, y0) * fx;
+    const bot = g(x0, y0 + 1) * (1 - fx) + g(x0 + 1, y0 + 1) * fx;
+    return top * (1 - fy) + bot * fy;
+  };
+  const raw = Buffer.alloc((size * 3 + 1) * size);
+  let o = 0;
+  for (let y = 0; y < size; y++) {
+    raw[o++] = 0;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const v = y / size;
+      const n = noise(u, v, 1) * 0.55 + noise(u, v, 2) * 0.3 + noise(u, v, 4) * 0.15;
+      const k = 1 + (n - 0.5) * 2 * contrast;
+      raw[o++] = Math.max(0, Math.min(255, Math.round(rgb[0] * k)));
+      raw[o++] = Math.max(0, Math.min(255, Math.round(rgb[1] * k)));
+      raw[o++] = Math.max(0, Math.min(255, Math.round(rgb[2] * k)));
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function buildTileGeometry(half) {
+  return {
+    positions: [-half, 0, half, half, 0, half, half, 0, -half, -half, 0, -half],
+    normals: [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0],
+    uvs: [0, 1, 1, 1, 1, 0, 0, 0],
+    indices: [0, 1, 2, 0, 2, 3],
+    minPos: [-half, 0, -half],
+    maxPos: [half, 0, half],
+  };
+}
+
+/** Flat-shaded mesh from triangles [[ax,ay,az,bx,by,bz,cx,cy,cz], ...] */
+function buildFlatTriGeometry(tris) {
+  const positions = [];
+  const normals = [];
+  const indices = [];
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  tris.forEach((t, i) => {
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = t;
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    for (let k = 0; k < 3; k++) {
+      const px = t[k * 3], py = t[k * 3 + 1], pz = t[k * 3 + 2];
+      positions.push(px, py, pz);
+      normals.push(nx, ny, nz);
+      min[0] = Math.min(min[0], px); min[1] = Math.min(min[1], py); min[2] = Math.min(min[2], pz);
+      max[0] = Math.max(max[0], px); max[1] = Math.max(max[1], py); max[2] = Math.max(max[2], pz);
+    }
+    indices.push(i * 3, i * 3 + 1, i * 3 + 2);
+  });
+  return { positions, normals, indices, minPos: min, maxPos: max };
+}
+
+function buildPebbleGeometry(rx, ry, rz) {
+  // Low-poly squashed octahedron-ish pebble (8 tris), Y=0 on the ground.
+  const top = [0, ry * 2, 0];
+  const bot = [0, 0, 0];
+  const ring = [
+    [rx, ry, 0],
+    [0, ry * 1.1, rz],
+    [-rx, ry, 0],
+    [0, ry * 0.9, -rz],
+  ];
+  const tris = [];
+  for (let i = 0; i < 4; i++) {
+    const a = ring[i];
+    const c = ring[(i + 1) % 4];
+    tris.push([...top, ...c, ...a]);
+    tris.push([...bot, ...a, ...c]);
+  }
+  return buildFlatTriGeometry(tris);
+}
+
+function buildGrassTuftGeometry() {
+  const tris = [];
+  const blade = (angle, w, h) => {
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const p = (x, y, z) => [x * c - z * s, y, x * s + z * c];
+    const a = p(-w / 2, 0, 0);
+    const b = p(w / 2, 0, 0);
+    const t = p(0, h, 0.06);
+    tris.push([...a, ...b, ...t]);
+    tris.push([...b, ...a, ...t]);
+  };
+  blade(0, 0.14, 0.68);
+  blade(1.08, 0.13, 0.56);
+  blade(2.15, 0.12, 0.62);
+  return buildFlatTriGeometry(tris);
+}
+
+const TERRAIN_DOC = {
+  GROUND: {
+    vi: 'Tile phẳng 4x4m, UV 0-1 phải TILEABLE (lặp liền mạch). Giữ tên material "Lumina_Ground". Engine lấy baseColorTexture (hoặc baseColorFactor) làm chi tiết nền; mesh chỉ để xem trước. Xuất .glb (≤5MB, texture 512x512 khuyến nghị).',
+    en: 'Flat 4x4m tile, UVs 0-1 must be TILEABLE (seamless). Keep material name "Lumina_Ground". The engine reads baseColorTexture (or baseColorFactor) as ground detail; the mesh is preview-only. Export .glb (<=5MB, 512x512 textures recommended).',
+  },
+  TRAIL: {
+    vi: 'Tile đường mòn 4x4m tileable, material "Lumina_Trail". Engine dùng làm nền đường mòn và feather viền vào nền đất kế bên.',
+    en: 'Seamless 4x4m trail tile, material "Lumina_Trail". Used for trails/roads with a feathered edge into the neighbouring ground.',
+  },
+  WATER: {
+    vi: 'Material "Lumina_Water": baseColorFactor = màu nước. Chỉnh thông số trong extras.luminaWater (flowSpeed, waveScale, shimmerStrength, foamWidth, opacity). Không cần animation — engine tự tạo sóng.',
+    en: 'Material "Lumina_Water": baseColorFactor = water colour. Tune extras.luminaWater (flowSpeed, waveScale, shimmerStrength, foamWidth, opacity). No animation needed — the engine animates waves procedurally.',
+  },
+  BANK: {
+    vi: 'Tile bờ sông/hồ 4x4m tileable, material "Lumina_Bank". Engine tự làm mờ viền (feather) vào nền đất và trải dọc 2 bên bờ sông hoặc viền hồ.',
+    en: 'Seamless 4x4m riverbank/shore tile, material "Lumina_Bank". The engine feathers the edges into neighbouring terrain along rivers and lakes.',
+  },
+  BRIDGE: {
+    vi: 'Cầu chuẩn theo module, trục dọc cầu = +X, 1 unit = 1m, mặt ván cầu Y=0.34 (dày 0.26, tâm Y=0.21), 2 dốc lên xuống Ramp_A/Ramp_B dài 1.8m nối thẳng từ Y=0.34 xuống Y=0. Bắt buộc node "Deck"; tuỳ chọn "Ramp_A/B", "Curb_*", "Rail_*", "Post_*". Khuyến nghị gắn UV + texture ván gỗ/đá tileable. Collider rào chắn do Rapier tự sinh an toàn.',
+    en: 'Canonical modular bridge, axis = +X, 1 unit = 1m, deck top Y=0.34, approach ramps Ramp_A/Ramp_B length 1.8m sloping from Y=0.34 down to Y=0. Required node "Deck"; optional "Ramp_A/B", "Curb_*", "Rail_*", "Post_*". Include UVs + tileable plank/stone texture. Guardrail colliders remain engine-generated Rapier boxes.',
+  },
+  GROUND_COVER: {
+    vi: 'Mesh cỏ đung đưa "Grass_*" (cao ~0.6m, gốc Y=0) và đá cuội "Pebble_*" (~0.1-0.3m). Engine rải InstancedMesh theo chunk, 0 collider, tự gắn Vertex Shader gió + rẽ cỏ. Tuỳ chỉnh thông số & animation trong extras.luminaGroundCover (swayPreset: BREEZE/WINDY/WAVE_FIELD/PULSE/NONE, windSpeed, windStrength, gustStrength, windDirectionDeg, playerBendRadius, playerBendStrength, grassScaleMin/Max, grassHeightMult, grassTipColor).',
+    en: 'Swaying grass mesh "Grass_*" (~0.6m tall, base at Y=0) and pebbles "Pebble_*" (~0.1-0.3m). Instanced per chunk with 0 colliders and vertex-shader wind/bend animation. Configure parameters in extras.luminaGroundCover.',
+  },
+};
+
+function generateTerrainTemplate(key) {
+  const kind = {
+    terrain_ground: 'GROUND',
+    terrain_trail: 'TRAIL',
+    terrain_water: 'WATER',
+    terrain_bank: 'BANK',
+    terrain_bridge: 'BRIDGE',
+    terrain_ground_cover: 'GROUND_COVER',
+  }[key];
+  const b = new GltfBuilder();
+  const extrasBase = {
+    luminaTerrainMaterial: {
+      kind,
+      name: { vi: 'Vật liệu của tôi', en: 'My Material' },
+      tileSizeM: 4,
+      doc: TERRAIN_DOC[kind],
+    },
+  };
+  let materials;
+  let meshes;
+  let nodes;
+  let extras = extrasBase;
+  let images;
+  let textures;
+  let samplers;
+
+  if (kind === 'GROUND' || kind === 'TRAIL' || kind === 'BANK') {
+    const isTrail = kind === 'TRAIL';
+    const isBank = kind === 'BANK';
+    const rgb = isBank ? [191, 169, 130] : isTrail ? [194, 158, 110] : [86, 134, 76];
+    const png = buildTileablePng(128, rgb, isBank ? 0.24 : 0.22);
+    images = [{ uri: `data:image/png;base64,${png.toString('base64')}`, name: 'tile_albedo' }];
+    samplers = [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }];
+    textures = [{ sampler: 0, source: 0 }];
+    materials = [
+      {
+        name: isBank ? 'Lumina_Bank' : isTrail ? 'Lumina_Trail' : 'Lumina_Ground',
+        pbrMetallicRoughness: {
+          baseColorFactor: [1, 1, 1, 1],
+          baseColorTexture: { index: 0 },
+          metallicFactor: 0,
+          roughnessFactor: 0.95,
+        },
+      },
+    ];
+    meshes = [b.addMesh(buildTileGeometry(2), 0, 'Tile_Mesh')];
+    nodes = [
+      { name: 'TerrainRoot', children: [1], extras },
+      { name: 'Tile', mesh: 0 },
+    ];
+  } else if (kind === 'WATER') {
+    materials = [
+      {
+        name: 'Lumina_Water',
+        alphaMode: 'BLEND',
+        pbrMetallicRoughness: { baseColorFactor: [0.17, 0.42, 0.69, 0.85], metallicFactor: 0, roughnessFactor: 0.15 },
+      },
+    ];
+    meshes = [b.addMesh(buildTileGeometry(2), 0, 'Water_Mesh')];
+    extras = {
+      ...extrasBase,
+      luminaWater: { flowSpeed: 0.95, waveScale: 1.15, shimmerStrength: 0.55, foamWidth: 0.12, opacity: 0.85 },
+    };
+    nodes = [
+      { name: 'TerrainRoot', children: [1], extras },
+      { name: 'Tile', mesh: 0 },
+    ];
+  } else if (kind === 'BRIDGE') {
+    const plankPng = buildTileablePng(128, [142, 92, 52], 0.24);
+    images = [{ uri: `data:image/png;base64,${plankPng.toString('base64')}`, name: 'bridge_deck_albedo' }];
+    samplers = [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }];
+    textures = [{ sampler: 0, source: 0 }];
+    materials = [
+      {
+        name: 'Mat_Bridge_Deck',
+        pbrMetallicRoughness: {
+          baseColorFactor: [1, 1, 1, 1],
+          baseColorTexture: { index: 0 },
+          metallicFactor: 0,
+          roughnessFactor: 0.86,
+        },
+      },
+      {
+        name: 'Mat_Bridge_Rail',
+        pbrMetallicRoughness: { baseColorFactor: [0.38, 0.23, 0.12, 1], metallicFactor: 0, roughnessFactor: 0.88 },
+      },
+      {
+        name: 'Mat_Bridge_Post',
+        pbrMetallicRoughness: { baseColorFactor: [0.56, 0.59, 0.63, 1], metallicFactor: 0, roughnessFactor: 0.9 },
+      },
+    ];
+    const addBoxUvs = (geo, uScale = 1, vScale = 1) => ({
+      ...geo,
+      uvs: [
+        0, 0, uScale, 0, uScale, vScale, 0, vScale,
+        0, 0, uScale, 0, uScale, vScale, 0, vScale,
+        0, 0, uScale, 0, uScale, vScale, 0, vScale,
+        0, 0, uScale, 0, uScale, vScale, 0, vScale,
+        0, 0, uScale, 0, uScale, vScale, 0, vScale,
+        0, 0, uScale, 0, uScale, vScale, 0, vScale,
+      ],
+    });
+    // Wedge ramp: x in [0..rampL], y=0.34 at x=0 sloping linearly to y=0.0 at x=rampL (dir = +1 or -1)
+    const buildRampWedge = (dir, rampL, halfW, topY) => {
+      const x0 = 0;
+      const x1 = dir * rampL;
+      const tris = [];
+      const quad = (a, b2, c, d) => {
+        tris.push([...a, ...b2, ...c], [...a, ...c, ...d]);
+      };
+      if (dir > 0) {
+        // Top sloped surface (+Y normal)
+        quad([x0, topY, -halfW], [x0, topY, halfW], [x1, 0, halfW], [x1, 0, -halfW]);
+        // Sides
+        tris.push([x0, 0, halfW, x1, 0, halfW, x0, topY, halfW]);
+        tris.push([x0, 0, -halfW, x0, topY, -halfW, x1, 0, -halfW]);
+      } else {
+        quad([x1, 0, -halfW], [x1, 0, halfW], [x0, topY, halfW], [x0, topY, -halfW]);
+        tris.push([x0, 0, halfW, x0, topY, halfW, x1, 0, halfW]);
+        tris.push([x0, 0, -halfW, x1, 0, -halfW, x0, topY, -halfW]);
+      }
+      const g = buildFlatTriGeometry(tris);
+      const uvs = [];
+      for (let i = 0; i < g.positions.length; i += 3) {
+        uvs.push(g.positions[i] * 0.5, g.positions[i + 2] * 0.5);
+      }
+      return { ...g, uvs };
+    };
+    const halfDeck = 6;
+    const rampL = 1.8;
+    const halfW = 3.2;
+    meshes = [
+      b.addMesh(addBoxUvs(buildBoxGeometry(halfDeck, 0.08, 0.34, halfW), 4, 2), 0, 'Deck_Mesh'),
+      b.addMesh(buildRampWedge(1, rampL, halfW - 0.04, 0.34), 0, 'Ramp_PosX_Mesh'),
+      b.addMesh(buildRampWedge(-1, rampL, halfW - 0.04, 0.34), 0, 'Ramp_NegX_Mesh'),
+      b.addMesh(addBoxUvs(buildBoxGeometry(halfDeck, 0.34, 0.44, 0.14), 4, 1), 1, 'Curb_Mesh'),
+      b.addMesh(addBoxUvs(buildBoxGeometry(halfDeck, 0, 0.14, 0.1), 4, 1), 1, 'Rail_Mesh'),
+      b.addMesh(addBoxUvs(buildBoxGeometry(0.18, 0, 1.05, 0.18), 1, 1), 2, 'Post_Mesh'),
+    ];
+    nodes = [
+      { name: 'BridgeRoot', children: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], extras },
+      { name: 'Deck', mesh: 0 },
+      { name: 'Ramp_A', mesh: 1, translation: [halfDeck, 0, 0] },
+      { name: 'Ramp_B', mesh: 2, translation: [-halfDeck, 0, 0] },
+      { name: 'Curb_L', mesh: 3, translation: [0, 0, halfW - 0.14] },
+      { name: 'Curb_R', mesh: 3, translation: [0, 0, -(halfW - 0.14)] },
+      { name: 'Rail_L', mesh: 4, translation: [0, 0.92, halfW - 0.16] },
+      { name: 'Rail_R', mesh: 4, translation: [0, 0.92, -(halfW - 0.16)] },
+      { name: 'Post_1', mesh: 5, translation: [halfDeck - 0.3, 0.15, halfW - 0.16] },
+      { name: 'Post_2', mesh: 5, translation: [halfDeck - 0.3, 0.15, -(halfW - 0.16)] },
+      { name: 'Post_3', mesh: 5, translation: [0, 0.15, halfW - 0.16] },
+      { name: 'Post_4', mesh: 5, translation: [0, 0.15, -(halfW - 0.16)] },
+      { name: 'Post_5', mesh: 5, translation: [-(halfDeck - 0.3), 0.15, halfW - 0.16] },
+      { name: 'Post_6', mesh: 5, translation: [-(halfDeck - 0.3), 0.15, -(halfW - 0.16)] },
+      { name: 'Bridge_End_A', translation: [-(halfDeck + rampL), 0, 0] },
+      { name: 'Bridge_End_B', translation: [halfDeck + rampL, 0, 0] },
+    ];
+  } else {
+    materials = [
+      { name: 'Mat_Grass', pbrMetallicRoughness: { baseColorFactor: [0.37, 0.59, 0.3, 1], metallicFactor: 0, roughnessFactor: 0.9 }, doubleSided: true },
+      { name: 'Mat_Pebble', pbrMetallicRoughness: { baseColorFactor: [0.54, 0.56, 0.53, 1], metallicFactor: 0, roughnessFactor: 0.92 } },
+    ];
+    meshes = [
+      b.addMesh(buildGrassTuftGeometry(), 0, 'Grass_Tuft_Mesh'),
+      b.addMesh(buildPebbleGeometry(0.5, 0.28, 0.4), 1, 'Pebble_A_Mesh'),
+      b.addMesh(buildPebbleGeometry(0.36, 0.34, 0.5), 1, 'Pebble_B_Mesh'),
+    ];
+    extras = {
+      ...extrasBase,
+      luminaGroundCover: {
+        grassDensity: 1.0,
+        grassScaleMin: 0.72,
+        grassScaleMax: 1.3,
+        grassHeightMult: 1.0,
+        grassTipColor: '#98db5c',
+        swayPreset: 'BREEZE',
+        windSpeed: 2.0,
+        windStrength: 0.18,
+        gustStrength: 0.06,
+        windDirectionDeg: 35,
+        playerBendRadius: 1.5,
+        playerBendStrength: 0.72,
+        pebbleDensity: 0.4,
+        pebbleScaleMin: 0.08,
+        pebbleScaleMax: 0.22,
+      },
+    };
+    nodes = [
+      { name: 'CoverRoot', children: [1, 2, 3], extras },
+      { name: 'Grass_Tuft_A', mesh: 0 },
+      { name: 'Pebble_A', mesh: 1, translation: [1.2, 0, 0] },
+      { name: 'Pebble_B', mesh: 2, translation: [2.0, 0, 0] },
+    ];
+  }
+
+  const bufferInfo = b.toBase64Uri();
+  const gltfDoc = {
+    asset: {
+      version: '2.0',
+      generator: 'Lumina TerrainRig Template Generator v1.0',
+      copyright: "Lumina: Meadow's Edge (1 unit = 1m, +Y up, Y = 0 ground)",
+      extras,
+    },
+    scene: 0,
+    scenes: [{ name: 'Lumina_Terrain_Template', nodes: [0] }],
+    nodes,
+    meshes,
+    materials,
+    buffers: [bufferInfo],
+    bufferViews: b.bufferViews,
+    accessors: b.accessors,
+  };
+  if (images) {
+    gltfDoc.images = images;
+    gltfDoc.textures = textures;
+    gltfDoc.samplers = samplers;
+  }
+  return { filename: GLTF_TEMPLATE_PRESETS[key].filename, json: JSON.stringify(gltfDoc, null, 2) };
+}
+
 export const GLTF_TEMPLATE_PRESETS = {
+  terrain_ground: {
+    filename: 'lumina_terrain_ground_template.gltf',
+    label: { vi: 'Mẫu Nền Đất (TerrainRig — Ground Tile)', en: 'Ground Material Template (Tileable)' },
+    desc: {
+      vi: 'Tile 4x4m tileable kèm texture mẫu, material "Lumina_Ground". Thay texture trong Blender rồi xuất .glb.',
+      en: 'Tileable 4x4m tile with a sample texture and material "Lumina_Ground". Swap the texture in Blender and export .glb.',
+    },
+  },
+  terrain_trail: {
+    filename: 'lumina_terrain_trail_template.gltf',
+    label: { vi: 'Mẫu Đường Mòn (TerrainRig — Trail Tile)', en: 'Trail Material Template (Tileable)' },
+    desc: {
+      vi: 'Tile đường mòn tileable, material "Lumina_Trail".',
+      en: 'Tileable trail tile, material "Lumina_Trail".',
+    },
+  },
+  terrain_water: {
+    filename: 'lumina_terrain_water_template.gltf',
+    label: { vi: 'Mẫu Mặt Nước (TerrainRig — Water)', en: 'Water Material Template' },
+    desc: {
+      vi: 'Material "Lumina_Water" + extras.luminaWater (flowSpeed, waveScale, shimmerStrength, foamWidth, opacity).',
+      en: 'Material "Lumina_Water" + extras.luminaWater (flowSpeed, waveScale, shimmerStrength, foamWidth, opacity).',
+    },
+  },
+  terrain_bank: {
+    filename: 'lumina_terrain_bank_template.gltf',
+    label: { vi: 'Mẫu Bờ Sông & Hồ (TerrainRig — Bank Tile)', en: 'Riverbank & Shoreline Template (Tileable)' },
+    desc: {
+      vi: 'Tile 4x4m tileable, material "Lumina_Bank" kèm texture cát/sỏi mẫu. Tự làm mờ viền dọc sông & hồ.',
+      en: 'Tileable 4x4m tile, material "Lumina_Bank" with sample shore texture. Auto-feathered along rivers & lakes.',
+    },
+  },
+  terrain_bridge: {
+    filename: 'lumina_terrain_bridge_template.gltf',
+    label: { vi: 'Mẫu Cầu (TerrainRig — Bridge Module)', en: 'Bridge Module Template' },
+    desc: {
+      vi: 'Deck, Rail_L/R, Post_1..4, socket Bridge_End_A/B. Trục cầu = +X, 1 unit = 1m.',
+      en: 'Deck, Rail_L/R, Post_1..4, Bridge_End_A/B sockets. Bridge axis = +X, 1 unit = 1m.',
+    },
+  },
+  terrain_ground_cover: {
+    filename: 'lumina_terrain_ground_cover_template.gltf',
+    label: { vi: 'Mẫu Cỏ & Đá Cuội (TerrainRig — Ground Cover)', en: 'Grass & Pebble Ground-Cover Template' },
+    desc: {
+      vi: 'Grass_Tuft_A, Pebble_A, Pebble_B (low-poly) + extras.luminaGroundCover (mật độ, kích thước).',
+      en: 'Grass_Tuft_A, Pebble_A, Pebble_B (low-poly) + extras.luminaGroundCover (density, size).',
+    },
+  },
   prop_static: {
     filename: 'lumina_prop_static_template.gltf',
     label: { vi: 'Mẫu Vật Thể Tĩnh / Cây Cối (Prop Static)', en: 'Static / Foliage Prop Template' },
@@ -220,6 +674,7 @@ export const GLTF_TEMPLATE_PRESETS = {
 
 export function generateGltfTemplate(presetKey) {
   const key = presetKey in GLTF_TEMPLATE_PRESETS ? presetKey : 'prop_interactive';
+  if (key.startsWith('terrain_')) return generateTerrainTemplate(key);
   const b = new GltfBuilder();
 
   if (key === 'creature_melee' || key === 'creature_ranged' || key === 'boss_titan') {

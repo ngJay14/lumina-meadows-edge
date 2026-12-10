@@ -2,6 +2,48 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.9.0] - 2026-12-11
+
+### Added
+- **Content-as-Code Snapshot & Production Auto-Sync (`server/contentSnapshot.mjs`, `scripts/content-sync.mjs`, `server/migrations/0007_content_sync_state.sql`, `server/db.mjs`, `render.yaml`, `.github/workflows/ci-cd.yml`)**: Added deterministic export (`npm run content:export`), integrity validation (`npm run content:validate`), and transactional import (`npm run content:import`) for all 7 authoring tables (`game_config`, `world_map_configs`, `asset_blobs`, `asset_skin_versions`, `map_assets`, `creature_assets`, `skill_definitions`) with content-addressed `.glb` binary separation (`content-snapshot/blobs/`, `content-snapshot/skins/`), automatic orphan-blob exclusion, and `content_sync_state` hash tracking. On Render production deploys (`AUTO_SYNC_CONTENT_SNAPSHOT=true`, default `CONTENT_SYNC_MODE=upsert` or optional `mirror`), `initDatabase()` automatically applies new snapshots in a single atomic transaction on startup without touching any player or runtime tables (`players`, `player_open_world_saves`, `matches`, `user_sessions`, `room_chat_logs`).
+
+## [1.7.1] - 2026-12-10
+
+### Fixed
+- **Bridge Material Preview Mismatch in Admin (`src/components/admin/AdminTerrainMaterialsTab.tsx`)**: Updated `ProceduralTilePreview` for `BRIDGE` materials to render the actual procedural surface texture from `getBridgeSurfaceTexture(material, 1, 1)` instead of a hardcoded vertical-plank swatch, so `STONE`/`COBBLE`, `ROPE`, and `TIMBER` bridges match their real in-game appearance.
+
+## [1.7.0] - 2026-12-10
+
+### Added
+- **Dedicated Admin `Kho Lưu Trữ` Tab (Blob & Inactive Skin Review) (`src/components/admin/AdminBlobStorageTab.tsx`, `server/db.mjs`, `server/multiplayer.mjs`, `src/net/adminClient.ts`, `src/components/admin/AdminPage.tsx`)**: Consolidated all storage cleanup into a dedicated lazy-loaded tab with a clear Vietnamese explanation of orphan `.glb` blobs and inactive 3D skin versions, full file listing with usage attribution (`MAP_ASSET` / `CREATURE` / `TERRAIN`), live 3D `.glb` inspection before deletion, per-blob `DELETE /api/admin/blobs/:sha256` (server-protected against deleting in-use blobs), and bulk prune actions. Removed scattered prune buttons from `AdminMapAssetsTab`, `AdminCreatureAssetsTab`, and `AdminSkinsTab`.
+- **Realistic 3-Style Procedural Bridges & Upgraded Bridge `.gltf` Template (`src/utils/terrainMaterialRuntime.ts`, `src/components/canvas/WorldBiomeTerrainAndWater.tsx`, `shared/terrainMaterials.mjs`, `server/gltfTemplateGenerator.mjs`)**: Added `bridge_rope` (`Cầu Dây Tre`) alongside upgraded `bridge_timber` and `bridge_stone`, featuring procedural plank/masonry/bamboo deck textures (`getBridgeSurfaceTexture`), curb beams, spaced railing posts/parapets/rope cables, capped anchor pillars, and an upgraded `lumina_terrain_bridge_template.gltf` with UVs, embedded tileable wood texture, and canonical `Ramp_A`/`Ramp_B` wedges.
+
+### Fixed
+- **River-to-Lake Junction Hard Cut & Foam Overlap (`src/components/canvas/WorldBiomeTerrainAndWater.tsx`)**: Added per-vertex `aLakeMask` and `aEndFade` attributes to river water and riverbank ribbons so river water, bank foam, and sandy banks dissolve smoothly into lake water with zero straight cut seam.
+- **Player Sinking on Bridge Ramps (`shared/worldRegions.mjs`, `src/components/canvas/WorldBiomeTerrainAndWater.tsx`, `src/components/entities/Player.tsx`, `src/components/entities/RemotePlayers.tsx`)**: Exported shared `BRIDGE_RAMP_LENGTH = 1.8`, synchronized exact wedge ramp geometry with linear `getBridgeSurfaceAt()` math (flat `0.34m` across the full deck, linear `0.34 → 0m` along the `1.8m` ramps), and increased bridge elevation damping (`28`) so character feet stay planted on the deck and ramps.
+- **Orphan Blob Prune Failure (`server/multiplayer.mjs`, `server/db.mjs`)**: Drained the POST request body before responding on `POST /api/admin/blobs/prune` (preventing Vite proxy `ECONNRESET`), guarded empty `terrainShas` SQL queries, and surfaced real DB error messages if deletion fails.
+
+## [1.6.1] - 2026-12-10
+
+### Changed
+- **Optional Per-Region Ground Cover (`shared/terrainMaterials.mjs`, `src/utils/mapStreamer.ts`, `src/components/admin/AdminWorldMapTab.tsx`)**: Made `region.groundCoverId` optional (`string | null`) with a **"— Không dùng (Tắt cỏ & đá cuội) —"** option in **Bản Đồ Thế Giới** so any region (e.g., snowfields, deserts, rocky sanctums) can disable swaying grass and pebbles completely while legacy configs without the field still upgrade to biome defaults.
+
+## [1.6.0] - 2026-12-10
+
+### Added
+- **Data-Driven Swaying Grass Asset & Vertex-Shader Animation Controls (`shared/terrainMaterials.mjs`, `src/utils/mapStreamer.ts`, `src/components/canvas/InteractiveGrass.tsx`, `server/gltfTemplateGenerator.mjs`)**: Upgraded `GROUND_COVER` into a fully configurable **Swaying Grass & Pebbles** asset per biome, exposing grass shape/color parameters (`grassDensity`, `grassScaleMin`/`Max`, `grassHeightMult`, `grassTipColor` gradient) and 5 Vertex-Shader animation modes (`BREEZE`, `WINDY`, `WAVE_FIELD`, `PULSE`, `NONE`) with live `windSpeed`, `windStrength`, `gustStrength`, `windDirectionDeg`, `playerBendRadius`, and `playerBendStrength` uniforms. Each active cover preset uses its own cached `ShaderMaterial` updated zero-allocation in `useFrame` (`dt <= 0.05`) and supports both procedural tufts and Blender `Grass_*` `.glb` uploads.
+- **Live 3D Swaying Grass Preview in Admin (`src/components/admin/GrassCoverPreview3D.tsx`, `src/components/admin/AdminTerrainMaterialsTab.tsx`)**: Added an interactive 3D preview canvas inside **Kho Vật Liệu Địa Hình** rendering the exact game grass shader in real time as sliders/presets change, complete with a toggleable walking orb to test `playerBendRadius` & `playerBendStrength`.
+- **Customizable Riverbank & Shoreline Material (`BANK`) (`shared/terrainMaterials.mjs`, `shared/worldRegions.mjs`, `server/glbInspector.mjs`, `server/gltfTemplateGenerator.mjs`, `src/utils/terrainMaterialRuntime.ts`, `src/components/canvas/WorldBiomeTerrainAndWater.tsx`, `src/components/admin/AdminWorldMapTab.tsx`)**: Added `BANK` material category with 5 built-in procedural shore types (`bank_sand`, `bank_pebble`, `bank_mud`, `bank_snow_ice`, `bank_moss_stone`), Blender `.gltf` template (`lumina_terrain_bank_template.gltf`, `Lumina_Bank` material), configurable `bankWidthExtra` and `tileSizeM`, per-river/lake `bankMaterialId` selectors, and feathered repeating bank textures on rivers and lakes.
+
+## [1.5.0] - 2026-12-10
+
+### Added
+- **Data-Driven Blender `.glb` Terrain Material Library (`shared/terrainMaterials.mjs`, `shared/worldRegions.mjs`, `server/glbInspector.mjs`, `server/multiplayer.mjs`, `server/db.mjs`, `src/utils/terrainMaterialRuntime.ts`)**: Added 5 customizable terrain material categories (`GROUND`, `TRAIL`, `WATER`, `BRIDGE`, `GROUND_COVER`) with built-in procedural defaults pre-assigned to all 10 Open World regions, rivers, lakes, trails, and bridges. Every material can be authored in Blender and uploaded as `.glb` (`POST /api/admin/terrain-materials/upload-glb` with `X-Terrain-Kind` validation, SHA-256 deduplication in `asset_blobs`, and orphan-blob protection).
+- **5 Blender-Ready `TerrainRig` `.gltf` Templates (`server/gltfTemplateGenerator.mjs`)**: Added downloadable sample templates (`lumina_terrain_ground_template.gltf`, `lumina_terrain_trail_template.gltf`, `lumina_terrain_water_template.gltf`, `lumina_terrain_bridge_template.gltf`, `lumina_terrain_ground_cover_template.gltf`) with embedded tileable sample PNGs, canonical node/material naming, and bilingual `extras` documentation.
+- **Smooth Biome Borders, Feathered River/Lake Banks & Detail Texture Array (`src/utils/biomeTextureBaker.ts`, `src/components/canvas/WorldBiomeTerrainAndWater.tsx`)**: Replaced single-texel nearest-filtered biome color lookup with a `448×448` `LinearFilter` pre-blended color texture + WebGL2 `DataArrayTexture` detail layers (automatically skipped on `ECO` tier), feathered river/lake shore alpha maps, per-waterway material overrides, and custom `.glb` bridge rendering preserving Rapier primitive guardrail colliders and `BRIDGE_DECK_TOP_Y`.
+- **Unified Instanced Grass + Pebble Ground-Cover Asset (`src/utils/mapStreamer.ts`, `src/components/canvas/InteractiveGrass.tsx`)**: Merged grass tufts and low-poly pebbles (3 deterministic variants, 0 Rapier colliders) into a single chunk-streamed `GROUND_COVER` asset driven per region (`groundCoverId`), supporting custom Blender `Grass_*` / `Pebble_*` `.glb` overrides, per-instance biome tinting, and automatic pebble culling on `ECO` tier.
+- **Admin `Kho Vật Liệu Địa Hình` Tab & Map Material Selectors (`src/components/admin/AdminTerrainMaterialsTab.tsx`, `src/components/admin/AdminPage.tsx`, `src/components/admin/AdminWorldMapTab.tsx`, `src/net/adminClient.ts`)**: Added lazy-loaded **Kho Vật Liệu Địa Hình** tab with procedural & 3D `.glb` previews, 5 `.gltf` template downloads, `.glb` upload + inspector warnings, global trail/bridge defaults, and per-region/per-waterway material selectors in **Bản Đồ Thế Giới**.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added

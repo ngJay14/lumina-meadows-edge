@@ -2,7 +2,6 @@ import { ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Copy,
-  Database,
   Download,
   Film,
   HardDrive,
@@ -45,7 +44,6 @@ import {
   deleteAdminMapAsset,
   downloadAdminGltfTemplate,
   fetchAdminMapAssets,
-  pruneAdminOrphanBlobs,
   saveAdminMapAsset,
   uploadAdminMapAssetGlb,
 } from '../../net/adminClient';
@@ -400,19 +398,6 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
     pushToast('ok', `Đã xóa Asset "${draft.name.vi}".`);
   };
 
-  const handlePruneBlobs = async () => {
-    const res = await pruneAdminOrphanBlobs();
-    if (!res.ok) {
-      pushToast('err', res.error || 'Dọn dẹp blob thất bại.');
-      return;
-    }
-    if (res.storage) setStorage(res.storage);
-    pushToast(
-      'ok',
-      `Đã dọn ${res.deletedCount || 0} blob mồ côi (giải phóng ${formatBytes(res.freedBytes || 0)}).`
-    );
-  };
-
   const handleDownloadTemplate = async (presetKey: string, filename: string) => {
     const ok = await downloadAdminGltfTemplate(presetKey, filename);
     if (ok) pushToast('ok', `Đã tải file mẫu ${filename} (mở trực tiếp trong Blender).`);
@@ -633,22 +618,13 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
             })}
           </div>
 
-          {/* Compact Storage Footer */}
+          {/* Compact Storage Footer (cleanup moved to dedicated Kho Lưu Trữ tab) */}
           <div className="pt-2 border-t border-stone-800 flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-stone-300 min-w-0">
               <HardDrive className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <span className="font-mono text-amber-200 truncate">{formatBytes(storage.totalBytes)}</span>
-              <span className="text-stone-500">({storage.totalBlobs})</span>
+              <span className="text-stone-500">({storage.totalBlobs} file)</span>
             </div>
-            <button
-              type="button"
-              onClick={handlePruneBlobs}
-              disabled={storage.orphanBlobs === 0}
-              className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-2 py-1 text-[10px] font-semibold text-stone-300 hover:border-amber-400/60 hover:text-amber-200 disabled:opacity-40"
-            >
-              <Database className="w-3 h-3" />
-              Dọn ({storage.orphanBlobs})
-            </button>
           </div>
         </aside>
 

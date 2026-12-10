@@ -1,5 +1,6 @@
 import { RegionAssetSpawnRule } from './mapAssetTypes.mjs';
 import { RegionBossSpawnRule, RegionMobSpawnRule } from './creatureAssetTypes.mjs';
+import { TerrainMaterial, TerrainSurfaces } from './terrainMaterials.mjs';
 
 export interface LocalizedText {
   vi: string;
@@ -69,6 +70,8 @@ export interface WorldRegionConfig {
   bossName: string;
   waypoint: RegionWaypointConfig;
   connectedRegionIds: string[];
+  groundMaterialId: string;
+  groundCoverId: string | null;
   theme: RegionThemeConfig;
   propWeights: RegionPropWeights;
   assetSpawns: RegionAssetSpawnRule[];
@@ -83,6 +86,8 @@ export interface WorldRiverConfig {
   width: number;
   slowFactor: number;
   color: string;
+  waterMaterialId: string;
+  bankMaterialId: string;
   points: [number, number][];
 }
 
@@ -97,6 +102,8 @@ export interface WorldLakeConfig {
   depth: WaterDepth;
   slowFactor: number;
   color: string;
+  waterMaterialId: string;
+  bankMaterialId: string;
 }
 
 export interface WorldBridgeConfig {
@@ -131,6 +138,8 @@ export interface WaterAnimationConfig {
 export interface WorldRegionsConfig {
   worldBounds: WorldBoundsConfig;
   regions: WorldRegionConfig[];
+  terrainMaterials: TerrainMaterial[];
+  terrainSurfaces: TerrainSurfaces;
   waterways: {
     rivers: WorldRiverConfig[];
     lakes: WorldLakeConfig[];
@@ -176,6 +185,7 @@ export interface WaterSampleResult {
 }
 
 export const BRIDGE_DECK_TOP_Y: number;
+export const BRIDGE_RAMP_LENGTH: number;
 export const DEFAULT_PROP_WEIGHTS: RegionPropWeights;
 export const DEFAULT_WORLD_REGIONS_CONFIG: WorldRegionsConfig;
 

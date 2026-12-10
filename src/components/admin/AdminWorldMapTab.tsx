@@ -839,6 +839,8 @@ export function AdminWorldMapTab({
         bossName: `Region ${idx} Guardian`,
         waypoint: { x: 0, z: 0, color: '#f59e0b', unlockedByDefault: false },
         connectedRegionIds: prev.regions[0] ? [prev.regions[0].id] : [],
+        groundMaterialId: 'ground_grass_lush',
+        groundCoverId: 'cover_meadow',
         theme: {
           groundColor: '#5c8a52',
           groundAccentColor: '#487042',
@@ -1359,6 +1361,56 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Terrain Ground & Ground-Cover Material Selectors */}
+                <div className="rounded-lg border border-emerald-500/30 bg-slate-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-emerald-300">
+                    Vật Liệu Nền Đất &amp; Cỏ / Đá Cuội (.glb)
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="space-y-1">
+                      <span className="text-slate-300">Nền đất (Ground Material)</span>
+                      <select
+                        value={selectedRegion.groundMaterialId || 'ground_grass_lush'}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.groundMaterialId = e.target.value;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      >
+                        {(draft.terrainMaterials || [])
+                          .filter((m) => m.kind === 'GROUND')
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name.vi} ({m.blobSha256 ? '.glb' : m.style})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-slate-300">Lớp phủ Cỏ &amp; Đá cuội (Tuỳ chọn)</span>
+                      <select
+                        value={selectedRegion.groundCoverId ?? ''}
+                        onChange={(e) =>
+                          updateSelectedRegion((r) => {
+                            r.groundCoverId = e.target.value ? e.target.value : null;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                      >
+                        <option value="">— Không dùng (Tắt cỏ &amp; đá cuội) —</option>
+                        {(draft.terrainMaterials || [])
+                          .filter((m) => m.kind === 'GROUND_COVER')
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name.vi} ({m.blobSha256 ? '.glb' : 'Preset'})
+                            </option>
+                          ))}
+                      </select>
                     </label>
                   </div>
                 </div>
@@ -2975,6 +3027,8 @@ export function AdminWorldMapTab({
                             width: 8,
                             slowFactor: 0.72,
                             color: '#3b8299',
+                            waterMaterialId: 'water_default',
+                            bankMaterialId: prev.terrainSurfaces?.bankMaterialId || 'bank_sand',
                             points: [
                               [-80, -80],
                               [0, 0],
@@ -3074,6 +3128,48 @@ export function AdminWorldMapTab({
                           />
                         </label>
                       </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <label className="block space-y-0.5">
+                          <span className="text-sky-300">Vật liệu mặt nước (.glb / Preset)</span>
+                          <select
+                            value={rv.waterMaterialId || 'water_default'}
+                            onChange={(e) =>
+                              updateRiver(rv.id, (r) => {
+                                r.waterMaterialId = e.target.value;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          >
+                            {(draft.terrainMaterials || [])
+                              .filter((m) => m.kind === 'WATER')
+                              .map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name.vi} ({m.blobSha256 ? '.glb' : 'Preset'})
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-yellow-200">Vật liệu bờ sông (.glb / Preset)</span>
+                          <select
+                            value={rv.bankMaterialId || draft.terrainSurfaces?.bankMaterialId || 'bank_sand'}
+                            onChange={(e) =>
+                              updateRiver(rv.id, (r) => {
+                                r.bankMaterialId = e.target.value;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          >
+                            {(draft.terrainMaterials || [])
+                              .filter((m) => m.kind === 'BANK')
+                              .map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name.vi} ({m.blobSha256 ? '.glb' : m.style})
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -3100,6 +3196,8 @@ export function AdminWorldMapTab({
                             depth: 'SHALLOW',
                             slowFactor: 0.74,
                             color: '#2f7a96',
+                            waterMaterialId: 'water_default',
+                            bankMaterialId: prev.terrainSurfaces?.bankMaterialId || 'bank_sand',
                           });
                           return prev;
                         });
@@ -3209,19 +3307,82 @@ export function AdminWorldMapTab({
                           />
                         </label>
                       </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <label className="block space-y-0.5">
+                          <span className="text-sky-300">Vật liệu mặt nước (.glb / Preset)</span>
+                          <select
+                            value={lk.waterMaterialId || 'water_default'}
+                            onChange={(e) =>
+                              updateLake(lk.id, (l) => {
+                                l.waterMaterialId = e.target.value;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          >
+                            {(draft.terrainMaterials || [])
+                              .filter((m) => m.kind === 'WATER')
+                              .map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name.vi} ({m.blobSha256 ? '.glb' : 'Preset'})
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-yellow-200">Vật liệu bờ hồ (.glb / Preset)</span>
+                          <select
+                            value={lk.bankMaterialId || draft.terrainSurfaces?.bankMaterialId || 'bank_sand'}
+                            onChange={(e) =>
+                              updateLake(lk.id, (l) => {
+                                l.bankMaterialId = e.target.value;
+                              })
+                            }
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
+                          >
+                            {(draft.terrainMaterials || [])
+                              .filter((m) => m.kind === 'BANK')
+                              .map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name.vi} ({m.blobSha256 ? '.glb' : m.style})
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                      </div>
                     </div>
                   ))}
                 </div>
 
                 {/* Auto-generated Bridges summary */}
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-2.5 text-emerald-200">
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-2.5 text-emerald-200 space-y-2">
                   <div className="flex items-center gap-1.5 font-semibold">
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     Cầu Tự Động Qua Sông Lớn: {autoBridges.length} cây cầu
                   </div>
-                  <p className="mt-1 text-[11px] text-emerald-200/80">
-                    Hệ thống tự động đặt cầu gỗ/đá tại mọi điểm đường mòn kết nối vùng cắt qua sông sâu.
+                  <p className="text-[11px] text-emerald-200/80">
+                    Hệ thống tự động đặt cầu tại mọi điểm đường mòn cắt qua sông sâu.
                   </p>
+                  <label className="block space-y-0.5">
+                    <span className="text-emerald-200 font-medium">Vật liệu / Kiểu cầu (.glb)</span>
+                    <select
+                      value={draft.terrainSurfaces?.bridgeMaterialId || 'bridge_timber'}
+                      onChange={(e) =>
+                        commitDraft((prev) => {
+                          prev.terrainSurfaces.bridgeMaterialId = e.target.value;
+                          return prev;
+                        })
+                      }
+                      className="w-full rounded border border-emerald-700/60 bg-slate-900 px-2 py-1 text-white"
+                    >
+                      {(draft.terrainMaterials || [])
+                        .filter((m) => m.kind === 'BRIDGE')
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name.vi} ({m.blobSha256 ? '.glb' : m.style})
+                          </option>
+                        ))}
+                    </select>
+                  </label>
                 </div>
               </div>
             )}
