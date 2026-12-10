@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { AssetBehaviorType } from '../../../shared/mapAssetTypes.mjs';
+import type { CreatureArchetype, CreatureCategory } from '../../../shared/creatureAssetTypes.mjs';
 
 export interface ProceduralPreviewAnimDef {
   id: string;
@@ -150,6 +151,38 @@ export function getProceduralAnimationsForMapAsset(
   } else {
     pushUnique(GENERIC_PROP_ANIMS);
   }
+  return out;
+}
+
+export function getProceduralAnimationsForCreature(
+  category: CreatureCategory,
+  archetype: CreatureArchetype,
+  nodeNames: string[] = []
+): ProceduralPreviewAnimDef[] {
+  const hasNode = (name: string) => nodeNames.includes(name);
+  const out: ProceduralPreviewAnimDef[] = [];
+  const pushUnique = (list: ProceduralPreviewAnimDef[]) => {
+    for (const item of list) {
+      if (!out.some((x) => x.id === item.id)) out.push(item);
+    }
+  };
+
+  if (category === 'BOSS' || hasNode('Boss_Arm_L') || hasNode('Boss_Arm_R')) {
+    pushUnique(BOSS_ANIMS);
+  }
+  if (archetype === 'ASSASSIN_LUNGER' || hasNode('Wolf_Body') || hasNode('Wolf_Leg_FL')) {
+    pushUnique(WOLF_ANIMS);
+  }
+  if (archetype === 'RANGED_CASTER' || archetype === 'BOSS_CASTER' || hasNode('Wisp_Rocks')) {
+    pushUnique(WISP_ANIMS);
+  }
+  if (archetype === 'MELEE_SWARM' || archetype === 'MELEE_BRUISER' || archetype === 'BOSS_SUMMONER') {
+    pushUnique(SLIME_ANIMS);
+  }
+  if (out.length === 0) {
+    pushUnique(SLIME_ANIMS);
+  }
+  pushUnique([GENERIC_PROP_ANIMS[0], GENERIC_PROP_ANIMS[1]]);
   return out;
 }
 

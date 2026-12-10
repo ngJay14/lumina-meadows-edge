@@ -1,15 +1,37 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { BossSkill } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs, getNearestLivingPlayer, triggerCameraShake } from '../../store/gameRefs';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
+import { useCreatureAssetStore } from '../../store/useCreatureAssetStore';
+import { getLiveSkills } from '../../store/useSkillCatalogStore';
 import { multiplayerClient } from '../../net/multiplayerClient';
 import { isPointInSpecificBossArena, SHRINE_CENTER, SHRINE_RADIUS } from '../../data/worldLayout';
 import { soundEngine } from '../../utils/audio';
-import { AnimStateName, CrossfadeAnimator, slerpYaw } from '../../utils/animationMixer';
+import {
+  AnimStateName,
+  CreatureClipState,
+  CrossfadeAnimator,
+  EmbeddedGlbAnimator,
+  slerpYaw,
+} from '../../utils/animationMixer';
+import {
+  buildSkillDefMap,
+  buildTelegraphPlan,
+  isPointInCone,
+  isPointInDashLane,
+  resolveBossPhase,
+  resolveSkillExecution,
+  selectNextBossSkill,
+  type BossTelegraphPlan,
+} from '../../../shared/bossSkillEngine.mjs';
+import type { BossSkillDefinition, BossSkillSlot } from '../../../shared/bossSkillTypes.mjs';
+import { BossTelegraph3D } from './BossTelegraph3D';
 
 const BOSS_GLB_PATH = '/models/boss_guardian.glb';
 
@@ -24,8 +46,77 @@ const BOSS_COLOR_ENRAGED_EMISSIVE = new THREE.Color('#dc2626');
 const BOSS_COLOR_NORMAL_CORE = new THREE.Color('#ff6b6b');
 const SHARED_BOSS_SHADOW_GEO = new THREE.CircleGeometry(2.1, 18);
 
+const customBossGltfCache = new Map<string, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] }>>();
+const sharedBossLoader = new GLTFLoader();
+
+function loadCustomBossGltf(url: string): Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] }> {
+  let promise = customBossGltfCache.get(url);
+  if (!promise) {
+    promise = new Promise((resolve, reject) => {
+      sharedBossLoader.load(
+        url,
+        (gltf) => resolve({ scene: gltf.scene, clips: gltf.animations ?? [] }),
+        undefined,
+        reject
+      );
+    });
+    customBossGltfCache.set(url, promise);
+  }
+  return promise;
+}
+
 const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
-  const scene = useResolvedAssetScene('boss_guardian');
+  const defaultScene = useResolvedAssetScene('boss_guardian');
+  const bossCreatureId = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.creatureId);
+  const bossModelUrlProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.modelUrl);
+  const bossScaleProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.scale);
+  const bossTintProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.tintHex);
+  const bossCreatureDef = useCreatureAssetStore((s) =>
+    bossCreatureId ? s.byId[bossCreatureId] : undefined
+  );
+  const resolvedCustomUrl =
+    bossCreatureDef?.modelUrl && bossCreatureDef.modelUrl !== BOSS_GLB_PATH
+      ? bossCreatureDef.modelUrl
+      : bossModelUrlProp && bossModelUrlProp !== BOSS_GLB_PATH
+        ? bossModelUrlProp
+        : null;
+  const [customBossLoaded, setCustomBossLoaded] = useState<{
+    url: string;
+    scene: THREE.Object3D;
+    clips: THREE.AnimationClip[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!resolvedCustomUrl) {
+      setCustomBossLoaded(null);
+      return;
+    }
+    let alive = true;
+    loadCustomBossGltf(resolvedCustomUrl)
+      .then((res) => {
+        if (alive) setCustomBossLoaded({ url: resolvedCustomUrl, scene: res.scene, clips: res.clips });
+      })
+      .catch(() => {
+        if (alive) setCustomBossLoaded(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [resolvedCustomUrl]);
+
+  const scene =
+    customBossLoaded && customBossLoaded.url === resolvedCustomUrl
+      ? customBossLoaded.scene
+      : defaultScene;
+  const embeddedBossClips =
+    customBossLoaded && customBossLoaded.url === resolvedCustomUrl ? customBossLoaded.clips : [];
+  const hasEmbeddedBossClips = embeddedBossClips.length > 0;
+  const customTintHex = bossCreatureDef ? bossCreatureDef.transform.tintHex || '' : bossTintProp || '';
+  const customScale = bossCreatureDef
+    ? (bossCreatureDef.transform.defaultScale ?? 1.0)
+    : (bossScaleProp ?? 1.0);
+  const customOffsetY = bossCreatureDef?.transform.offsetY ?? 0;
+  const customRotYRad = ((bossCreatureDef?.transform.rotationYDeg ?? 0) * Math.PI) / 180;
   // Targeted primitive/telegraph selectors so Boss HP ticks NEVER trigger React re-renders of the 3D Boss mesh!
   const bossActive = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.active ?? false);
   const bossDefeated = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.defeated ?? true);
@@ -39,6 +130,12 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   const telegraphTargets = useGameStore(
     (s) => s.bosses.find((b) => b.id === bossId)?.telegraphTargets
   );
+  const activeTelegraph = useGameStore(
+    (s) => s.bosses.find((b) => b.id === bossId)?.activeTelegraph ?? null
+  );
+  const activeTelegraphStartedAt = useGameStore(
+    (s) => s.bosses.find((b) => b.id === bossId)?.activeTelegraphStartedAt ?? 0
+  );
   const resetCounter = useGameStore((s) => s.resetCounter);
 
   const initBoss = useGameStore.getState().bosses.find((b) => b.id === bossId);
@@ -47,6 +144,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   const slamFillRef = useRef<THREE.Mesh>(null);
   const mireFillRefs = useRef<(THREE.Mesh | null)[]>([]);
   const animatorRef = useRef<CrossfadeAnimator | null>(null);
+  const glbAnimatorRef = useRef<EmbeddedGlbAnimator | null>(null);
 
   const posRef = useRef(new THREE.Vector3(initCenter[0], 0, initCenter[1] - 2.5));
   const velRef = useRef(new THREE.Vector2(0, 0));
@@ -61,9 +159,28 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   const mireTargetsRef = useRef<[number, number, number][]>([]);
   const mireSpitReadyAtRef = useRef(0);
   const slamFollowThroughUntilRef = useRef(0);
+  const cooldownReadyAtRef = useRef<Record<string, number>>({});
+  const activeSkillDefRef = useRef<BossSkillDefinition | null>(null);
+  const activeSkillSlotRef = useRef<BossSkillSlot | null>(null);
+  const activeTelegraphPlanRef = useRef<BossTelegraphPlan | null>(null);
+  const enteredPhasesRef = useRef<Set<number>>(new Set([1]));
+  const recoveryDurRef = useRef(1.0);
+  const dashStateRef = useRef<{
+    startX: number;
+    startZ: number;
+    endX: number;
+    endZ: number;
+    halfWidth: number;
+    durationSec: number;
+    elapsed: number;
+    damage: number;
+    sourceLabel: string;
+    hitLocal: boolean;
+  } | null>(null);
 
   const { clonedScene, armL, armR, armBaseY, bodyMats, coreMats, ownedMats } = useMemo(() => {
-    const clone = scene.clone(true);
+    const clone = SkeletonUtils.clone(scene);
+    const tintColor = customTintHex ? new THREE.Color(customTintHex) : null;
     const allMats: THREE.Material[] = [];
     const bMats: THREE.MeshStandardMaterial[] = [];
     const cMats: THREE.MeshStandardMaterial[] = [];
@@ -79,6 +196,9 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           allMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
             copy.flatShading = false;
+            if (tintColor && !copy.name.includes('Boss_Core')) {
+              copy.color.lerp(tintColor, 0.5);
+            }
             if (copy.name.includes('Boss_Core')) {
               cMats.push(copy);
             } else {
@@ -108,7 +228,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       coreMats: cMats,
       ownedMats: allMats,
     };
-  }, [scene]);
+  }, [scene, customTintHex]);
 
   useEffect(() => {
     return () => {
@@ -116,17 +236,31 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     };
   }, [ownedMats]);
 
-  // Setup THREE.AnimationMixer with 0.15s crossfade transitions on BossBodyAnim
+  // Setup THREE.AnimationMixer: prefer embedded .glb clips when present, else procedural BOSS fallback
   useEffect(() => {
     const root = groupRef.current;
     if (!root) return;
+    if (hasEmbeddedBossClips) {
+      const glbAnim = new EmbeddedGlbAnimator(
+        clonedScene,
+        embeddedBossClips,
+        bossCreatureDef?.animation
+      );
+      glbAnimatorRef.current = glbAnim;
+      animatorRef.current = null;
+      return () => {
+        glbAnim.dispose();
+        glbAnimatorRef.current = null;
+      };
+    }
     const anim = new CrossfadeAnimator(root, 'BossBodyAnim', 'BOSS');
     animatorRef.current = anim;
+    glbAnimatorRef.current = null;
     return () => {
       anim.dispose(root);
       animatorRef.current = null;
     };
-  }, [bossDefeated]);
+  }, [bossDefeated, hasEmbeddedBossClips, clonedScene, embeddedBossClips, bossCreatureDef?.animation]);
 
   useEffect(() => {
     const currentBoss = useGameStore.getState().bosses.find((b) => b.id === bossId);
@@ -149,6 +283,13 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     mireTargetsRef.current = [];
     mireSpitReadyAtRef.current = 0;
     slamFollowThroughUntilRef.current = 0;
+    cooldownReadyAtRef.current = {};
+    activeSkillDefRef.current = null;
+    activeSkillSlotRef.current = null;
+    activeTelegraphPlanRef.current = null;
+    enteredPhasesRef.current = new Set([1]);
+    recoveryDurRef.current = 1.0;
+    dashStateRef.current = null;
   }, [resetCounter, bossId]);
 
   useFrame((state, rawDelta) => {
@@ -184,8 +325,13 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
         slerpYaw(groupRef.current.quaternion, Math.sin(t * 0.4) * 0.25, 6, dt);
       }
       syncBossPos();
-      animatorRef.current?.transitionTo('IDLE', 0.15);
-      animatorRef.current?.update(dt);
+      if (glbAnimatorRef.current) {
+        glbAnimatorRef.current.transitionTo('IDLE');
+        glbAnimatorRef.current.update(dt);
+      } else {
+        animatorRef.current?.transitionTo('IDLE', 0.15);
+        animatorRef.current?.update(dt);
+      }
       if (armL && armR) {
         armL.position.y = THREE.MathUtils.damp(armL.position.y, armBaseY + Math.sin(t * 1.8) * 0.14, 8, dt);
         armR.position.y = THREE.MathUtils.damp(armR.position.y, armBaseY + Math.cos(t * 1.8) * 0.14, 8, dt);
@@ -264,7 +410,26 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       }
     } else {
       const diffSpeedMult = Math.max(0.5, Math.min(3.0, store.difficultyConfig.bossSpeedMult || 1));
-      const phaseFactor = b.phase === 2 ? 1.25 : 1.0;
+      const hpRatio = b.maxHp > 0 ? b.hp / b.maxHp : 1;
+      const { active: activePhaseCfg } = resolveBossPhase(
+        hpRatio,
+        bossCreatureDef?.skills?.phases,
+        bossCreatureDef?.skills?.phase2HpThreshold ?? b.phase2Threshold ?? 0.5,
+        bossCreatureDef?.skills?.phase2AtkMult ?? 1.28,
+        bossCreatureDef?.skills?.phase2SpeedMult ?? 1.22
+      );
+      let pendingOnEnterSkillId = '';
+      if (activePhaseCfg.phase > b.phase) {
+        store.updateBossTelemetry({ phase: activePhaseCfg.phase }, bossId);
+      }
+      if (!enteredPhasesRef.current.has(activePhaseCfg.phase)) {
+        enteredPhasesRef.current.add(activePhaseCfg.phase);
+        if (activePhaseCfg.onEnterSkillId) {
+          pendingOnEnterSkillId = activePhaseCfg.onEnterSkillId;
+        }
+      }
+      const phaseFactor = activePhaseCfg.speedMult || (b.phase >= 2 ? 1.25 : 1.0);
+      const phaseAtkMult = activePhaseCfg.atkMult || (b.phase >= 2 ? 1.25 : 1.0);
       const speedFactor = phaseFactor * diffSpeedMult;
 
       // Solar Whirlwind Burn DoT tick on Boss (6 HP/s for 3s)
@@ -310,11 +475,42 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
 
       yawRef.current = Math.atan2(dirX, dirZ);
 
-      if (b.phase === 2 && !b.summonedMinions) {
+      if (b.phase >= 2 && !b.summonedMinions && !bossCreatureDef?.skills?.phases?.some((p) => p.onEnterSkillId)) {
         store.summonBossMinions(bossId);
       }
 
       timerRef.current += dt * speedFactor;
+
+      // Active DASH_CHARGE movement
+      if (dashStateRef.current) {
+        const ds = dashStateRef.current;
+        ds.elapsed += dt;
+        const frac = Math.min(1, ds.elapsed / Math.max(0.08, ds.durationSec));
+        pos.x = ds.startX + (ds.endX - ds.startX) * frac;
+        pos.z = ds.startZ + (ds.endZ - ds.startZ) * frac;
+        const lp = gameRefs.playerPosition;
+        if (
+          !ds.hitLocal &&
+          !store.isSpectating &&
+          isPointInSpecificBossArena(lp.x, lp.z, arenaCenter) &&
+          isPointInDashLane(lp.x, lp.z, ds.startX, ds.startZ, pos.x, pos.z, ds.halfWidth)
+        ) {
+          ds.hitLocal = true;
+          store.damagePlayer(ds.damage, undefined, ds.sourceLabel);
+          triggerCameraShake(0.45, 280);
+        }
+        if (frac >= 1) {
+          dashStateRef.current = null;
+        }
+        syncBossPos();
+        if (groupRef.current) {
+          groupRef.current.position.set(pos.x, 0, pos.z);
+          slerpYaw(groupRef.current.quaternion, yawRef.current, 14, dt);
+        }
+        animatorRef.current?.transitionTo('ATTACK', 0.08);
+        animatorRef.current?.update(dt * 1.4);
+        return;
+      }
 
       let targetVx = 0;
       let targetVz = 0;
@@ -324,7 +520,6 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
         const perpX = -dirZ * strafeDirRef.current;
         const perpZ = dirX * strafeDirRef.current;
         if (dist > 3.6) {
-          // Organic predatory approach with subtle weaving strafe so Boss never walks on rigid rails
           const weave = Math.sin(t * 1.55 + (b.arenaIndex ?? 0) * 1.3) * 0.34;
           const mx = dirX + perpX * weave;
           const mz = dirZ + perpZ * weave;
@@ -332,282 +527,191 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           targetVx = (mx / mLen) * baseSpeed;
           targetVz = (mz / mLen) * baseSpeed;
         } else if (dist > 2.15) {
-          // Close-range menacing flank orbit instead of stopping dead stiff
           targetVx = (perpX * 0.78 + dirX * 0.25) * baseSpeed * 0.62;
           targetVz = (perpZ * 0.78 + dirZ * 0.25) * baseSpeed * 0.62;
         } else {
-          // Slight step-back/orbit to maintain heroic melee spacing
           targetVx = (perpX * 0.75 - dirX * 0.35) * baseSpeed * 0.48;
           targetVz = (perpZ * 0.75 - dirZ * 0.35) * baseSpeed * 0.48;
         }
 
-        if (timerRef.current >= 1.55) {
+        if (timerRef.current >= 1.55 || pendingOnEnterSkillId) {
           timerRef.current = 0;
           aiPhaseRef.current = 'TELEGRAPH';
           if (Math.random() < 0.5) strafeDirRef.current *= -1;
 
-          // Priority trigger for MIRE_SPIT when off cooldown (10-12s / bossSpeedMult) and target at 5m-14m
-          const canUseMireSpit =
-            now >= mireSpitReadyAtRef.current && dist >= 5.0 && dist <= 14.0;
-
-          let chosen: BossSkill;
-          if (canUseMireSpit) {
-            chosen = 'MIRE_SPIT';
-            mireSpitReadyAtRef.current = now + (10000 + Math.random() * 2000) / diffSpeedMult;
-          } else {
-            const p1Skills: BossSkill[] = ['GROUND_SLAM', 'BOULDER_THROW'];
-            const p2Skills: BossSkill[] = ['GROUND_SLAM', 'BOULDER_THROW', 'RING_OF_BLIGHT'];
-            const pool = b.phase === 2 ? p2Skills : p1Skills;
-            chosen = pool[skillIndexRef.current % pool.length];
-            if (dist < 4.0 && chosen === 'BOULDER_THROW' && Math.random() < 0.5) {
-              chosen = 'GROUND_SLAM';
-            }
-            skillIndexRef.current++;
-          }
-          skillRef.current = chosen;
-
-          if (chosen === 'GROUND_SLAM') {
-            const slamDist = Math.min(dist, 2.2);
-            slamTargetRef.current.set(pos.x + dirX * slamDist, 0, pos.z + dirZ * slamDist);
-            store.updateBossTelemetry(
-              {
-                currentSkill: 'GROUND_SLAM',
-                telegraphPos: [slamTargetRef.current.x, 0.16, slamTargetRef.current.z],
-                telegraphTargets: [],
-                telegraphRadius: 3.5,
-                telegraphProgress: 0,
-              },
-              bossId
-            );
-          } else if (chosen === 'MIRE_SPIT') {
-            // Predict player position slightly ahead; clamp cleanly inside this Boss's Spirit Shrine arena
-            const clampToArena = (tx: number, tz: number): [number, number, number] => {
-              const adx = tx - arenaCenter[0];
-              const adz = tz - arenaCenter[1];
-              const ad = Math.hypot(adx, adz);
-              const maxArenaR = SHRINE_RADIUS - 1.85;
-              if (ad > maxArenaR && ad > 0.001) {
-                return [
-                  Number((arenaCenter[0] + (adx / ad) * maxArenaR).toFixed(2)),
-                  0.16,
-                  Number((arenaCenter[1] + (adz / ad) * maxArenaR).toFixed(2)),
-                ];
-              }
-              return [Number(tx.toFixed(2)), 0.16, Number(tz.toFixed(2))];
+          const skillDefsMap = buildSkillDefMap(getLiveSkills());
+          let picked: { slot: BossSkillSlot | null; def: BossSkillDefinition };
+          if (pendingOnEnterSkillId && skillDefsMap.has(pendingOnEnterSkillId)) {
+            picked = {
+              def: skillDefsMap.get(pendingOnEnterSkillId)!,
+              slot:
+                (bossCreatureDef?.skills?.skillSlots || []).find(
+                  (s) => s.skillId === pendingOnEnterSkillId
+                ) || null,
             };
-
-            const leadX =
-              nearest.playerId === 'LOCAL' ? nearest.x + gameRefs.playerVelocity.x * 0.42 : nearest.x;
-            const leadZ =
-              nearest.playerId === 'LOCAL' ? nearest.z + gameRefs.playerVelocity.z * 0.42 : nearest.z;
-
-            const targets: [number, number, number][] = [clampToArena(leadX, leadZ)];
-            if (b.phase === 2) {
-              // Phase 2 spits 3 mud puddles in a flanking fan around the predicted player position
-              const perpX = -dirZ;
-              const perpZ = dirX;
-              const spread = 2.85;
-              targets.push(
-                clampToArena(leadX + perpX * spread - dirX * 0.6, leadZ + perpZ * spread - dirZ * 0.6),
-                clampToArena(leadX - perpX * spread - dirX * 0.6, leadZ - perpZ * spread - dirZ * 0.6)
-              );
-            }
-            mireTargetsRef.current = targets;
-            store.updateBossTelemetry(
-              {
-                currentSkill: 'MIRE_SPIT',
-                telegraphPos: targets[0],
-                telegraphTargets: targets,
-                telegraphRadius: 1.48,
-                telegraphProgress: 0,
-              },
-              bossId
-            );
           } else {
-            store.updateBossTelemetry(
-              {
-                currentSkill: chosen,
-                telegraphPos: [pos.x, 0.16, pos.z],
-                telegraphTargets: [],
-                telegraphRadius: chosen === 'RING_OF_BLIGHT' ? 4.2 : 2.5,
-                telegraphProgress: 0,
-              },
-              bossId
-            );
+            picked = selectNextBossSkill({
+              skillSlots: bossCreatureDef?.skills?.skillSlots,
+              legacyEnabledSkills: bossCreatureDef?.skills?.enabledSkills || [
+                'GROUND_SLAM',
+                'BOULDER_THROW',
+                'RING_OF_BLIGHT',
+                'MIRE_SPIT',
+              ],
+              skillDefsMap,
+              phase: activePhaseCfg.phase,
+              targetDist: dist,
+              nowMs: now,
+              cooldownReadyAt: cooldownReadyAtRef.current,
+            });
           }
+
+          const plan = buildTelegraphPlan({
+            skillDef: picked.def,
+            slot: picked.slot,
+            bossPos: [pos.x, pos.z],
+            targetPos: [nearest.x, nearest.z],
+            targetVel:
+              nearest.playerId === 'LOCAL'
+                ? [gameRefs.playerVelocity.x, gameRefs.playerVelocity.z]
+                : [0, 0],
+            arenaCenter,
+            arenaRadius: bossCreatureDef?.skills?.defaultArenaRadius || SHRINE_RADIUS,
+            phase: activePhaseCfg.phase,
+          });
+
+          activeSkillDefRef.current = picked.def;
+          activeSkillSlotRef.current = picked.slot;
+          activeTelegraphPlanRef.current = plan;
+          recoveryDurRef.current = plan.recoverySec || 0.95;
+
+          const legacySkill: BossSkill =
+            picked.def.deliveryType === 'AOE_CIRCLE'
+              ? 'GROUND_SLAM'
+              : picked.def.deliveryType === 'PARABOLIC_HAZARD'
+                ? 'MIRE_SPIT'
+                : picked.def.deliveryType === 'PROJECTILE_RING'
+                  ? 'RING_OF_BLIGHT'
+                  : picked.def.deliveryType === 'SUMMON_MINIONS'
+                    ? 'SUMMON'
+                    : 'BOULDER_THROW';
+          skillRef.current = legacySkill;
+          slamTargetRef.current.set(plan.targets[0]?.[0] ?? nearest.x, 0, plan.targets[0]?.[2] ?? nearest.z);
+          mireTargetsRef.current = plan.targets;
+
+          store.updateBossTelemetry(
+            {
+              currentSkill: legacySkill,
+              telegraphPos: plan.targets[0] ?? [pos.x, 0.16, pos.z],
+              telegraphTargets: plan.targets,
+              telegraphRadius: plan.radius,
+              telegraphProgress: 0,
+              activeTelegraph: plan,
+              activeTelegraphStartedAt: Date.now(),
+            },
+            bossId
+          );
         }
       } else if (aiPhaseRef.current === 'TELEGRAPH') {
-        const telegraphDur =
-          skillRef.current === 'GROUND_SLAM'
-            ? 0.8
-            : skillRef.current === 'MIRE_SPIT'
-            ? 0.6 * phaseFactor
-            : skillRef.current === 'RING_OF_BLIGHT'
-            ? 0.65
-            : 0.58;
-        const progress = Math.min(1, timerRef.current / telegraphDur);
-
-        if (slamFillRef.current) {
-          const s = Math.max(0.05, progress);
-          slamFillRef.current.scale.set(s, s, 1);
-        }
-        if (skillRef.current === 'MIRE_SPIT') {
-          const s = Math.max(0.08, progress);
-          for (let i = 0; i < mireFillRefs.current.length; i++) {
-            const m = mireFillRefs.current[i];
-            if (m) m.scale.set(s, s, 1);
-          }
-        }
+        const plan = activeTelegraphPlanRef.current;
+        const def = activeSkillDefRef.current;
+        const telegraphDur = plan?.telegraphSec ?? 0.8;
 
         if (timerRef.current >= telegraphDur) {
           const lp = gameRefs.playerPosition;
-          if (skillRef.current === 'GROUND_SLAM') {
-            slamFollowThroughUntilRef.current = now + 320;
-            soundEngine.playBossSlam();
-            if (isPointInSpecificBossArena(lp.x, lp.z, arenaCenter)) {
-              triggerCameraShake(0.55, 360);
-            }
-            const sx = slamTargetRef.current.x;
-            const sz = slamTargetRef.current.z;
-            const slamDmg = Math.round(b.attack * 1.15);
-            const bossSource = `Boss (${b.name})`;
-            if (
-              !store.isSpectating &&
-              isPointInSpecificBossArena(lp.x, lp.z, arenaCenter) &&
-              Math.hypot(lp.x - sx, lp.z - sz) <= 3.65
-            ) {
-              store.damagePlayer(slamDmg, undefined, bossSource);
-            }
-            const ring = {
-              position: [sx, 0.22, sz] as [number, number, number],
-              maxRadius: 4.5,
-              color: '#ff595e',
-              durationMs: 500,
-            };
-            store.addRingVfx(ring);
-            if (isMultiplayer) {
-              multiplayerClient.sendGameEvent(
-                'DAMAGE_PLAYER_AOE',
-                {
-                  x: sx,
-                  z: sz,
-                  radius: 3.65,
-                  damage: slamDmg,
-                  fromBossArena: true,
-                  arenaId: bossId,
-                  sourceLabel: bossSource,
-                },
-                'OTHERS'
-              );
-              multiplayerClient.sendGameEvent('RING_VFX', ring, 'OTHERS');
-            }
-          } else if (skillRef.current === 'BOULDER_THROW') {
-            soundEngine.playSwordSwing(3);
-            const baseAngle = Math.atan2(dirX, dirZ);
-            const fanOffsets = [-20, 0, 20].map((deg) => (deg * Math.PI) / 180);
-            const boulderSpeed = 11.5 * speedFactor;
-            for (const offset of fanOffsets) {
-              const a = baseAngle + offset;
-              const proj = {
-                owner: 'BOSS' as const,
-                kind: 'BOULDER' as const,
-                position: [pos.x + Math.sin(a) * 1.6, 1.5, pos.z + Math.cos(a) * 1.6] as [
-                  number,
-                  number,
-                  number,
-                ],
-                velocity: [Math.sin(a) * boulderSpeed, 0, Math.cos(a) * boulderSpeed] as [
-                  number,
-                  number,
-                  number,
-                ],
-                damage: b.attack,
-                radius: 0.72,
-                color: '#8d7b68',
-                maxLifeMs: 2600,
-              };
-              store.spawnProjectile(proj);
-              if (isMultiplayer) {
-                multiplayerClient.sendGameEvent('SPAWN_PROJECTILE', { projectile: proj }, 'OTHERS');
-              }
-            }
-          } else if (skillRef.current === 'RING_OF_BLIGHT') {
-            soundEngine.playBossSlam();
-            if (isPointInSpecificBossArena(lp.x, lp.z, arenaCenter)) {
-              triggerCameraShake(0.3, 220);
-            }
-            const orbSpeed = 9.8 * speedFactor;
-            for (let i = 0; i < 8; i++) {
-              const a = (i / 8) * Math.PI * 2 + yawRef.current;
-              const orb = {
-                owner: 'BOSS' as const,
-                kind: 'BLIGHT_ORB' as const,
-                position: [pos.x + Math.sin(a) * 1.4, 1.35, pos.z + Math.cos(a) * 1.4] as [
-                  number,
-                  number,
-                  number,
-                ],
-                velocity: [Math.sin(a) * orbSpeed, 0, Math.cos(a) * orbSpeed] as [
-                  number,
-                  number,
-                  number,
-                ],
-                damage: Math.round(b.attack * 0.85),
-                radius: 0.52,
-                color: '#ff2e63',
-                maxLifeMs: 2800,
-              };
-              store.spawnProjectile(orb);
-              if (isMultiplayer) {
-                multiplayerClient.sendGameEvent('SPAWN_PROJECTILE', { projectile: orb }, 'OTHERS');
-              }
-            }
-            const ring = {
-              position: [pos.x, 0.22, pos.z] as [number, number, number],
-              maxRadius: 5.5,
-              color: '#ff2e63',
-              durationMs: 480,
-            };
-            store.addRingVfx(ring);
-            if (isMultiplayer) {
-              multiplayerClient.sendGameEvent('RING_VFX', ring, 'OTHERS');
-            }
-          } else if (skillRef.current === 'MIRE_SPIT') {
-            soundEngine.playSwordSwing(2);
-            const targets = mireTargetsRef.current;
-            const arcDurationMs = 620;
-            const arcHeight = 3.4;
-            const arcSec = arcDurationMs / 1000;
+          if (def && plan) {
+            const exec = resolveSkillExecution({
+              skillDef: def,
+              slot: activeSkillSlotRef.current,
+              telegraphPlan: plan,
+              bossPos: [pos.x, pos.z],
+              bossAttack: Math.round(b.attack * phaseAtkMult),
+              phase: activePhaseCfg.phase,
+              speedFactor,
+              arenaCenter,
+              arenaRadius: bossCreatureDef?.skills?.defaultArenaRadius || SHRINE_RADIUS,
+              bossName: b.name,
+            });
 
-            for (let i = 0; i < targets.length; i++) {
-              const [tx, , tz] = targets[i];
-              const startPos: [number, number, number] = [pos.x, 2.55, pos.z];
-              const endPos: [number, number, number] = [tx, 0.132, tz];
-              const vx = (tx - startPos[0]) / arcSec;
-              const vz = (tz - startPos[2]) / arcSec;
+            cooldownReadyAtRef.current[def.id] = now + Math.round((exec.cooldownSec * 1000) / diffSpeedMult);
+            if (def.deliveryType === 'AOE_CIRCLE' || def.deliveryType === 'CONE_CLEAVE') {
+              slamFollowThroughUntilRef.current = now + 320;
+            }
 
-              const glob = {
-                owner: 'BOSS' as const,
-                kind: 'MUD_GLOB' as const,
-                position: startPos,
-                velocity: [vx, 0, vz] as [number, number, number],
-                damage: Math.round(b.attack * 0.65),
-                radius: 0.48,
-                color: '#7e22ce',
-                maxLifeMs: arcDurationMs + 350,
-                arcStart: startPos,
-                arcTarget: endPos,
-                arcDurationMs,
-                arcHeight,
-              };
-              store.spawnProjectile(glob);
+            if (exec.soundKey === 'BOSS_SLAM' || exec.soundKey === 'ROAR') {
+              soundEngine.playBossSlam();
+            } else {
+              soundEngine.playSwordSwing(exec.soundKey === 'CAST_ARCANE' ? 2 : 3);
+            }
+
+            if (exec.cameraShake > 0.05 && isPointInSpecificBossArena(lp.x, lp.z, arenaCenter)) {
+              triggerCameraShake(exec.cameraShake, 320);
+            }
+
+            for (const aoe of exec.aoeCircles) {
+              if (
+                !store.isSpectating &&
+                isPointInSpecificBossArena(lp.x, lp.z, arenaCenter) &&
+                Math.hypot(lp.x - aoe.x, lp.z - aoe.z) <= aoe.radius
+              ) {
+                store.damagePlayer(aoe.damage, undefined, aoe.sourceLabel);
+              }
               if (isMultiplayer) {
                 multiplayerClient.sendGameEvent(
-                  'SPAWN_PROJECTILE',
-                  { projectile: { ...glob, cosmeticOnly: true } },
+                  'DAMAGE_PLAYER_AOE',
+                  {
+                    x: aoe.x,
+                    z: aoe.z,
+                    radius: aoe.radius,
+                    damage: aoe.damage,
+                    fromBossArena: true,
+                    arenaId: bossId,
+                    sourceLabel: aoe.sourceLabel,
+                  },
                   'OTHERS'
                 );
               }
+            }
+
+            for (const cone of exec.coneHits) {
+              if (
+                !store.isSpectating &&
+                isPointInSpecificBossArena(lp.x, lp.z, arenaCenter) &&
+                isPointInCone(lp.x, lp.z, cone.originX, cone.originZ, cone.yaw, cone.radius, cone.angleDeg)
+              ) {
+                store.damagePlayer(cone.damage, undefined, cone.sourceLabel);
+              }
+            }
+
+            if (exec.dashCharges.length > 0) {
+              const dc = exec.dashCharges[0];
+              dashStateRef.current = {
+                ...dc,
+                elapsed: 0,
+                hitLocal: false,
+              };
+            }
+
+            for (const proj of exec.projectiles) {
+              store.spawnProjectile(proj);
+              if (isMultiplayer) {
+                multiplayerClient.sendGameEvent(
+                  'SPAWN_PROJECTILE',
+                  { projectile: proj.arcDurationMs ? { ...proj, cosmeticOnly: true } : proj },
+                  'OTHERS'
+                );
+              }
+            }
+
+            for (const ring of exec.rings) {
+              store.addRingVfx(ring);
+              if (isMultiplayer) {
+                multiplayerClient.sendGameEvent('RING_VFX', ring, 'OTHERS');
+              }
+            }
+
+            if (exec.summons.length > 0) {
+              store.summonBossMinions(bossId);
             }
           }
 
@@ -616,21 +720,23 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
               currentSkill: 'NONE',
               telegraphTargets: [],
               telegraphProgress: 0,
+              activeTelegraph: null,
+              activeTelegraphStartedAt: 0,
             },
             bossId
           );
           skillRef.current = 'NONE';
+          activeTelegraphPlanRef.current = null;
           aiPhaseRef.current = 'COOLDOWN';
           timerRef.current = 0;
         }
       } else if (aiPhaseRef.current === 'COOLDOWN') {
-        // Active tactical circle-step recovery so Boss stays alive & fluid between skills
         const recoverSpeed = 1.25 * speedFactor;
         const perpX = -dirZ * strafeDirRef.current;
         const perpZ = dirX * strafeDirRef.current;
         targetVx = perpX * recoverSpeed + (dist > 5.5 ? dirX * recoverSpeed * 0.55 : 0);
         targetVz = perpZ * recoverSpeed + (dist > 5.5 ? dirZ * recoverSpeed * 0.55 : 0);
-        if (timerRef.current >= 1.05) {
+        if (timerRef.current >= (recoveryDurRef.current || 1.05)) {
           aiPhaseRef.current = 'CHASE';
           timerRef.current = 0;
         }
@@ -686,29 +792,51 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     animatorRef.current?.transitionTo(animState, 0.14);
     animatorRef.current?.update(dt);
 
-    // Dynamic torso lean, shoulder roll, twist & footstep heave on inner mesh (keeps slerpYaw pure!)
     const isMovingVisually = walkNorm > 0.12 && !isTelegraphAny && !isSlammingDown;
-    const targetPitch = isTelegraphMire
-      ? -0.24
-      : isTelegraphSlam
-      ? -0.18
-      : isSlammingDown
-      ? 0.24
-      : isMovingVisually
-      ? 0.085 * walkNorm
-      : 0;
-    const targetRoll = isMovingVisually
-      ? strideSin * 0.075 * Math.min(1, walkNorm)
-      : isTelegraphAny
-      ? Math.sin(t * 22) * 0.025
-      : 0;
-    const targetTwist = isMovingVisually ? -strideSin * 0.11 * Math.min(1, walkNorm) : 0;
-    const targetBounceY = isMovingVisually ? strideAbs * 0.14 * Math.min(1, walkNorm) : 0;
+    // 1) If Boss has embedded .glb clips, drive them directly (supporting per-skill animClipOverride!)
+    if (glbAnimatorRef.current) {
+      const clipOverride = b.activeTelegraph?.animClipOverride;
+      if (isTelegraphAny && clipOverride && glbAnimatorRef.current.playClipByName(clipOverride)) {
+        // playing per-skill clip override
+      } else {
+        const clipState: CreatureClipState = isTelegraphAny || isSlammingDown
+          ? b.activeTelegraph?.defaultAnimSlot === 'skill1'
+            ? 'SKILL1'
+            : b.activeTelegraph?.defaultAnimSlot === 'skill2'
+              ? 'SKILL2'
+              : b.activeTelegraph?.defaultAnimSlot === 'roar'
+                ? 'ENRAGE'
+                : 'ATTACK'
+          : walkNorm > 0.12
+            ? 'CHASE'
+            : 'IDLE';
+        glbAnimatorRef.current.transitionTo(clipState);
+      }
+      glbAnimatorRef.current.update(dt);
+    } else {
+      // Dynamic torso lean, shoulder roll, twist & footstep heave on inner mesh (keeps slerpYaw pure!)
+      const targetPitch = isTelegraphMire
+        ? -0.24
+        : isTelegraphSlam
+        ? -0.18
+        : isSlammingDown
+        ? 0.24
+        : isMovingVisually
+        ? 0.085 * walkNorm
+        : 0;
+      const targetRoll = isMovingVisually
+        ? strideSin * 0.075 * Math.min(1, walkNorm)
+        : isTelegraphAny
+        ? Math.sin(t * 22) * 0.025
+        : 0;
+      const targetTwist = isMovingVisually ? -strideSin * 0.11 * Math.min(1, walkNorm) : 0;
+      const targetBounceY = isMovingVisually ? strideAbs * 0.14 * Math.min(1, walkNorm) : 0;
 
-    clonedScene.rotation.x = THREE.MathUtils.damp(clonedScene.rotation.x, targetPitch, 11, dt);
-    clonedScene.rotation.z = THREE.MathUtils.damp(clonedScene.rotation.z, targetRoll, 11, dt);
-    clonedScene.rotation.y = THREE.MathUtils.damp(clonedScene.rotation.y, targetTwist, 11, dt);
-    clonedScene.position.y = THREE.MathUtils.damp(clonedScene.position.y, targetBounceY, 13, dt);
+      clonedScene.rotation.x = THREE.MathUtils.damp(clonedScene.rotation.x, targetPitch, 11, dt);
+      clonedScene.rotation.z = THREE.MathUtils.damp(clonedScene.rotation.z, targetRoll, 11, dt);
+      clonedScene.rotation.y = THREE.MathUtils.damp(clonedScene.rotation.y, targetTwist, 11, dt);
+      clonedScene.position.y = THREE.MathUtils.damp(clonedScene.position.y, targetBounceY, 13, dt);
+    }
 
     // Alternating heavy stride arm swing & dramatic skill wind-up/slam on Boss_Arm_L & Boss_Arm_R
     if (armL && armR) {
@@ -824,11 +952,21 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
         </mesh>
 
         <group name="BossBodyAnim">
-          <primitive object={clonedScene} />
+          <group
+            position={[0, customOffsetY, 0]}
+            rotation={[0, customRotYRad, 0]}
+            scale={customScale}
+          >
+            <primitive object={clonedScene} />
+          </group>
         </group>
       </group>
 
-      {bossActive && currentSkill === 'GROUND_SLAM' && (
+      {bossActive && activeTelegraph && (
+        <BossTelegraph3D plan={activeTelegraph} startedAtMs={activeTelegraphStartedAt} />
+      )}
+
+      {bossActive && !activeTelegraph && currentSkill === 'GROUND_SLAM' && (
         <group position={fallbackPos}>
           <mesh rotation={[-Math.PI / 2, 0, 0]}>
             <ringGeometry args={[telegraphRadius - 0.18, telegraphRadius, 32]} />
@@ -848,6 +986,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       )}
 
       {bossActive &&
+        !activeTelegraph &&
         currentSkill === 'MIRE_SPIT' &&
         (telegraphTargets && telegraphTargets.length > 0
           ? telegraphTargets

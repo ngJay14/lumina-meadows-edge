@@ -10,6 +10,7 @@ interface AdminNumericInputProps {
   className?: string;
   title?: string;
   placeholder?: string;
+  disabled?: boolean;
 }
 
 const DEFAULT_NUMERIC_INPUT_CLASS =
@@ -32,6 +33,7 @@ export function AdminNumericInput({
   className = '',
   title,
   placeholder,
+  disabled = false,
 }: AdminNumericInputProps) {
   const isDecimal = allowDecimal ?? (step > 0 && step < 1);
   const [focused, setFocused] = useState(false);
@@ -81,6 +83,7 @@ export function AdminNumericInput({
       value={text}
       title={title}
       placeholder={placeholder}
+      disabled={disabled}
       step={step}
       onFocus={() => setFocused(true)}
       onChange={(e) => {

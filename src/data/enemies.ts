@@ -7,6 +7,11 @@ import {
   getActiveWorldHalfSize,
   isInShrine,
 } from './worldLayout';
+import { getLiveWorldRegions } from './worldRegionsStore';
+import { getLiveCreatureAssetById } from '../store/useCreatureAssetStore';
+import { archetypeToLegacyEnemyKind } from '../../shared/creatureAssetTypes.mjs';
+import { signedDistanceToRegion } from '../../shared/worldRegions.mjs';
+import { isNearWater } from '../../shared/worldPhysicalRules.mjs';
 
 export const START_CLEARING_SAFE_CENTER: [number, number] = [0, 27.5];
 export const START_CLEARING_SAFE_RADIUS = 11.2;
@@ -211,8 +216,11 @@ export function createDistributedEnemies({
   const isPositionValid = (x: number, z: number, placed: [number, number][], minDist: number): boolean => {
     if (Math.abs(x) > span || Math.abs(z) > span) return false;
 
-    // Stay clear of ALL 1–3 Boss Spirit Shrine Arenas
+    // Stay clear of ALL Boss Spirit Shrine Arenas
     if (isInShrine(x, z, 4.2)) return false;
+
+    // Stay clear of rivers and lakes
+    if (isNearWater(x, z, getLiveWorldRegions(), undefined, 1.6)) return false;
 
     // Keep Start Clearing sanctuary safe in Solo & Co-op (while allowing SW/SE forest flanks!)
     if (mode !== 'PVP') {
@@ -246,6 +254,194 @@ export function createDistributedEnemies({
 
     return true;
   };
+
+  // === DATA-DRIVEN REGION MOB SPAWNER (Open World SOLO/COOP) ===
+  const worldRegions = getLiveWorldRegions();
+  const regionsWithRules =
+    mode !== 'PVP'
+      ? worldRegions.regions.filter(
+          (r) => r.enabled && !r.isSafeZone && Array.isArray(r.mobSpawns) && r.mobSpawns.length > 0
+        )
+      : [];
+
+  if (regionsWithRules.length > 0) {
+    const regionEnemies: EnemyEntity[] = [];
+    const globalPlaced: [number, number][] = [];
+    const prefix = `mob-${seed}`;
+    let seq = 0;
+
+    for (const region of regionsWithRules) {
+      const densityMult = Math.max(0, region.mobDensityMult ?? 1.0);
+      if (densityMult <= 0.01) continue;
+      const maxInRegion = Math.max(0, Math.min(80, region.maxActiveMobs ?? 22));
+      if (maxInRegion === 0) continue;
+
+      let spawnedInRegion = 0;
+      const halfW = Math.max(20, (region.width || 160) * 0.5);
+      const halfH = Math.max(20, (region.height || 160) * 0.5);
+
+      for (const rule of region.mobSpawns || []) {
+        if (!rule.enabled || spawnedInRegion >= maxInRegion) continue;
+        const cDef = getLiveCreatureAssetById(rule.creatureId);
+        const kind: EnemyKind = cDef
+          ? (archetypeToLegacyEnemyKind(cDef.archetype) as EnemyKind)
+          : rule.creatureId.includes('wisp')
+            ? 'WISP'
+            : rule.creatureId.includes('wolf')
+              ? 'WOLF'
+              : 'SLIME';
+
+        const spawnOneAt = (px: number, pz: number, overrideScale?: number) => {
+          if (spawnedInRegion >= maxInRegion) return;
+          seq += 1;
+          spawnedInRegion += 1;
+          globalPlaced.push([px, pz]);
+
+          const lvMin = rule.levelMinOverride > 0 ? rule.levelMinOverride : region.levelMin || 1;
+          const lvMax = rule.levelMaxOverride > 0 ? Math.max(lvMin, rule.levelMaxOverride) : Math.max(lvMin, region.levelMax || lvMin);
+          const regLevel = Math.max(
+            totalPlayerLevel,
+            lvMin + Math.floor(rng() * (lvMax - lvMin + 1))
+          );
+
+          const isElite = rule.eliteChance > 0 && rng() < rule.eliteChance;
+          const eliteHpMult = isElite ? 1.9 : 1.0;
+          const eliteAtkMult = isElite ? 1.35 : 1.0;
+          const eliteExpMult = isElite ? 2.2 : 1.0;
+
+          const baseHp = cDef ? cDef.combat.maxHp : ENEMY_TEMPLATES[kind].maxHp;
+          const baseAtk = cDef ? cDef.combat.attack : ENEMY_TEMPLATES[kind].attack;
+          const baseDef = cDef ? cDef.combat.defense : ENEMY_TEMPLATES[kind].defense;
+          const baseSpd = cDef ? cDef.combat.moveSpeed : ENEMY_TEMPLATES[kind].speed;
+          const baseExp = cDef ? cDef.rewards.expReward : ENEMY_TEMPLATES[kind].expReward;
+          const hpPct = (cDef ? cDef.combat.hpPerLevelPct : 14) / 100;
+          const atkPct = (cDef ? cDef.combat.atkPerLevelPct : 8) / 100;
+          const lvDelta = Math.max(0, regLevel - 1);
+
+          const maxHp = Math.max(
+            10,
+            Math.round(
+              baseHp *
+                (1 + lvDelta * hpPct) *
+                (region.mobHpMult || 1) *
+                difficulty.enemyHpMult *
+                eliteHpMult
+            )
+          );
+          const attack = Math.max(
+            2,
+            Math.round(
+              baseAtk *
+                (1 + Math.min(lvDelta, 15) * atkPct + Math.max(0, lvDelta - 15) * (atkPct * 0.45)) *
+                (region.mobAtkMult || 1) *
+                difficulty.enemyAtkMult *
+                eliteAtkMult
+            )
+          );
+          const expReward = Math.max(
+            5,
+            Math.round(
+              baseExp *
+                (1 + lvDelta * 0.1) *
+                (region.mobExpMult ?? 1) *
+                difficulty.rewardMult *
+                eliteExpMult
+            )
+          );
+
+          const scaleRoll =
+            overrideScale ??
+            rule.scaleMin + rng() * Math.max(0, rule.scaleMax - rule.scaleMin);
+          const finalScale = Number(
+            ((cDef?.transform.defaultScale ?? 1.0) * scaleRoll * (isElite ? 1.25 : 1.0)).toFixed(2)
+          );
+          const baseRespawn =
+            rule.respawnSecOverride > 0
+              ? rule.respawnSecOverride
+              : cDef?.rewards.respawnSec ?? 22;
+
+          regionEnemies.push({
+            id: `${prefix}-${region.id}-${seq}`,
+            kind,
+            name: cDef ? cDef.name.vi : ENEMY_TEMPLATES[kind].name,
+            level: regLevel,
+            spawnPos: [px, 0, pz],
+            position: [px, 0, pz],
+            hp: maxHp,
+            maxHp,
+            attack,
+            defense: baseDef + Math.min(8, Math.floor(lvDelta / 4)),
+            speed: baseSpd,
+            expReward,
+            state: 'PATROL',
+            respawnAt: null,
+            hurtFlashUntil: 0,
+            isMinion: false,
+            creatureId: rule.creatureId,
+            regionId: region.id,
+            isElite,
+            modelUrl: cDef?.modelUrl,
+            scale: finalScale,
+            tintHex: cDef?.transform.tintHex || undefined,
+            hpBarHeightOffset: cDef?.transform.hpBarHeightOffset,
+            aggroRange: cDef?.ai.aggroRange,
+            attackRange: cDef?.combat.attackRange,
+            leashRange: cDef?.ai.leashRange,
+            respawnSec: Math.max(5, Math.round(baseRespawn * (region.mobRespawnMult ?? 1.0))),
+          });
+        };
+
+        if (rule.placementMode === 'FIXED_PLACEMENTS') {
+          for (const pt of rule.fixedPoints || []) {
+            if (spawnedInRegion >= maxInRegion) break;
+            const packCount =
+              rule.packSizeMin + Math.floor(rng() * (Math.max(rule.packSizeMin, rule.packSizeMax) - rule.packSizeMin + 1));
+            for (let p = 0; p < packCount && spawnedInRegion < maxInRegion; p++) {
+              const ang = (p / Math.max(1, packCount)) * Math.PI * 2 + rng() * 0.5;
+              const dist = p === 0 ? 0 : 1.8 + rng() * 2.2;
+              const px = Number((pt.x + Math.cos(ang) * dist).toFixed(2));
+              const pz = Number((pt.z + Math.sin(ang) * dist).toFixed(2));
+              if (Math.abs(px) <= span && Math.abs(pz) <= span) {
+                spawnOneAt(px, pz, pt.scale);
+              }
+            }
+          }
+        } else {
+          const desiredNests = Math.max(0, Math.round(rule.targetCount * densityMult));
+          const minSpacing = Math.max(4, rule.minSpacing || 14);
+          let attempts = 0;
+          let nestsPlaced = 0;
+          const maxAttempts = desiredNests * 28 + 20;
+          while (nestsPlaced < desiredNests && spawnedInRegion < maxInRegion && attempts < maxAttempts) {
+            attempts++;
+            const x = Number((region.centerX + (rng() * 2 - 1) * halfW).toFixed(2));
+            const z = Number((region.centerZ + (rng() * 2 - 1) * halfH).toFixed(2));
+            if (signedDistanceToRegion(x, z, region) > -3) continue;
+            if (!isPositionValid(x, z, globalPlaced, minSpacing * (attempts > maxAttempts * 0.65 ? 0.75 : 1.0))) {
+              continue;
+            }
+            nestsPlaced++;
+            const packCount =
+              rule.packSizeMin + Math.floor(rng() * (Math.max(rule.packSizeMin, rule.packSizeMax) - rule.packSizeMin + 1));
+            spawnOneAt(x, z);
+            for (let p = 1; p < packCount && spawnedInRegion < maxInRegion; p++) {
+              const ang = rng() * Math.PI * 2;
+              const dist = 2.2 + rng() * 2.5;
+              const mx = Number((x + Math.cos(ang) * dist).toFixed(2));
+              const mz = Number((z + Math.sin(ang) * dist).toFixed(2));
+              if (signedDistanceToRegion(mx, mz, region) <= -2 && isPositionValid(mx, mz, globalPlaced, 2.0)) {
+                spawnOneAt(mx, mz);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (regionEnemies.length > 0) {
+      return regionEnemies;
+    }
+  }
 
   // Build jittered stratified grid covering the entire playable map
   const cols = Math.max(4, Math.ceil(Math.sqrt(targetCount)));

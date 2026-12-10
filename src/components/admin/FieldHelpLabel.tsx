@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 import { ASSET_FIELD_HELP } from '../../../shared/mapAssetTypes.mjs';
+import { CREATURE_FIELD_HELP } from '../../../shared/creatureAssetTypes.mjs';
+import { SKILL_FIELD_HELP } from '../../../shared/bossSkillTypes.mjs';
 
 interface FieldHelpLabelProps {
   label: string;
@@ -22,7 +24,8 @@ export function FieldHelpLabel({
   className = '',
 }: FieldHelpLabelProps) {
   const [open, setOpen] = useState(false);
-  const entry = ASSET_FIELD_HELP[helpKey];
+  const entry =
+    ASSET_FIELD_HELP[helpKey] ?? CREATURE_FIELD_HELP[helpKey] ?? SKILL_FIELD_HELP[helpKey];
 
   return (
     <div className={`space-y-0.5 ${className}`}>

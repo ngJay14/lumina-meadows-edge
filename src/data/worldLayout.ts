@@ -180,8 +180,45 @@ export function computeBossArenasForWorld(
   const count = getBossArenaCountForMode(mode, playerCount, tutorialMode);
   const maxEdge = Math.max(20, halfSize - 18.5);
 
-  let centers: [number, number][];
   const worldRegions = getLiveWorldRegions();
+
+  // Data-driven Boss Spawns from Region Boss Rules (Open World SOLO/COOP)
+  if (!tutorialMode && mode !== 'PVP') {
+    const explicitArenas: BossArena[] = [];
+    for (const r of worldRegions.regions) {
+      if (!r.enabled) continue;
+      if (Array.isArray(r.bossSpawns) && r.bossSpawns.length > 0) {
+        for (const bs of r.bossSpawns) {
+          if (!bs.enabled) continue;
+          const idx = explicitArenas.length;
+          const bx = Math.max(-maxEdge, Math.min(maxEdge, Number(bs.arenaX.toFixed(1))));
+          const bz = Math.max(-maxEdge, Math.min(maxEdge, Number(bs.arenaZ.toFixed(1))));
+          const rad = Math.max(10, Math.min(34, bs.arenaRadius || SHRINE_RADIUS));
+          explicitArenas.push({
+            arenaId: `boss-${idx + 1}`,
+            index: idx,
+            romanNumeral: ROMAN_NUMERALS[idx] ?? String(idx + 1),
+            center: [bx, bz],
+            radius: rad,
+            wallRadius: Math.max(rad - 1.0, 9.0),
+            isAwakened: false,
+            isCleared: false,
+            regionId: r.id,
+            creatureId: bs.creatureId,
+            customName: bs.customNameOverride?.vi || bs.customNameOverride?.en || undefined,
+            hpMult: bs.hpMult,
+            atkMult: bs.atkMult,
+            respawnSec: bs.respawnSec,
+          });
+        }
+      }
+    }
+    if (explicitArenas.length > 0) {
+      return explicitArenas.slice(0, 12);
+    }
+  }
+
+  let centers: [number, number][];
   const bossRegions =
     !tutorialMode && mode !== 'PVP'
       ? worldRegions.regions.filter((r) => r.enabled && r.hasBossArena)

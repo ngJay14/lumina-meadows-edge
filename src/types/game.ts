@@ -1,3 +1,5 @@
+import type { BossTelegraphPlan } from '../../shared/bossSkillEngine.mjs';
+
 export type DifficultyPreset = 'EASY' | 'NORMAL' | 'HARD' | 'NIGHTMARE' | 'CUSTOM';
 
 export interface DifficultyConfig {
@@ -19,6 +21,12 @@ export interface BossArena {
   wallRadius: number;
   isAwakened: boolean;
   isCleared: boolean;
+  regionId?: string;
+  creatureId?: string;
+  customName?: string;
+  hpMult?: number;
+  atkMult?: number;
+  respawnSec?: number;
 }
 
 export type Rarity = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
@@ -128,6 +136,18 @@ export interface EnemyEntity {
   hurtFlashUntil: number;
   isMinion?: boolean;
   arenaId?: string;
+  /** Optional Data-Driven Creature Asset overrides */
+  creatureId?: string;
+  regionId?: string;
+  isElite?: boolean;
+  modelUrl?: string;
+  scale?: number;
+  tintHex?: string;
+  hpBarHeightOffset?: number;
+  aggroRange?: number;
+  attackRange?: number;
+  leashRange?: number;
+  respawnSec?: number;
 }
 
 export type BossSkill =
@@ -146,7 +166,7 @@ export interface BossEntity {
   name: string;
   active: boolean;
   defeated: boolean;
-  phase: 1 | 2;
+  phase: number;
   phase2Threshold: number;
   hp: number;
   maxHp: number;
@@ -160,8 +180,18 @@ export interface BossEntity {
   telegraphTargets?: [number, number, number][];
   telegraphRadius: number;
   telegraphProgress: number; // 0 -> 1
+  activeTelegraph?: BossTelegraphPlan | null;
+  activeTelegraphStartedAt?: number;
   summonedMinions: boolean;
   hurtFlashUntil: number;
+  /** Optional Data-Driven Boss Asset overrides */
+  creatureId?: string;
+  regionId?: string;
+  modelUrl?: string;
+  scale?: number;
+  tintHex?: string;
+  respawnSec?: number;
+  title?: string;
 }
 
 export interface ProjectileEntity {
@@ -432,7 +462,7 @@ export interface BossNetSnapshot {
   name: string;
   active: boolean;
   defeated: boolean;
-  phase: 1 | 2;
+  phase: number;
   hp: number;
   maxHp: number;
   position: [number, number, number];

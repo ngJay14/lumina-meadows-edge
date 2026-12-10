@@ -9,6 +9,16 @@
  */
 
 import { getActiveGameConfig } from './gameConfig.mjs';
+import { getActiveCreatureAssets, getActiveSkillDefinitions } from './db.mjs';
+import {
+  buildSkillDefMap,
+  buildTelegraphPlan,
+  isPointInCone,
+  isPointInDashLane,
+  resolveBossPhase,
+  resolveSkillExecution,
+  selectNextBossSkill,
+} from '../shared/bossSkillEngine.mjs';
 
 const SIM_TICK_MS = 50; // 20 Hz fixed simulation tick
 const SHRINE_RADIUS = 12.0;
@@ -420,6 +430,13 @@ export class RoomSimulation {
       burnDps: 6,
       lastBurnTickAt: 0,
       summonedMinions: false,
+      cooldownReadyAt: {},
+      activeSkillDef: null,
+      activeSkillSlot: null,
+      activeTelegraphPlan: null,
+      dashState: null,
+      enteredPhases: new Set([1]),
+      recoveryDur: 1.05,
       };
     });
   }
@@ -765,6 +782,7 @@ export class RoomSimulation {
     for (let i = 0; i < this.enemies.length; i++) {
       this.stepEnemy(this.enemies[i], dt, now, tSec, anyBossActive);
     }
+    this.resolveEnemySeparation();
 
     // 4. Step All Bosses (20Hz authoritative)
     for (let i = 0; i < this.bosses.length; i++) {
@@ -773,6 +791,67 @@ export class RoomSimulation {
 
     // 5. Broadcast ultra-compact 20Hz SIM_TICK packet!
     this.broadcastSimTick(now);
+  }
+
+  resolveEnemySeparation() {
+    const list = this.enemies;
+    const n = list.length;
+    if (n < 2) return;
+    const maxB = this.halfSize - 1.5;
+
+    for (let i = 0; i < n; i++) {
+      const a = list[i];
+      if (!a || a.state === 'DEAD') continue;
+      const rA = (a.kind === 'WOLF' ? 0.92 : a.kind === 'WISP' ? 0.78 : 0.72) * (a.isElite ? 1.22 : 1.0);
+
+      for (let j = i + 1; j < n; j++) {
+        const b = list[j];
+        if (!b || b.state === 'DEAD') continue;
+        const rB = (b.kind === 'WOLF' ? 0.92 : b.kind === 'WISP' ? 0.78 : 0.72) * (b.isElite ? 1.22 : 1.0);
+        const minDist = rA + rB + 0.16;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= minDist * minDist) continue;
+
+        let nx;
+        let nz;
+        let overlap;
+        if (distSq > 0.0001) {
+          const d = Math.sqrt(distSq);
+          nx = dx / d;
+          nz = dz / d;
+          overlap = minDist - d;
+        } else {
+          const ang = ((i * 137.508) % 360) * (Math.PI / 180);
+          nx = Math.cos(ang);
+          nz = Math.sin(ang);
+          overlap = minDist;
+        }
+        const halfPush = overlap * 0.5;
+        a.x = Math.max(-maxB, Math.min(maxB, a.x - nx * halfPush));
+        a.z = Math.max(-maxB, Math.min(maxB, a.z - nz * halfPush));
+        b.x = Math.max(-maxB, Math.min(maxB, b.x + nx * halfPush));
+        b.z = Math.max(-maxB, Math.min(maxB, b.z + nz * halfPush));
+      }
+
+      // Also keep minions from overlapping inside a living Boss's body
+      if (a.isMinion) {
+        for (let k = 0; k < this.bosses.length; k++) {
+          const boss = this.bosses[k];
+          if (!boss.active || boss.defeated) continue;
+          const dx = a.x - boss.x;
+          const dz = a.z - boss.z;
+          const minBossDist = rA + 2.1;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minBossDist * minBossDist && dSq > 0.0001) {
+            const d = Math.sqrt(dSq);
+            a.x = boss.x + (dx / d) * minBossDist;
+            a.z = boss.z + (dz / d) * minBossDist;
+          }
+        }
+      }
+    }
   }
 
   stepEnemy(e, dt, now, tSec, anyBossActive) {
@@ -1174,16 +1253,88 @@ export class RoomSimulation {
     const dirZ = (nearest.z - b.z) / dist;
     b.yaw = Math.atan2(dirX, dirZ);
 
-    if (b.phase === 2 && !b.summonedMinions) {
+    const creatureList = getActiveCreatureAssets();
+    const bossAsset =
+      creatureList.find((c) => c.category === 'BOSS' && (c.id === b.creatureId || c.slug === b.creatureId)) ||
+      creatureList.find((c) => c.category === 'BOSS') ||
+      null;
+    const skillDefsMap = buildSkillDefMap(getActiveSkillDefinitions());
+
+    // Multi-Phase resolution (2-4 phases)
+    const hpRatio = b.maxHp > 0 ? b.hp / b.maxHp : 1;
+    const { active: activePhaseCfg } = resolveBossPhase(
+      hpRatio,
+      bossAsset?.skills?.phases,
+      bossAsset?.skills?.phase2HpThreshold ?? 0.5,
+      bossAsset?.skills?.phase2AtkMult ?? 1.28,
+      bossAsset?.skills?.phase2SpeedMult ?? 1.22
+    );
+    let pendingOnEnterSkillId = '';
+    if (activePhaseCfg.phase > b.phase) {
+      b.phase = activePhaseCfg.phase;
+      if (!b.enteredPhases) b.enteredPhases = new Set([1]);
+      if (!b.enteredPhases.has(activePhaseCfg.phase)) {
+        b.enteredPhases.add(activePhaseCfg.phase);
+        if (activePhaseCfg.onEnterSkillId) {
+          pendingOnEnterSkillId = activePhaseCfg.onEnterSkillId;
+        }
+      }
+    }
+
+    if (b.phase >= 2 && !b.summonedMinions && !bossAsset?.skills?.phases?.some((p) => p.onEnterSkillId)) {
       b.summonedMinions = true;
       this.summonBossMinions(b);
     }
 
-    const speedFactor = (b.phase === 2 ? 1.25 : 1.0) * b.speedMult;
+    const phaseAtkMult = activePhaseCfg.atkMult || (b.phase >= 2 ? 1.25 : 1.0);
+    const speedFactor = (activePhaseCfg.speedMult || (b.phase >= 2 ? 1.25 : 1.0)) * b.speedMult;
     b.timer += dt * speedFactor;
 
     let targetVx = 0;
     let targetVz = 0;
+
+    // Active DASH_CHARGE movement phase
+    if (b.dashState) {
+      const ds = b.dashState;
+      ds.elapsed += dt;
+      const frac = Math.min(1, ds.elapsed / Math.max(0.08, ds.durationSec));
+      b.x = ds.startX + (ds.endX - ds.startX) * frac;
+      b.z = ds.startZ + (ds.endZ - ds.startZ) * frac;
+      b.vx = (ds.endX - ds.startX) / Math.max(0.08, ds.durationSec);
+      b.vz = (ds.endZ - ds.startZ) / Math.max(0.08, ds.durationSec);
+
+      // Hit players intersecting dash lane once per charge
+      for (const p of this.room.players.values()) {
+        if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD' || ds.hitPlayers.has(p.id)) continue;
+        const px = typeof p.x === 'number' ? p.x : 0;
+        const pz = typeof p.z === 'number' ? p.z : 0;
+        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) > SHRINE_WALL_RADIUS) continue;
+        if (isPointInDashLane(px, pz, ds.startX, ds.startZ, b.x, b.z, ds.halfWidth)) {
+          ds.hitPlayers.add(p.id);
+          this.cb.broadcastRoom(this.room, {
+            type: 'GAME_EVENT',
+            senderId: 'SERVER',
+            event: 'DAMAGE_PLAYER_AOE',
+            payload: {
+              x: r2(px),
+              z: r2(pz),
+              radius: 1.8,
+              damage: ds.damage,
+              fromBossArena: true,
+              arenaId: b.id,
+              sourceLabel: ds.sourceLabel,
+            },
+          });
+        }
+      }
+
+      if (frac >= 1) {
+        b.dashState = null;
+        b.vx = 0;
+        b.vz = 0;
+      }
+      return;
+    }
 
     if (b.aiPhase === 'CHASE') {
       b.state = 'CHASE';
@@ -1206,69 +1357,99 @@ export class RoomSimulation {
         targetVx = (perpX * 0.75 - dirX * 0.35) * moveSpeed * 0.48;
         targetVz = (perpZ * 0.75 - dirZ * 0.35) * moveSpeed * 0.48;
       }
-      if (b.timer >= 1.55) {
+      if (b.timer >= 1.55 || pendingOnEnterSkillId) {
         b.timer = 0;
         b.strafeDir = Math.random() < 0.5 ? -strafeDir : strafeDir;
         b.aiPhase = 'TELEGRAPH';
         b.state = 'TELEGRAPH';
 
-        const canMire = now >= b.mireSpitReadyAt && dist >= 4.5 && dist <= 14.5;
-        let nextSkill;
-        if (canMire) {
-          nextSkill = 'MIRE_SPIT';
+        let picked = null;
+        if (pendingOnEnterSkillId && skillDefsMap.has(pendingOnEnterSkillId)) {
+          picked = {
+            def: skillDefsMap.get(pendingOnEnterSkillId),
+            slot:
+              (bossAsset?.skills?.skillSlots || []).find((s) => s.skillId === pendingOnEnterSkillId) || null,
+          };
         } else {
-          const rot = ['GROUND_SLAM', 'BOULDER_THROW', 'RING_OF_BLIGHT'];
-          nextSkill = rot[b.skillIndex % rot.length];
-          b.skillIndex += 1;
+          picked = selectNextBossSkill({
+            skillSlots: bossAsset?.skills?.skillSlots,
+            legacyEnabledSkills: bossAsset?.skills?.enabledSkills || [
+              'GROUND_SLAM',
+              'BOULDER_THROW',
+              'RING_OF_BLIGHT',
+              'MIRE_SPIT',
+            ],
+            skillDefsMap,
+            phase: b.phase,
+            targetDist: dist,
+            nowMs: now,
+            cooldownReadyAt: b.cooldownReadyAt || {},
+          });
         }
-        b.skill = nextSkill;
 
-        if (nextSkill === 'GROUND_SLAM') {
-          b.slamTargetX = nearest.x;
-          b.slamTargetZ = nearest.z;
-          b.telegraphRadius = b.phase === 2 ? 4.4 : 3.7;
-          b.mireTargets = [];
-        } else if (nextSkill === 'MIRE_SPIT') {
-          const count = b.phase === 2 ? 4 : 3;
-          const targets = [];
-          for (let i = 0; i < count; i++) {
-            const ang = (i / count) * Math.PI * 2 + Math.random() * 0.6;
-            const spread = i === 0 ? 0.4 : 2.1 + Math.random() * 1.4;
-            let tx = nearest.x + Math.cos(ang) * spread;
-            let tz = nearest.z + Math.sin(ang) * spread;
-            const adx = tx - b.arenaCenter[0];
-            const adz = tz - b.arenaCenter[1];
-            const ad = Math.hypot(adx, adz);
-            if (ad > SHRINE_WALL_RADIUS - 1.8 && ad > 0.001) {
-              tx = b.arenaCenter[0] + (adx / ad) * (SHRINE_WALL_RADIUS - 1.8);
-              tz = b.arenaCenter[1] + (adz / ad) * (SHRINE_WALL_RADIUS - 1.8);
-            }
-            targets.push([r2(tx), 0.14, r2(tz)]);
-          }
-          b.mireTargets = targets;
-          b.slamTargetX = targets[0][0];
-          b.slamTargetZ = targets[0][2];
-          b.telegraphRadius = 1.6;
-        } else {
-          b.slamTargetX = nearest.x;
-          b.slamTargetZ = nearest.z;
-          b.mireTargets = [];
-        }
+        const plan = buildTelegraphPlan({
+          skillDef: picked.def,
+          slot: picked.slot,
+          bossPos: [b.x, b.z],
+          targetPos: [nearest.x, nearest.z],
+          targetVel: [nearest.vx || 0, nearest.vz || 0],
+          arenaCenter: b.arenaCenter,
+          arenaRadius: bossAsset?.skills?.defaultArenaRadius || SHRINE_RADIUS,
+          phase: b.phase,
+        });
+
+        b.activeSkillDef = picked.def;
+        b.activeSkillSlot = picked.slot;
+        b.activeTelegraphPlan = plan;
+        b.recoveryDur = plan.recoverySec || 1.0;
+
+        // Legacy compatibility fields for compact 20Hz tuple
+        b.skill =
+          picked.def.deliveryType === 'AOE_CIRCLE'
+            ? 'GROUND_SLAM'
+            : picked.def.deliveryType === 'PARABOLIC_HAZARD'
+              ? 'MIRE_SPIT'
+              : picked.def.deliveryType === 'PROJECTILE_RING'
+                ? 'RING_OF_BLIGHT'
+                : 'BOULDER_THROW';
+        b.slamTargetX = plan.targets[0]?.[0] ?? nearest.x;
+        b.slamTargetZ = plan.targets[0]?.[2] ?? nearest.z;
+        b.telegraphRadius = plan.radius;
+        b.mireTargets = plan.targets.length > 1 ? plan.targets : [];
+
+        // Broadcast full dynamic 3D telegraph plan once on cast start (0 bytes per tick!)
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'BOSS_TELEGRAPH',
+          payload: {
+            bossId: b.id,
+            plan,
+            startedAtMs: now,
+          },
+        });
       }
     } else if (b.aiPhase === 'TELEGRAPH') {
-      const telegraphDur =
-        b.skill === 'GROUND_SLAM' ? 1.25 : b.skill === 'MIRE_SPIT' ? 1.05 : 0.8;
+      const telegraphDur = b.activeTelegraphPlan?.telegraphSec ?? 0.85;
       if (b.timer >= telegraphDur) {
         b.timer = 0;
         b.aiPhase = 'COOLDOWN';
         b.state = 'ATTACK';
-        this.executeBossSkill(b, dirX, dirZ, now);
+        this.executeBossSkill(b, phaseAtkMult, speedFactor, now);
         b.skill = 'NONE';
         b.mireTargets = [];
+        b.activeTelegraphPlan = null;
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'BOSS_TELEGRAPH_CLEAR',
+          payload: { bossId: b.id },
+        });
       }
     } else {
       b.state = 'IDLE';
-      if (b.timer >= (b.phase === 2 ? 0.9 : 1.25)) {
+      const recDur = b.recoveryDur || (b.phase >= 2 ? 0.9 : 1.25);
+      if (b.timer >= recDur) {
         b.timer = 0;
         b.aiPhase = 'CHASE';
       }
@@ -1290,138 +1471,136 @@ export class RoomSimulation {
     }
   }
 
-  executeBossSkill(b, dirX, dirZ, now) {
-    const atkMult = b.atkMult;
-    if (b.skill === 'GROUND_SLAM') {
-      const dmg = Math.round((b.phase === 2 ? 32 : 24) * atkMult);
+  executeBossSkill(b, phaseAtkMult, speedFactor, now) {
+    const skillDef = b.activeSkillDef;
+    const plan = b.activeTelegraphPlan;
+    if (!skillDef || !plan) return;
+
+    const baseBossAtk = Math.round(24 * (b.atkMult || 1.0) * (phaseAtkMult || 1.0));
+    const exec = resolveSkillExecution({
+      skillDef,
+      slot: b.activeSkillSlot,
+      telegraphPlan: plan,
+      bossPos: [b.x, b.z],
+      bossAttack: baseBossAtk,
+      phase: b.phase,
+      speedFactor,
+      arenaCenter: b.arenaCenter,
+      arenaRadius: SHRINE_RADIUS,
+      bossName: b.name || 'Boss',
+    });
+
+    if (!b.cooldownReadyAt) b.cooldownReadyAt = {};
+    b.cooldownReadyAt[skillDef.id] = now + Math.round((exec.cooldownSec * 1000) / Math.max(0.5, b.speedMult || 1));
+
+    // 1. Ring VFX
+    for (const ring of exec.rings) {
       this.cb.broadcastRoom(this.room, {
         type: 'GAME_EVENT',
         senderId: 'SERVER',
         event: 'RING_VFX',
-        payload: {
-          position: [r2(b.slamTargetX), 0.18, r2(b.slamTargetZ)],
-          maxRadius: b.telegraphRadius + 0.6,
-          color: '#ef4444',
-          durationMs: 460,
-        },
+        payload: ring,
       });
+    }
+
+    // 2. AOE_CIRCLE impacts
+    for (const aoe of exec.aoeCircles) {
       this.cb.broadcastRoom(this.room, {
         type: 'GAME_EVENT',
         senderId: 'SERVER',
         event: 'DAMAGE_PLAYER_AOE',
         payload: {
-          x: r2(b.slamTargetX),
-          z: r2(b.slamTargetZ),
-          radius: b.telegraphRadius + 0.35,
-          damage: dmg,
+          x: aoe.x,
+          z: aoe.z,
+          radius: aoe.radius,
+          damage: aoe.damage,
           fromBossArena: true,
           arenaId: b.id,
-          sourceLabel: `${b.name} (Đập Đất)`,
+          sourceLabel: aoe.sourceLabel,
         },
       });
-    } else if (b.skill === 'MIRE_SPIT') {
-      b.mireSpitReadyAt = now + Math.round((10500 + Math.random() * 2000) / Math.max(0.5, b.speedMult));
-      const dmg = Math.round(16 * atkMult);
-      for (let i = 0; i < b.mireTargets.length; i++) {
-        const tgt = b.mireTargets[i];
-        const proj = {
-          owner: 'BOSS',
-          kind: 'MUD_GLOB',
-          position: [r2(b.x), 2.8, r2(b.z)],
-          velocity: [0, 0, 0],
-          damage: dmg,
-          radius: 0.55,
-          color: '#7e22ce',
-          maxLifeMs: 1200,
-          arcStart: [r2(b.x), 2.8, r2(b.z)],
-          arcTarget: [tgt[0], 0.14, tgt[2]],
-          arcHeight: 3.4,
-          arcDurationMs: 620,
-          cosmeticOnly: true,
-        };
-        this.cb.broadcastRoom(this.room, {
-          type: 'GAME_EVENT',
-          senderId: 'SERVER',
-          event: 'SPAWN_PROJECTILE',
-          payload: { projectile: proj },
-        });
-        // Spawn authoritative mud puddle on landing (~620ms)
-        setTimeout(() => {
-          if (!this.room.started || this.room.matchEnded) return;
-          const sc = Number((0.92 + Math.random() * 0.22).toFixed(2));
+    }
+
+    // 3. CONE_CLEAVE impacts
+    for (const cone of exec.coneHits) {
+      for (const p of this.room.players.values()) {
+        if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD') continue;
+        const px = typeof p.x === 'number' ? p.x : 0;
+        const pz = typeof p.z === 'number' ? p.z : 0;
+        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) > SHRINE_WALL_RADIUS) continue;
+        if (isPointInCone(px, pz, cone.originX, cone.originZ, cone.yaw, cone.radius, cone.angleDeg)) {
           this.cb.broadcastRoom(this.room, {
             type: 'GAME_EVENT',
             senderId: 'SERVER',
-            event: 'SPAWN_BOSS_MUD',
+            event: 'DAMAGE_PLAYER_AOE',
             payload: {
-              id: uid('bmud'),
-              x: tgt[0],
-              y: 0.132,
-              z: tgt[2],
-              scale: sc,
-              rotationY: Number((Math.random() * Math.PI * 2).toFixed(2)),
-              radius: Number((1.3 * sc).toFixed(2)),
-              durationMs: 5800,
+              x: r2(px),
+              z: r2(pz),
+              radius: 1.6,
+              damage: cone.damage,
+              fromBossArena: true,
+              arenaId: b.id,
+              sourceLabel: cone.sourceLabel,
             },
           });
-        }, 620);
+        }
       }
-    } else if (b.skill === 'BOULDER_THROW') {
-      const spd = 12.5 * b.speedMult;
-      const dmg = Math.round((b.phase === 2 ? 26 : 20) * atkMult);
-      const count = b.phase === 2 ? 3 : 1;
-      for (let i = 0; i < count; i++) {
-        const spread = count === 1 ? 0 : (i - 1) * 0.24;
-        const c = Math.cos(spread);
-        const s = Math.sin(spread);
-        const vx = (dirX * c - dirZ * s) * spd;
-        const vz = (dirX * s + dirZ * c) * spd;
+    }
+
+    // 4. DASH_CHARGE start
+    if (exec.dashCharges.length > 0) {
+      const dc = exec.dashCharges[0];
+      b.dashState = {
+        ...dc,
+        elapsed: 0,
+        hitPlayers: new Set(),
+      };
+    }
+
+    // 5. Projectiles (FAN, RING, PARABOLIC)
+    for (const proj of exec.projectiles) {
+      this.cb.broadcastRoom(this.room, {
+        type: 'GAME_EVENT',
+        senderId: 'SERVER',
+        event: 'SPAWN_PROJECTILE',
+        payload: {
+          projectile: {
+            ...proj,
+            cosmeticOnly: proj.arcDurationMs ? true : undefined,
+          },
+        },
+      });
+    }
+
+    // 6. Ground Hazards (SLOW_MUD / POISON / BURN)
+    for (const hz of exec.hazards) {
+      setTimeout(() => {
+        if (!this.room.started || this.room.matchEnded) return;
+        const sc = Number(Math.max(0.7, hz.radius / 1.35).toFixed(2));
         this.cb.broadcastRoom(this.room, {
           type: 'GAME_EVENT',
           senderId: 'SERVER',
-          event: 'SPAWN_PROJECTILE',
+          event: 'SPAWN_BOSS_MUD',
           payload: {
-            projectile: {
-              owner: 'BOSS',
-              kind: 'BOULDER',
-              position: [r2(b.x), 2.1, r2(b.z)],
-              velocity: [r2(vx), 0, r2(vz)],
-              damage: dmg,
-              radius: 0.72,
-              color: '#9ca3af',
-              maxLifeMs: 2400,
-            },
+            id: uid('bmud'),
+            x: hz.x,
+            y: hz.y,
+            z: hz.z,
+            scale: sc,
+            rotationY: Number((Math.random() * Math.PI * 2).toFixed(2)),
+            radius: hz.radius,
+            durationMs: hz.durationMs,
+            hazardKind: hz.kind,
+            slowFactor: hz.slowFactor,
+            dps: hz.dps,
           },
         });
-      }
-    } else if (b.skill === 'RING_OF_BLIGHT') {
-      const spd = 10.5 * b.speedMult;
-      const dmg = Math.round(18 * atkMult);
-      const count = b.phase === 2 ? 7 : 5;
-      for (let i = 0; i < count; i++) {
-        const ang = ((i - (count - 1) / 2) / Math.max(1, count - 1)) * 1.15;
-        const c = Math.cos(ang);
-        const s = Math.sin(ang);
-        const vx = (dirX * c - dirZ * s) * spd;
-        const vz = (dirX * s + dirZ * c) * spd;
-        this.cb.broadcastRoom(this.room, {
-          type: 'GAME_EVENT',
-          senderId: 'SERVER',
-          event: 'SPAWN_PROJECTILE',
-          payload: {
-            projectile: {
-              owner: 'BOSS',
-              kind: 'BLIGHT_ORB',
-              position: [r2(b.x), 1.4, r2(b.z)],
-              velocity: [r2(vx), 0, r2(vz)],
-              damage: dmg,
-              radius: 0.45,
-              color: '#a855f7',
-              maxLifeMs: 2600,
-            },
-          },
-        });
-      }
+      }, hz.delayMs || 0);
+    }
+
+    // 7. Summon Minions
+    if (exec.summons.length > 0) {
+      this.summonBossMinions(b);
     }
   }
 

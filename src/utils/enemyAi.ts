@@ -15,8 +15,32 @@ import {
   SHRINE_WALL_RADIUS,
 } from '../data/worldLayout';
 import { gameRefs, getNearestLivingPlayer } from '../store/gameRefs';
+import { getLiveCreatureAssetById } from '../store/useCreatureAssetStore';
 import { GameStoreState } from '../store/useGameStore';
 import { multiplayerClient } from '../net/multiplayerClient';
+
+function getEnemySeparationRadius(enemy: EnemyEntity): number {
+  const def = enemy.creatureId ? getLiveCreatureAssetById(enemy.creatureId) : undefined;
+  const baseR =
+    def?.transform?.colliderRadius && def.transform.colliderRadius > 0
+      ? def.transform.colliderRadius
+      : enemy.kind === 'WOLF'
+        ? 0.92
+        : enemy.kind === 'WISP'
+          ? 0.78
+          : 0.72;
+  const scale = enemy.scale ?? def?.transform?.defaultScale ?? 1.0;
+  return Math.max(0.55, Math.min(2.6, baseR * scale));
+}
+
+function hashIdToAngle(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 360) * (Math.PI / 180);
+}
 
 export interface EnemyAiRuntime {
   pos: THREE.Vector3;
@@ -202,9 +226,12 @@ export function stepHostEnemyAi(
   let targetVz = 0;
   let accelLambda = 11;
 
+  const aggroRange = enemy.aggroRange ?? tpl.aggroRange;
+  const attackRange = enemy.attackRange ?? tpl.attackRange;
+  const leashRange = enemy.leashRange ?? aggroRange * 1.9;
   switch (rt.aiState) {
     case 'PATROL': {
-      if (hasVisibleTarget && (distToPlayer < tpl.aggroRange || enemy.isMinion)) {
+      if (hasVisibleTarget && (distToPlayer < aggroRange || enemy.isMinion)) {
         rt.aiState = 'CHASE';
         rt.stateTimer = 0;
         break;
@@ -231,7 +258,7 @@ export function stepHostEnemyAi(
     }
 
     case 'CHASE': {
-      if (!hasVisibleTarget || (!enemy.isMinion && distToPlayer > tpl.aggroRange * 1.9)) {
+      if (!hasVisibleTarget || (!enemy.isMinion && distToPlayer > leashRange)) {
         rt.aiState = 'PATROL';
         rt.stateTimer = 0;
         const angle = Math.random() * Math.PI * 2;
@@ -258,7 +285,7 @@ export function stepHostEnemyAi(
           rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
         }
       } else if (enemy.kind === 'WOLF') {
-        if (distToPlayer <= tpl.attackRange) {
+        if (distToPlayer <= attackRange) {
           rt.aiState = 'TELEGRAPH';
           rt.stateTimer = 0;
           rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
@@ -272,7 +299,7 @@ export function stepHostEnemyAi(
           targetVz = (mz / mLen) * tpl.speed;
         }
       } else {
-        if (distToPlayer <= tpl.attackRange) {
+        if (distToPlayer <= attackRange) {
           rt.aiState = 'TELEGRAPH';
           rt.stateTimer = 0;
           rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
@@ -416,9 +443,37 @@ export function stepHostEnemyAi(
       rt.aiState = 'PATROL';
   }
 
-  // Smooth damped velocity
-  rt.vel.x = THREE.MathUtils.damp(rt.vel.x, targetVx, accelLambda, dt);
-  rt.vel.y = THREE.MathUtils.damp(rt.vel.y, targetVz, accelLambda, dt);
+  // Smooth damped velocity + soft mob-to-mob separation steering so packs fan out instead of stacking
+  const myRadius = getEnemySeparationRadius(enemy);
+  let sepSteerX = 0;
+  let sepSteerZ = 0;
+  const allEnemies = store.enemies;
+  for (let i = 0; i < allEnemies.length; i++) {
+    const other = allEnemies[i];
+    if (other.id === enemy.id || other.state === 'DEAD') continue;
+    const otherPos = gameRefs.enemyPositions.get(other.id);
+    if (!otherPos) continue;
+    const dx = pos.x - otherPos.x;
+    const dz = pos.z - otherPos.z;
+    const minDist = myRadius + getEnemySeparationRadius(other) + 0.18;
+    const softDist = minDist * 1.35;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < softDist * softDist) {
+      if (distSq > 0.0001) {
+        const d = Math.sqrt(distSq);
+        const weight = (softDist - d) / softDist;
+        sepSteerX += (dx / d) * weight * 3.8;
+        sepSteerZ += (dz / d) * weight * 3.8;
+      } else {
+        const ang = hashIdToAngle(enemy.id);
+        sepSteerX += Math.cos(ang) * 2.5;
+        sepSteerZ += Math.sin(ang) * 2.5;
+      }
+    }
+  }
+
+  rt.vel.x = THREE.MathUtils.damp(rt.vel.x, targetVx + sepSteerX, accelLambda, dt);
+  rt.vel.y = THREE.MathUtils.damp(rt.vel.y, targetVz + sepSteerZ, accelLambda, dt);
   pos.x += rt.vel.x * dt;
   pos.z += rt.vel.y * dt;
   rt.movingSpeed = Math.hypot(rt.vel.x, rt.vel.y);
@@ -430,6 +485,58 @@ export function stepHostEnemyAi(
     pos.z += kb.z * dt;
     kb.x = THREE.MathUtils.damp(kb.x, 0, 10, dt);
     kb.z = THREE.MathUtils.damp(kb.z, 0, 10, dt);
+  }
+
+  // Hard pairwise penetration resolution: guarantee mobs never overlap or obscure each other
+  for (let i = 0; i < allEnemies.length; i++) {
+    const other = allEnemies[i];
+    if (other.id === enemy.id || other.state === 'DEAD') continue;
+    const otherPos = gameRefs.enemyPositions.get(other.id);
+    if (!otherPos) continue;
+    const dx = pos.x - otherPos.x;
+    const dz = pos.z - otherPos.z;
+    const minDist = myRadius + getEnemySeparationRadius(other) + 0.16;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < minDist * minDist) {
+      let nx: number;
+      let nz: number;
+      let overlap: number;
+      if (distSq > 0.0001) {
+        const d = Math.sqrt(distSq);
+        nx = dx / d;
+        nz = dz / d;
+        overlap = minDist - d;
+      } else {
+        const ang = hashIdToAngle(enemy.id);
+        nx = Math.cos(ang);
+        nz = Math.sin(ang);
+        overlap = minDist * 0.5;
+      }
+      const push = overlap * 0.55;
+      pos.x += nx * push;
+      pos.z += nz * push;
+      otherPos.x -= nx * (overlap * 0.45);
+      otherPos.z -= nz * (overlap * 0.45);
+    }
+  }
+
+  // Also prevent minions from overlapping inside a living Boss's body
+  if (enemy.isMinion) {
+    for (let i = 0; i < store.bosses.length; i++) {
+      const b = store.bosses[i];
+      if (!b.active || b.defeated) continue;
+      const bPos = gameRefs.bossPositions.get(b.id);
+      if (!bPos) continue;
+      const dx = pos.x - bPos.x;
+      const dz = pos.z - bPos.z;
+      const minBossDist = myRadius + 2.1;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minBossDist * minBossDist && dSq > 0.0001) {
+        const d = Math.sqrt(dSq);
+        pos.x = bPos.x + (dx / d) * minBossDist;
+        pos.z = bPos.z + (dz / d) * minBossDist;
+      }
+    }
   }
 
   // Arena & dynamic world bounds

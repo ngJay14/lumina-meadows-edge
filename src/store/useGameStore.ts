@@ -50,6 +50,7 @@ import {
   withLiveWeaponConfig,
 } from '../data/weapons';
 import { getLiveGameConfig } from '../data/gameConfig';
+import { getLiveCreatureAssetById } from './useCreatureAssetStore';
 import {
   FORGE_UPGRADE_COSTS,
   MAX_TORCHES,
@@ -287,33 +288,44 @@ function createBossForArena(
   mode: GameMode = 'SOLO'
 ): BossEntity {
   const stats = computeScaledBossStats(partySize, difficulty);
+  const creatureDef = getLiveCreatureAssetById(arena.creatureId);
   const isOpenWorldTiered = totalArenas >= 4 && mode !== 'PVP';
   const meta = isOpenWorldTiered ? OPEN_WORLD_BOSS_META[arena.index] : undefined;
-  const hpMult = meta?.hpTierMult ?? 1;
-  const atkMult = meta?.atkTierMult ?? 1;
-  const scaledHp = Math.round(stats.maxHp * hpMult);
-  const scaledAtk = Math.round(stats.attack * atkMult);
-  const scaledExp = Math.round(stats.expReward * (0.9 + 0.15 * hpMult));
+  const hpMult = arena.hpMult ?? meta?.hpTierMult ?? 1;
+  const atkMult = arena.atkMult ?? meta?.atkTierMult ?? 1;
+  const baseMaxHp = creatureDef
+    ? Math.round(creatureDef.combat.maxHp * difficulty.bossHpMult * (1 + Math.max(0, partySize - 1) * 0.4))
+    : stats.maxHp;
+  const baseAttack = creatureDef
+    ? Math.round(creatureDef.combat.attack * difficulty.bossAtkMult)
+    : stats.attack;
+  const scaledHp = Math.max(50, Math.round(baseMaxHp * hpMult));
+  const scaledAtk = Math.max(4, Math.round(baseAttack * atkMult));
+  const baseExp = creatureDef ? creatureDef.rewards.expReward : stats.expReward;
+  const scaledExp = Math.round(baseExp * (0.9 + 0.15 * hpMult));
   const spawnX = arena.center[0];
   const spawnZ = arena.center[1] - 2.5;
+  const resolvedName =
+    arena.customName ||
+    creatureDef?.name.vi ||
+    meta?.bossName ||
+    (totalArenas > 1
+      ? `Ancient Forest Guardian ${arena.romanNumeral}`
+      : 'Ancient Forest Guardian');
   return {
     id: arena.arenaId,
     arenaId: arena.arenaId,
     arenaIndex: arena.index,
     arenaCenter: [...arena.center] as [number, number],
-    name:
-      meta?.bossName ??
-      (totalArenas > 1
-        ? `Ancient Forest Guardian ${arena.romanNumeral}`
-        : 'Ancient Forest Guardian'),
+    name: resolvedName,
     active: false,
     defeated: false,
     phase: 1,
-    phase2Threshold: stats.phase2Threshold,
+    phase2Threshold: creatureDef ? creatureDef.skills.phase2HpThreshold : stats.phase2Threshold,
     hp: scaledHp,
     maxHp: scaledHp,
     attack: scaledAtk,
-    defense: stats.defense,
+    defense: creatureDef ? creatureDef.combat.defense : stats.defense,
     expReward: scaledExp,
     position: [spawnX, 0, spawnZ],
     state: 'IDLE',
@@ -324,6 +336,13 @@ function createBossForArena(
     telegraphProgress: 0,
     summonedMinions: false,
     hurtFlashUntil: 0,
+    creatureId: arena.creatureId,
+    regionId: arena.regionId,
+    modelUrl: creatureDef?.modelUrl,
+    scale: creatureDef?.transform.defaultScale,
+    tintHex: creatureDef?.transform.tintHex || undefined,
+    respawnSec: arena.respawnSec ?? creatureDef?.rewards.respawnSec ?? 0,
+    title: creatureDef?.title?.vi || undefined,
   };
 }
 
@@ -4777,7 +4796,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     } else {
       const threshold = boss.phase2Threshold ?? 0.5;
       const enteringPhase2 = boss.phase === 1 && nextHp <= boss.maxHp * threshold;
-      const nextPhase: 1 | 2 = enteringPhase2 ? 2 : boss.phase;
+      const nextPhase: number = enteringPhase2 ? 2 : boss.phase;
       set((s) => {
         const nextBosses = s.bosses.map((b) =>
           b.id === boss.id

@@ -18,11 +18,17 @@ import {
   adminUploadAssetSkin,
   closeDatabase,
   deleteClosedRoomFromDb,
+  deleteCreatureAsset,
   deleteMapAsset,
   deletePlayerOpenWorldSave,
+  deleteSkillDefinition,
   getActiveAssetManifest,
+  getActiveCreatureAssets,
+  getActiveCreatureAssetsVersion,
   getActiveMapAssets,
   getActiveMapAssetsVersion,
+  getActiveSkillDefinitions,
+  getActiveSkillDefinitionsVersion,
   getActiveWorldRegions,
   getActiveWorldRegionsVersion,
   getAssetBlobBySha256,
@@ -51,9 +57,11 @@ import {
   savePersistedWorldRegions,
   storeMapAssetGlbBlob,
   upsertActiveRoom,
+  upsertCreatureAsset,
   upsertMapAsset,
   upsertPlayerOpenWorldSave,
   upsertPlayerProfile,
+  upsertSkillDefinition,
 } from './db.mjs';
 import { DEFAULT_GAME_CONFIG, getActiveGameConfig } from './gameConfig.mjs';
 import { DEFAULT_WORLD_REGIONS_CONFIG } from '../shared/worldRegions.mjs';
@@ -535,6 +543,38 @@ export function startMultiplayerServer(port = PORT) {
     }
   }
 
+  function broadcastCreatureAssetsToAll(
+    creatures = getActiveCreatureAssets(),
+    version = getActiveCreatureAssetsVersion()
+  ) {
+    const raw = JSON.stringify({ type: 'CREATURE_ASSETS_UPDATED', creatures, version });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function broadcastSkillDefinitionsToAll(
+    skills = getActiveSkillDefinitions(),
+    version = getActiveSkillDefinitionsVersion()
+  ) {
+    const raw = JSON.stringify({ type: 'SKILLS_CATALOG_UPDATED', skills, version });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   async function requireAdmin(req, res) {
     const token = extractBearerToken(req);
     if (!token) {
@@ -950,6 +990,24 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/creature-assets' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        creatures: getActiveCreatureAssets(),
+        version: getActiveCreatureAssetsVersion(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/skills' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        skills: getActiveSkillDefinitions(),
+        version: getActiveSkillDefinitionsVersion(),
+      });
+      return;
+    }
+
     const blobShaMatch = pathname.match(/^\/api\/blobs\/([a-f0-9]{64})$/);
     if (blobShaMatch && (req.method === 'GET' || req.method === 'HEAD')) {
       const sha = blobShaMatch[1];
@@ -1338,6 +1396,148 @@ export function startMultiplayerServer(port = PORT) {
       const result = await deleteMapAsset(adminMapAssetIdMatch[1]);
       if (result.ok) {
         broadcastMapAssetsToAll(result.assets, result.version);
+      }
+      sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    // 0c-quater. Admin Creature (Monster & Boss) Asset Library (/api/admin/creature-assets*)
+    if (pathname === '/api/admin/creature-assets' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const storage = await getMapAssetStorageStats();
+      const creatureTemplates = {
+        creature_melee: GLTF_TEMPLATE_PRESETS.creature_melee,
+        creature_ranged: GLTF_TEMPLATE_PRESETS.creature_ranged,
+        boss_titan: GLTF_TEMPLATE_PRESETS.boss_titan,
+      };
+      sendHttpJson(res, 200, {
+        ok: true,
+        creatures: getActiveCreatureAssets(),
+        version: getActiveCreatureAssetsVersion(),
+        storage,
+        templates: creatureTemplates,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/creature-assets/upload-glb' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_MAP_ASSET_GLB_BYTES + 1024);
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'creature.glb'));
+        const result = await storeMapAssetGlbBlob(buffer, rawName);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/creature-assets' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const result = await upsertCreatureAsset(
+          body.creature ?? body,
+          admin.username || admin.displayName || 'admin'
+        );
+        if (result.ok) {
+          broadcastCreatureAssetsToAll(result.creatures, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminCreatureAssetIdMatch = pathname.match(/^\/api\/admin\/creature-assets\/([a-z0-9_-]+)$/);
+    if (adminCreatureAssetIdMatch && req.method === 'PUT') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const payload = { ...(body.creature ?? body), id: adminCreatureAssetIdMatch[1] };
+        const result = await upsertCreatureAsset(payload, admin.username || admin.displayName || 'admin');
+        if (result.ok) {
+          broadcastCreatureAssetsToAll(result.creatures, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (adminCreatureAssetIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await deleteCreatureAsset(adminCreatureAssetIdMatch[1]);
+      if (result.ok) {
+        broadcastCreatureAssetsToAll(result.creatures, result.version);
+      }
+      sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    // 0c-quinquies. Admin Dynamic Skill Definitions Library (/api/admin/skills*)
+    if (pathname === '/api/admin/skills' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      sendHttpJson(res, 200, {
+        ok: true,
+        skills: getActiveSkillDefinitions(),
+        version: getActiveSkillDefinitionsVersion(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/skills' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 256 * 1024);
+        const result = await upsertSkillDefinition(
+          body.skill ?? body,
+          admin.username || admin.displayName || 'admin'
+        );
+        if (result.ok) {
+          broadcastSkillDefinitionsToAll(result.skills, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminSkillIdMatch = pathname.match(/^\/api\/admin\/skills\/([a-z0-9_-]+)$/);
+    if (adminSkillIdMatch && req.method === 'PUT') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 256 * 1024);
+        const payload = { ...(body.skill ?? body), id: adminSkillIdMatch[1] };
+        const result = await upsertSkillDefinition(payload, admin.username || admin.displayName || 'admin');
+        if (result.ok) {
+          broadcastSkillDefinitionsToAll(result.skills, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (adminSkillIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await deleteSkillDefinition(adminSkillIdMatch[1]);
+      if (result.ok) {
+        broadcastSkillDefinitionsToAll(result.skills, result.version);
       }
       sendHttpJson(res, result.ok ? 200 : 400, result);
       return;

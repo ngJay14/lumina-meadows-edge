@@ -192,11 +192,165 @@ export const GLTF_TEMPLATE_PRESETS = {
       en: 'Canonical articulated hierarchy: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R) with Mat_Cloak_Crimson, Mat_Sword_Silver, and sample idle/run clips.',
     },
   },
+  creature_melee: {
+    filename: 'lumina_creature_melee_template.gltf',
+    label: { vi: 'Mẫu Quái Cận Chiến (CreatureRig — Melee)', en: 'Melee Creature Rig Template' },
+    desc: {
+      vi: 'Gồm CreatureRoot → Body → (Head, Jaw_Socket, VFX_Origin, Head_Top) kèm 3 animation mẫu: "idle", "walk", "attack". Chuẩn 1 unit = 1m, +Z forward, Y = 0.',
+      en: 'Includes CreatureRoot → Body → (Head, Jaw_Socket, VFX_Origin, Head_Top) with 3 sample clips: "idle", "walk", "attack".',
+    },
+  },
+  creature_ranged: {
+    filename: 'lumina_creature_ranged_template.gltf',
+    label: { vi: 'Mẫu Quái Tầm Xa / Bay Lơ Lửng (CreatureRig — Caster)', en: 'Ranged Floating Creature Template' },
+    desc: {
+      vi: 'Gồm CreatureRoot → Core_Float, Wisp_Rocks, sockets Attack_Origin & VFX_Origin kèm 3 animation mẫu: "idle", "cast", "death".',
+      en: 'Includes CreatureRoot → Core_Float, Wisp_Rocks, Attack_Origin & VFX_Origin sockets, plus 3 sample clips: "idle", "cast", "death".',
+    },
+  },
+  boss_titan: {
+    filename: 'lumina_boss_titan_template.gltf',
+    label: { vi: 'Mẫu Boss Khổng Lồ (BossRig — Arm_L/R + Core)', en: 'Boss Titan Rig Template' },
+    desc: {
+      vi: 'Gồm BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) kèm 4 animation mẫu: "idle", "walk", "slam", "enrage".',
+      en: 'Includes BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) with 4 sample clips: "idle", "walk", "slam", "enrage".',
+    },
+  },
 };
 
 export function generateGltfTemplate(presetKey) {
   const key = presetKey in GLTF_TEMPLATE_PRESETS ? presetKey : 'prop_interactive';
   const b = new GltfBuilder();
+
+  if (key === 'creature_melee' || key === 'creature_ranged' || key === 'boss_titan') {
+    const isBoss = key === 'boss_titan';
+    const isRanged = key === 'creature_ranged';
+    const scaleF = isBoss ? 2.1 : 1.0;
+    const materials = [
+      {
+        name: isBoss ? 'Mat_Boss_Bark' : isRanged ? 'Mat_Wisp_Stone' : 'Mat_Creature_Body',
+        pbrMetallicRoughness: {
+          baseColorFactor: isBoss ? [0.28, 0.22, 0.18, 1] : isRanged ? [0.24, 0.34, 0.48, 1] : [0.32, 0.18, 0.44, 1],
+          metallicFactor: 0.12,
+          roughnessFactor: 0.72,
+        },
+      },
+      {
+        name: isBoss ? 'Boss_Core' : isRanged ? 'Wisp_Core' : 'Mat_Creature_Accent',
+        pbrMetallicRoughness: {
+          baseColorFactor: isBoss ? [0.95, 0.25, 0.25, 1] : isRanged ? [0.22, 0.74, 0.97, 1] : [0.66, 0.33, 0.97, 1],
+          metallicFactor: 0.2,
+          roughnessFactor: 0.3,
+        },
+        emissiveFactor: isBoss ? [0.6, 0.12, 0.12] : isRanged ? [0.1, 0.45, 0.7] : [0.25, 0.08, 0.45],
+      },
+    ];
+
+    const bodyMesh = b.addMesh(buildBoxGeometry(0.42 * scaleF, 0, 0.95 * scaleF, 0.46 * scaleF), 0, 'Body_Mesh');
+    const coreMesh = b.addMesh(buildBoxGeometry(0.22 * scaleF, 0, 0.45 * scaleF, 0.22 * scaleF), 1, 'Core_Mesh');
+    const armMesh = b.addMesh(buildBoxGeometry(0.18 * scaleF, -0.8 * scaleF, 0.1 * scaleF, 0.18 * scaleF), 0, 'Arm_Mesh');
+    const meshes = [bodyMesh, coreMesh, armMesh];
+
+    const nodes = isBoss
+      ? [
+          { name: 'BossRoot', children: [1, 5, 6] },
+          { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2, 3, 4] },
+          { name: 'Boss_Core', translation: [0, 1.15, 0.52], mesh: 1 },
+          { name: 'Boss_Arm_L', translation: [1.18, 1.85, 0], mesh: 2 },
+          { name: 'Boss_Arm_R', translation: [-1.18, 1.85, 0], mesh: 2 },
+          { name: 'VFX_Origin', translation: [0, 1.4, 0] },
+          { name: 'Head_Top', translation: [0, 4.3, 0] },
+        ]
+      : isRanged
+        ? [
+            { name: 'CreatureRoot', children: [1, 3, 4] },
+            { name: 'Core_Float', translation: [0, 0.75, 0], mesh: 1, children: [2] },
+            { name: 'Wisp_Rocks', translation: [0, 0, 0], mesh: 0 },
+            { name: 'Attack_Origin', translation: [0, 1.1, 0.65] },
+            { name: 'VFX_Origin', translation: [0, 1.0, 0] },
+          ]
+        : [
+            { name: 'CreatureRoot', children: [1, 3, 4] },
+            { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2] },
+            { name: 'Head', translation: [0, 0.65, 0.42], mesh: 1 },
+            { name: 'VFX_Origin', translation: [0, 0.6, 0] },
+            { name: 'Head_Top', translation: [0, 1.45, 0] },
+          ];
+
+    const anims = [];
+    // idle
+    const tIdle = b.addFloatAccessor([0, 1.0, 2.0], 'SCALAR', [0], [2.0]);
+    const pIdle = b.addFloatAccessor(
+      isRanged ? [0, 0.75, 0, 0, 0.98, 0, 0, 0.75, 0] : [0, 0, 0, 0, 0.1 * scaleF, 0, 0, 0, 0],
+      'VEC3'
+    );
+    anims.push({
+      name: 'idle',
+      samplers: [{ input: tIdle, output: pIdle, interpolation: 'LINEAR' }],
+      channels: [{ sampler: 0, target: { node: 1, path: 'translation' } }],
+    });
+
+    // walk / cast
+    const tWalk = b.addFloatAccessor([0, 0.35, 0.7], 'SCALAR', [0], [0.7]);
+    const sWalk = b.addFloatAccessor([1, 1, 1, 1.08, 0.92, 1.08, 1, 1, 1], 'VEC3');
+    anims.push({
+      name: isRanged ? 'cast' : 'walk',
+      samplers: [{ input: tWalk, output: sWalk, interpolation: 'LINEAR' }],
+      channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
+    });
+
+    // attack / slam
+    const tAtk = b.addFloatAccessor([0, 0.22, 0.45, 0.75], 'SCALAR', [0], [0.75]);
+    const qAtk = b.addFloatAccessor(
+      [0, 0, 0, 1, -0.32, 0, 0, 0.947, 0.38, 0, 0, 0.925, 0, 0, 0, 1],
+      'VEC4'
+    );
+    anims.push({
+      name: isBoss ? 'slam' : 'attack',
+      samplers: [{ input: tAtk, output: qAtk, interpolation: 'LINEAR' }],
+      channels: [{ sampler: 0, target: { node: isBoss ? 3 : 1, path: 'rotation' } }],
+    });
+
+    if (isBoss) {
+      const tEnr = b.addFloatAccessor([0, 0.4, 0.8], 'SCALAR', [0], [0.8]);
+      const sEnr = b.addFloatAccessor([1, 1, 1, 1.15, 1.15, 1.15, 1, 1, 1], 'VEC3');
+      anims.push({
+        name: 'enrage',
+        samplers: [{ input: tEnr, output: sEnr, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
+      });
+    } else if (isRanged) {
+      const tDeath = b.addFloatAccessor([0, 0.6], 'SCALAR', [0], [0.6]);
+      const sDeath = b.addFloatAccessor([1, 1, 1, 0.05, 0.05, 0.05], 'VEC3');
+      anims.push({
+        name: 'death',
+        samplers: [{ input: tDeath, output: sDeath, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
+      });
+    }
+
+    const bufferInfo = b.toBase64Uri();
+    const gltfDoc = {
+      asset: {
+        version: '2.0',
+        generator: 'Lumina Creature & Boss Rig Template Generator v1.0',
+        copyright: "Lumina: Meadow's Edge (1 unit = 1m, +Z forward, Y = 0 ground)",
+      },
+      scene: 0,
+      scenes: [{ name: 'Lumina_Creature_Template', nodes: [0] }],
+      nodes,
+      meshes,
+      materials,
+      animations: anims,
+      buffers: [bufferInfo],
+      bufferViews: b.bufferViews,
+      accessors: b.accessors,
+    };
+    return {
+      filename: GLTF_TEMPLATE_PRESETS[key].filename,
+      json: JSON.stringify(gltfDoc, null, 2),
+    };
+  }
 
   if (key === 'humanoid_player') {
     const materials = [

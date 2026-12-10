@@ -22,6 +22,14 @@ import {
   DEFAULT_SEED_MAP_ASSETS,
   sanitizeMapAssetInput,
 } from './mapAssets.mjs';
+import {
+  DEFAULT_SEED_CREATURE_ASSETS,
+  sanitizeCreatureAssetInput,
+} from './creatureAssets.mjs';
+import {
+  BUILTIN_SKILL_DEFINITIONS,
+  sanitizeSkillDefinition,
+} from '../shared/bossSkillTypes.mjs';
 import { inspectGlbBuffer } from './glbInspector.mjs';
 
 const { Pool, Client } = pg;
@@ -287,6 +295,78 @@ CREATE TABLE IF NOT EXISTS map_assets (
 CREATE INDEX IF NOT EXISTS idx_map_assets_behavior_type ON map_assets (behavior_type);
 CREATE INDEX IF NOT EXISTS idx_map_assets_blob_sha256 ON map_assets (blob_sha256) WHERE blob_sha256 IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS creature_assets (
+  id TEXT PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  category TEXT NOT NULL DEFAULT 'MOB',
+  tier TEXT NOT NULL DEFAULT 'NORMAL',
+  archetype TEXT NOT NULL DEFAULT 'MELEE_SWARM',
+  element TEXT NOT NULL DEFAULT 'NONE',
+  name_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  title_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  description_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  lore_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  default_model_path TEXT NOT NULL DEFAULT '/models/enemy_slime.glb',
+  blob_sha256 TEXT REFERENCES asset_blobs(sha256) ON DELETE SET NULL,
+  model_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  transform_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  animation_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  combat_stats_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ai_behavior_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  skills_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  rewards_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  vfx_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_builtin BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_creature_assets_category ON creature_assets (category);
+CREATE INDEX IF NOT EXISTS idx_creature_assets_archetype ON creature_assets (archetype);
+CREATE INDEX IF NOT EXISTS idx_creature_assets_blob_sha256 ON creature_assets (blob_sha256) WHERE blob_sha256 IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS skill_definitions (
+  id TEXT PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  owner_scope TEXT NOT NULL DEFAULT 'BOSS',
+  delivery_type TEXT NOT NULL DEFAULT 'AOE_CIRCLE',
+  element TEXT NOT NULL DEFAULT 'NONE',
+  name_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  description_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb,
+  targeting_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  timing_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  telegraph_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  presentation_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  phase2_override_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_builtin BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE skill_definitions DROP CONSTRAINT IF EXISTS skill_definitions_delivery_type_check;
+ALTER TABLE skill_definitions DROP CONSTRAINT IF EXISTS skill_definitions_owner_scope_check;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS slug TEXT;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS owner_scope TEXT NOT NULL DEFAULT 'BOSS';
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS delivery_type TEXT NOT NULL DEFAULT 'AOE_CIRCLE';
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS element TEXT NOT NULL DEFAULT 'NONE';
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS name_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS description_i18n JSONB NOT NULL DEFAULT '{"vi":"","en":""}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS targeting_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS timing_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS telegraph_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS payload_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS presentation_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS phase2_override_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS is_builtin BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS updated_by TEXT;
+ALTER TABLE skill_definitions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+UPDATE skill_definitions SET slug = id WHERE slug IS NULL OR slug = '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_skill_definitions_slug ON skill_definitions (slug);
+CREATE INDEX IF NOT EXISTS idx_skill_definitions_owner_scope ON skill_definitions (owner_scope);
+CREATE INDEX IF NOT EXISTS idx_skill_definitions_delivery_type ON skill_definitions (delivery_type);
+
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES players(profile_id) ON DELETE CASCADE,
@@ -403,6 +483,8 @@ export async function initDatabase() {
     await loadPersistedGameConfig();
     await loadPersistedWorldRegions();
     await seedAndLoadMapAssets();
+    await seedAndLoadCreatureAssets();
+    await seedAndLoadSkillDefinitions();
     await loadActiveAssetManifest();
 
     if (!chatFlushTimer) {
@@ -2560,6 +2642,9 @@ export async function getMapAssetStorageStats() {
           WHERE NOT EXISTS (
             SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
           )
+          AND NOT EXISTS (
+            SELECT 1 FROM creature_assets c WHERE c.blob_sha256 = asset_blobs.sha256
+          )
         )::int AS orphan_blobs
       FROM asset_blobs
     `);
@@ -2717,6 +2802,9 @@ export async function pruneOrphanAssetBlobs() {
       WHERE NOT EXISTS (
         SELECT 1 FROM map_assets m WHERE m.blob_sha256 = asset_blobs.sha256
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM creature_assets c WHERE c.blob_sha256 = asset_blobs.sha256
+      )
       RETURNING sha256, byte_size
     `);
     let freedBytes = 0;
@@ -2737,6 +2825,488 @@ export async function pruneOrphanAssetBlobs() {
     console.warn('[Lumina DB] pruneOrphanAssetBlobs failed:', err.message);
     return { ok: false, error: 'Không thể dọn dẹp blob mồ côi.' };
   }
+}
+
+// ============================================================================
+// CREATURE (MONSTER & BOSS) ASSET LIBRARY (`creature_assets`)
+// ============================================================================
+
+let activeCreatureAssetsList = DEFAULT_SEED_CREATURE_ASSETS.map((c) => ({
+  ...c,
+  modelUrl: c.blobSha256 ? `/api/blobs/${c.blobSha256}` : c.defaultModelPath,
+}));
+let activeCreatureAssetsVersion = 1;
+
+function mapCreatureAssetRow(row) {
+  const sanitized = sanitizeCreatureAssetInput(
+    {
+      id: row.id,
+      slug: row.slug,
+      category: row.category,
+      tier: row.tier,
+      archetype: row.archetype,
+      element: row.element,
+      name: row.name_i18n,
+      title: row.title_i18n,
+      description: row.description_i18n,
+      lore: row.lore_i18n,
+      tags: row.tags,
+      defaultModelPath: row.default_model_path,
+      blobSha256: row.blob_sha256,
+      modelMeta: row.model_meta_json,
+      transform: row.transform_json,
+      animation: row.animation_json,
+      combat: row.combat_stats_json,
+      ai: row.ai_behavior_json,
+      skills: row.skills_json,
+      rewards: row.rewards_json,
+      vfx: row.vfx_json,
+    },
+    { id: row.id, slug: row.slug, isBuiltin: Boolean(row.is_builtin) }
+  );
+  return {
+    ...sanitized,
+    modelUrl: sanitized.blobSha256 ? `/api/blobs/${sanitized.blobSha256}` : sanitized.defaultModelPath,
+    updatedBy: row.updated_by || null,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  };
+}
+
+export function getActiveCreatureAssets() {
+  return activeCreatureAssetsList;
+}
+
+export function getActiveCreatureAssetsVersion() {
+  return activeCreatureAssetsVersion;
+}
+
+export async function seedAndLoadCreatureAssets() {
+  if (!dbReady || !pool) return activeCreatureAssetsList;
+  try {
+    for (const seed of DEFAULT_SEED_CREATURE_ASSETS) {
+      await pool.query(
+        `INSERT INTO creature_assets (
+          id, slug, category, tier, archetype, element,
+          name_i18n, title_i18n, description_i18n, lore_i18n, tags,
+          default_model_path, blob_sha256, model_meta_json,
+          transform_json, animation_json, combat_stats_json,
+          ai_behavior_json, skills_json, rewards_json, vfx_json,
+          is_builtin, updated_by, updated_at
+        )
+        VALUES (
+          $1,$2,$3,$4,$5,$6,
+          $7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,
+          $12,$13,$14::jsonb,
+          $15::jsonb,$16::jsonb,$17::jsonb,
+          $18::jsonb,$19::jsonb,$20::jsonb,$21::jsonb,
+          TRUE,'system',NOW()
+        )
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          seed.id,
+          seed.slug,
+          seed.category,
+          seed.tier,
+          seed.archetype,
+          seed.element,
+          JSON.stringify(seed.name),
+          JSON.stringify(seed.title),
+          JSON.stringify(seed.description),
+          JSON.stringify(seed.lore),
+          JSON.stringify(seed.tags),
+          seed.defaultModelPath,
+          seed.blobSha256,
+          JSON.stringify(seed.modelMeta),
+          JSON.stringify(seed.transform),
+          JSON.stringify(seed.animation),
+          JSON.stringify(seed.combat),
+          JSON.stringify(seed.ai),
+          JSON.stringify(seed.skills),
+          JSON.stringify(seed.rewards),
+          JSON.stringify(seed.vfx),
+        ]
+      );
+    }
+
+    const res = await pool.query(
+      `SELECT id, slug, category, tier, archetype, element,
+              name_i18n, title_i18n, description_i18n, lore_i18n, tags,
+              default_model_path, blob_sha256, model_meta_json,
+              transform_json, animation_json, combat_stats_json,
+              ai_behavior_json, skills_json, rewards_json, vfx_json,
+              is_builtin, updated_by, updated_at
+       FROM creature_assets
+       ORDER BY is_builtin DESC, category ASC, updated_at DESC`
+    );
+    activeCreatureAssetsList = res.rows.map(mapCreatureAssetRow);
+    activeCreatureAssetsVersion += 1;
+    return activeCreatureAssetsList;
+  } catch (err) {
+    console.warn('[Lumina DB] seedAndLoadCreatureAssets failed:', err.message);
+    return activeCreatureAssetsList;
+  }
+}
+
+export async function upsertCreatureAsset(rawInput, adminName = 'admin') {
+  const existing = activeCreatureAssetsList.find(
+    (c) => c.id === rawInput?.id || (rawInput?.slug && c.slug === rawInput.slug)
+  );
+  const clean = sanitizeCreatureAssetInput(rawInput, existing || null);
+  const resolved = {
+    ...clean,
+    modelUrl: clean.blobSha256 ? `/api/blobs/${clean.blobSha256}` : clean.defaultModelPath,
+    updatedBy: adminName,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (dbReady && pool) {
+    try {
+      const conflict = await pool.query(
+        `SELECT id FROM creature_assets WHERE slug = $1 AND id <> $2 LIMIT 1`,
+        [clean.slug, clean.id]
+      );
+      if (conflict.rowCount > 0) {
+        return { ok: false, error: `Mã slug "${clean.slug}" đã tồn tại ở Quái/Boss khác.` };
+      }
+
+      await pool.query(
+        `INSERT INTO creature_assets (
+          id, slug, category, tier, archetype, element,
+          name_i18n, title_i18n, description_i18n, lore_i18n, tags,
+          default_model_path, blob_sha256, model_meta_json,
+          transform_json, animation_json, combat_stats_json,
+          ai_behavior_json, skills_json, rewards_json, vfx_json,
+          is_builtin, updated_by, updated_at
+        )
+        VALUES (
+          $1,$2,$3,$4,$5,$6,
+          $7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,
+          $12,$13,$14::jsonb,
+          $15::jsonb,$16::jsonb,$17::jsonb,
+          $18::jsonb,$19::jsonb,$20::jsonb,$21::jsonb,
+          $22,$23,NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          slug = EXCLUDED.slug,
+          category = EXCLUDED.category,
+          tier = EXCLUDED.tier,
+          archetype = EXCLUDED.archetype,
+          element = EXCLUDED.element,
+          name_i18n = EXCLUDED.name_i18n,
+          title_i18n = EXCLUDED.title_i18n,
+          description_i18n = EXCLUDED.description_i18n,
+          lore_i18n = EXCLUDED.lore_i18n,
+          tags = EXCLUDED.tags,
+          default_model_path = EXCLUDED.default_model_path,
+          blob_sha256 = EXCLUDED.blob_sha256,
+          model_meta_json = EXCLUDED.model_meta_json,
+          transform_json = EXCLUDED.transform_json,
+          animation_json = EXCLUDED.animation_json,
+          combat_stats_json = EXCLUDED.combat_stats_json,
+          ai_behavior_json = EXCLUDED.ai_behavior_json,
+          skills_json = EXCLUDED.skills_json,
+          rewards_json = EXCLUDED.rewards_json,
+          vfx_json = EXCLUDED.vfx_json,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()`,
+        [
+          clean.id,
+          clean.slug,
+          clean.category,
+          clean.tier,
+          clean.archetype,
+          clean.element,
+          JSON.stringify(clean.name),
+          JSON.stringify(clean.title),
+          JSON.stringify(clean.description),
+          JSON.stringify(clean.lore),
+          JSON.stringify(clean.tags),
+          clean.defaultModelPath,
+          clean.blobSha256,
+          JSON.stringify(clean.modelMeta),
+          JSON.stringify(clean.transform),
+          JSON.stringify(clean.animation),
+          JSON.stringify(clean.combat),
+          JSON.stringify(clean.ai),
+          JSON.stringify(clean.skills),
+          JSON.stringify(clean.rewards),
+          JSON.stringify(clean.vfx),
+          Boolean(clean.isBuiltin),
+          adminName,
+        ]
+      );
+    } catch (err) {
+      console.warn('[Lumina DB] upsertCreatureAsset failed:', err.message);
+      return { ok: false, error: `Lỗi lưu PostgreSQL: ${err.message}` };
+    }
+  }
+
+  const idx = activeCreatureAssetsList.findIndex((c) => c.id === resolved.id);
+  if (idx >= 0) {
+    activeCreatureAssetsList[idx] = resolved;
+  } else {
+    activeCreatureAssetsList = [resolved, ...activeCreatureAssetsList];
+  }
+  activeCreatureAssetsVersion += 1;
+
+  return {
+    ok: true,
+    creature: resolved,
+    creatures: activeCreatureAssetsList,
+    version: activeCreatureAssetsVersion,
+    persisted: Boolean(dbReady && pool),
+  };
+}
+
+export async function deleteCreatureAsset(id) {
+  const target = activeCreatureAssetsList.find((c) => c.id === id);
+  if (!target) {
+    return { ok: false, error: 'Không tìm thấy Quái/Boss này.' };
+  }
+  if (target.isBuiltin) {
+    return { ok: false, error: 'Không thể xóa Quái/Boss mặc định của hệ thống (bạn có thể sửa hoặc nhân bản).' };
+  }
+  if (dbReady && pool) {
+    try {
+      await pool.query('DELETE FROM creature_assets WHERE id = $1 AND is_builtin = FALSE', [id]);
+    } catch (err) {
+      console.warn('[Lumina DB] deleteCreatureAsset failed:', err.message);
+      return { ok: false, error: `Lỗi xóa PostgreSQL: ${err.message}` };
+    }
+  }
+  activeCreatureAssetsList = activeCreatureAssetsList.filter((c) => c.id !== id);
+  activeCreatureAssetsVersion += 1;
+  return { ok: true, creatures: activeCreatureAssetsList, version: activeCreatureAssetsVersion };
+}
+
+// ============================================================================
+// DYNAMIC SKILL DEFINITIONS LIBRARY (`skill_definitions`)
+// ============================================================================
+
+let activeSkillDefinitionsList = BUILTIN_SKILL_DEFINITIONS.map((s) => sanitizeSkillDefinition(s, s));
+let activeSkillDefinitionsVersion = 1;
+
+function mapSkillDefinitionRow(row) {
+  return sanitizeSkillDefinition(
+    {
+      id: row.id,
+      slug: row.slug,
+      ownerScope: row.owner_scope,
+      deliveryType: row.delivery_type,
+      element: row.element,
+      name: row.name_i18n,
+      description: row.description_i18n,
+      targeting: row.targeting_json,
+      timing: row.timing_json,
+      telegraph: row.telegraph_json,
+      payload: row.payload_json,
+      presentation: row.presentation_json,
+      phase2Override: row.phase2_override_json,
+      isBuiltin: Boolean(row.is_builtin),
+      updatedBy: row.updated_by || null,
+      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+    },
+    { id: row.id, slug: row.slug, isBuiltin: Boolean(row.is_builtin) }
+  );
+}
+
+export function getActiveSkillDefinitions() {
+  return activeSkillDefinitionsList;
+}
+
+export function getActiveSkillDefinitionsVersion() {
+  return activeSkillDefinitionsVersion;
+}
+
+export async function seedAndLoadSkillDefinitions() {
+  if (!dbReady || !pool) return activeSkillDefinitionsList;
+  try {
+    for (const seed of BUILTIN_SKILL_DEFINITIONS) {
+      await pool.query(
+        `INSERT INTO skill_definitions (
+          id, slug, owner_scope, delivery_type, element,
+          name_i18n, description_i18n,
+          targeting_json, timing_json, telegraph_json,
+          payload_json, presentation_json, phase2_override_json,
+          is_builtin, updated_by, updated_at
+        )
+        VALUES (
+          $1,$2,$3,$4,$5,
+          $6::jsonb,$7::jsonb,
+          $8::jsonb,$9::jsonb,$10::jsonb,
+          $11::jsonb,$12::jsonb,$13::jsonb,
+          TRUE,'system',NOW()
+        )
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          seed.id,
+          seed.slug,
+          seed.ownerScope,
+          seed.deliveryType,
+          seed.element,
+          JSON.stringify(seed.name),
+          JSON.stringify(seed.description),
+          JSON.stringify(seed.targeting),
+          JSON.stringify(seed.timing),
+          JSON.stringify(seed.telegraph),
+          JSON.stringify(seed.payload),
+          JSON.stringify(seed.presentation),
+          JSON.stringify(seed.phase2Override || {}),
+        ]
+      );
+    }
+
+    const res = await pool.query(
+      `SELECT id, slug, owner_scope, delivery_type, element,
+              name_i18n, description_i18n,
+              targeting_json, timing_json, telegraph_json,
+              payload_json, presentation_json, phase2_override_json,
+              is_builtin, updated_by, updated_at
+       FROM skill_definitions
+       ORDER BY is_builtin DESC, updated_at DESC`
+    );
+    activeSkillDefinitionsList = res.rows.map(mapSkillDefinitionRow);
+    activeSkillDefinitionsVersion += 1;
+    return activeSkillDefinitionsList;
+  } catch (err) {
+    console.warn('[Lumina DB] seedAndLoadSkillDefinitions failed:', err.message);
+    return activeSkillDefinitionsList;
+  }
+}
+
+export async function upsertSkillDefinition(rawInput, adminName = 'admin') {
+  const existing = activeSkillDefinitionsList.find(
+    (s) => s.id === rawInput?.id || (rawInput?.slug && s.slug === rawInput.slug)
+  );
+  const clean = sanitizeSkillDefinition(rawInput, existing || null);
+  const resolved = {
+    ...clean,
+    updatedBy: adminName,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (dbReady && pool) {
+    try {
+      const slugConflict = await pool.query(
+        'SELECT id FROM skill_definitions WHERE slug = $1 AND id <> $2 LIMIT 1',
+        [resolved.slug, resolved.id]
+      );
+      if (slugConflict.rows.length > 0) {
+        return { ok: false, error: `Mã slug kỹ năng "${resolved.slug}" đã tồn tại.` };
+      }
+
+      await pool.query(
+        `INSERT INTO skill_definitions (
+          id, slug, owner_scope, delivery_type, element,
+          name_i18n, description_i18n,
+          targeting_json, timing_json, telegraph_json,
+          payload_json, presentation_json, phase2_override_json,
+          is_builtin, updated_by, updated_at
+        )
+        VALUES (
+          $1,$2,$3,$4,$5,
+          $6::jsonb,$7::jsonb,
+          $8::jsonb,$9::jsonb,$10::jsonb,
+          $11::jsonb,$12::jsonb,$13::jsonb,
+          $14,$15,NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          slug = EXCLUDED.slug,
+          owner_scope = EXCLUDED.owner_scope,
+          delivery_type = EXCLUDED.delivery_type,
+          element = EXCLUDED.element,
+          name_i18n = EXCLUDED.name_i18n,
+          description_i18n = EXCLUDED.description_i18n,
+          targeting_json = EXCLUDED.targeting_json,
+          timing_json = EXCLUDED.timing_json,
+          telegraph_json = EXCLUDED.telegraph_json,
+          payload_json = EXCLUDED.payload_json,
+          presentation_json = EXCLUDED.presentation_json,
+          phase2_override_json = EXCLUDED.phase2_override_json,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()`,
+        [
+          resolved.id,
+          resolved.slug,
+          resolved.ownerScope,
+          resolved.deliveryType,
+          resolved.element,
+          JSON.stringify(resolved.name),
+          JSON.stringify(resolved.description),
+          JSON.stringify(resolved.targeting),
+          JSON.stringify(resolved.timing),
+          JSON.stringify(resolved.telegraph),
+          JSON.stringify(resolved.payload),
+          JSON.stringify(resolved.presentation),
+          JSON.stringify(resolved.phase2Override || {}),
+          resolved.isBuiltin,
+          adminName,
+        ]
+      );
+    } catch (err) {
+      console.warn('[Lumina DB] upsertSkillDefinition failed:', err.message);
+      return { ok: false, error: `Lỗi lưu PostgreSQL: ${err.message}` };
+    }
+  }
+
+  const idx = activeSkillDefinitionsList.findIndex((s) => s.id === resolved.id);
+  if (idx >= 0) {
+    activeSkillDefinitionsList = [
+      ...activeSkillDefinitionsList.slice(0, idx),
+      resolved,
+      ...activeSkillDefinitionsList.slice(idx + 1),
+    ];
+  } else {
+    activeSkillDefinitionsList = [resolved, ...activeSkillDefinitionsList];
+  }
+  activeSkillDefinitionsVersion += 1;
+  return {
+    ok: true,
+    skill: resolved,
+    skills: activeSkillDefinitionsList,
+    version: activeSkillDefinitionsVersion,
+    persisted: Boolean(dbReady && pool),
+  };
+}
+
+export async function deleteSkillDefinition(id) {
+  const target = activeSkillDefinitionsList.find((s) => s.id === id);
+  if (!target) {
+    return { ok: false, error: 'Không tìm thấy kỹ năng này.' };
+  }
+  if (target.isBuiltin) {
+    return { ok: false, error: 'Không thể xóa kỹ năng mặc định của hệ thống (bạn có thể chỉnh sửa hoặc nhân bản).' };
+  }
+  // Check if any boss is currently referencing this skill in skillSlots or phases.onEnterSkillId
+  const usedBy = activeCreatureAssetsList.find((c) => {
+    const slots = c?.skills?.skillSlots || [];
+    const phases = c?.skills?.phases || [];
+    return (
+      slots.some((sl) => sl.skillId === id) ||
+      phases.some((ph) => ph.onEnterSkillId === id)
+    );
+  });
+  if (usedBy) {
+    return {
+      ok: false,
+      error: `Kỹ năng đang được gắn cho Boss "${usedBy.name?.vi || usedBy.slug}". Hãy gỡ khỏi Boss trước khi xóa.`,
+    };
+  }
+  if (dbReady && pool) {
+    try {
+      await pool.query('DELETE FROM skill_definitions WHERE id = $1 AND is_builtin = FALSE', [id]);
+    } catch (err) {
+      console.warn('[Lumina DB] deleteSkillDefinition failed:', err.message);
+      return { ok: false, error: `Lỗi xóa PostgreSQL: ${err.message}` };
+    }
+  }
+  activeSkillDefinitionsList = activeSkillDefinitionsList.filter((s) => s.id !== id);
+  activeSkillDefinitionsVersion += 1;
+  return {
+    ok: true,
+    skills: activeSkillDefinitionsList,
+    version: activeSkillDefinitionsVersion,
+  };
 }
 
 export async function closeDatabase() {

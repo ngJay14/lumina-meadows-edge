@@ -1,6 +1,7 @@
 import { GameBalanceConfig } from '../data/gameConfig';
 import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
 import { MapAssetDefinition, MapAssetModelMeta } from '../../shared/mapAssetTypes.mjs';
+import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
 import { AssetCatalogItem, AssetKey, AssetOverrideEntry } from '../data/assetCatalog';
 import { PersistentPlayerProfile } from './dbClient';
 
@@ -608,6 +609,96 @@ export async function deleteAdminMapAsset(assetId: string): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể xóa asset.' };
+  }
+}
+
+// =============================================================================
+// CREATURE (MONSTER & BOSS) ASSET LIBRARY API
+// =============================================================================
+
+export interface AdminCreatureAssetsListResponse {
+  ok: boolean;
+  creatures: CreatureAssetDefinition[];
+  version: number;
+  storage: AdminMapAssetStorageStats;
+  templates: Record<string, AdminGltfTemplatePresetMeta>;
+}
+
+export async function fetchAdminCreatureAssets(): Promise<AdminCreatureAssetsListResponse | null> {
+  try {
+    const res = await fetch('/api/admin/creature-assets', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadAdminCreatureAssetGlb(file: File): Promise<{
+  ok: boolean;
+  sha256?: string;
+  url?: string;
+  byteSize?: number;
+  filename?: string;
+  modelMeta?: MapAssetModelMeta;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/creature-assets/upload-glb', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-Asset-Filename': encodeURIComponent(file.name || 'creature.glb'),
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải file .glb Quái/Boss lên máy chủ.' };
+  }
+}
+
+export async function saveAdminCreatureAsset(
+  creature: Partial<CreatureAssetDefinition>
+): Promise<{
+  ok: boolean;
+  creature?: CreatureAssetDefinition;
+  creatures?: CreatureAssetDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const url = creature.id
+      ? `/api/admin/creature-assets/${encodeURIComponent(creature.id)}`
+      : '/api/admin/creature-assets';
+    const res = await fetch(url, {
+      method: creature.id ? 'PUT' : 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ creature }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu Quái/Boss vào máy chủ.' };
+  }
+}
+
+export async function deleteAdminCreatureAsset(creatureId: string): Promise<{
+  ok: boolean;
+  creatures?: CreatureAssetDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/creature-assets/${encodeURIComponent(creatureId)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa Quái/Boss.' };
   }
 }
 

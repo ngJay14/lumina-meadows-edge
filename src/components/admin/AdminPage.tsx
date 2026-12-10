@@ -46,9 +46,11 @@ import {
   fetchAdminMe,
   fetchAdminOverview,
   fetchAdminUsers,
+  getAdminToken,
   resetAdminGameConfig,
   saveAdminGameConfig,
 } from '../../net/adminClient';
+import { useCreatureAssetStore } from '../../store/useCreatureAssetStore';
 import {
   applyLiveGameConfig,
   cloneDefaultGameConfig,
@@ -67,8 +69,14 @@ const AdminWorldMapTab = lazy(() =>
 const AdminMapAssetsTab = lazy(() =>
   import('./AdminMapAssetsTab').then((m) => ({ default: m.AdminMapAssetsTab }))
 );
+const AdminCreatureAssetsTab = lazy(() =>
+  import('./AdminCreatureAssetsTab').then((m) => ({ default: m.AdminCreatureAssetsTab }))
+);
+const AdminSkillsTab = lazy(() =>
+  import('./AdminSkillsTab').then((m) => ({ default: m.AdminSkillsTab }))
+);
 
-type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'MAP_ASSETS' | 'SKINS' | 'ROOMS';
+type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'MAP_ASSETS' | 'CREATURE_ASSETS' | 'BOSS_SKILLS' | 'SKINS' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 type ConfigGroupFilter = 'WORLD' | 'PLAYER' | 'COMBAT' | 'BOSS_TIMERS' | 'ALL';
 
@@ -816,6 +824,32 @@ export function AdminPage() {
           >
             <Layers className="w-3.5 h-3.5" />
             Kho Asset Bản Đồ
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('CREATURE_ASSETS')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+              activeTab === 'CREATURE_ASSETS'
+                ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Skull className="w-3.5 h-3.5" />
+            Kho Quái &amp; Boss
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('BOSS_SKILLS')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+              activeTab === 'BOSS_SKILLS'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" />
+            Kho Kỹ Năng Boss
           </button>
 
           <button
@@ -1933,6 +1967,35 @@ export function AdminPage() {
             }
           >
             <AdminMapAssetsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 2d: CREATURE & BOSS ASSET LIBRARY ================= */}
+        {activeTab === 'CREATURE_ASSETS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-rose-200 font-semibold">
+                Đang tải Kho Quái &amp; Boss...
+              </div>
+            }
+          >
+            <AdminCreatureAssetsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 2e: DYNAMIC BOSS SKILL LIBRARY ================= */}
+        {activeTab === 'BOSS_SKILLS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Kho Kỹ Năng Boss &amp; Demo 3D...
+              </div>
+            }
+          >
+            <AdminSkillsTab
+              token={getAdminToken() || ''}
+              creatures={useCreatureAssetStore.getState().creatures}
+            />
           </Suspense>
         )}
 

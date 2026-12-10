@@ -1,15 +1,25 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { EnemyEntity, EnemyKind, EnemyState } from '../../types/game';
 import { ENEMY_TEMPLATES } from '../../data/enemies';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
+import { useCreatureAssetStore } from '../../store/useCreatureAssetStore';
 import { AssetKey } from '../../data/assetCatalog';
 import { canObserverSeeTarget } from '../../data/worldLayout';
-import { AnimStateName, CrossfadeAnimator, slerpYaw } from '../../utils/animationMixer';
+import {
+  AnimProfile,
+  AnimStateName,
+  CreatureClipState,
+  CrossfadeAnimator,
+  EmbeddedGlbAnimator,
+  slerpYaw,
+} from '../../utils/animationMixer';
 import { getOrCreateEnemyRuntime, stepHostEnemyAi } from '../../utils/enemyAi';
 import { detectTouchDevice } from '../../utils/mobile';
 import { getStreamConfig, isWithinStreamRadius } from '../../utils/mapStreamer';
@@ -39,13 +49,84 @@ const ENEMY_ASSET_KEYS: Record<EnemyKind, AssetKey> = {
   WOLF: 'enemy_wolf',
 };
 
+const customCreatureGltfCache = new Map<string, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] }>>();
+const sharedCreatureLoader = new GLTFLoader();
+
+function loadCustomCreatureGltf(url: string): Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] }> {
+  let promise = customCreatureGltfCache.get(url);
+  if (!promise) {
+    promise = new Promise((resolve, reject) => {
+      sharedCreatureLoader.load(
+        url,
+        (gltf) => resolve({ scene: gltf.scene, clips: gltf.animations ?? [] }),
+        undefined,
+        reject
+      );
+    });
+    customCreatureGltfCache.set(url, promise);
+  }
+  return promise;
+}
+
 const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity }) {
-  const scene = useResolvedAssetScene(ENEMY_ASSET_KEYS[enemy.kind]);
+  const defaultScene = useResolvedAssetScene(ENEMY_ASSET_KEYS[enemy.kind]);
+  const creatureDef = useCreatureAssetStore((s) =>
+    enemy.creatureId ? s.byId[enemy.creatureId] : undefined
+  );
+  const customModelUrl =
+    creatureDef?.modelUrl && creatureDef.modelUrl !== ENEMY_GLB_PATHS[enemy.kind]
+      ? creatureDef.modelUrl
+      : enemy.modelUrl && enemy.modelUrl !== ENEMY_GLB_PATHS[enemy.kind]
+        ? enemy.modelUrl
+        : null;
+  const [customLoaded, setCustomLoaded] = useState<{
+    url: string;
+    scene: THREE.Object3D;
+    clips: THREE.AnimationClip[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!customModelUrl) {
+      setCustomLoaded(null);
+      return;
+    }
+    let alive = true;
+    loadCustomCreatureGltf(customModelUrl)
+      .then((res) => {
+        if (alive) setCustomLoaded({ url: customModelUrl, scene: res.scene, clips: res.clips });
+      })
+      .catch(() => {
+        if (alive) setCustomLoaded(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [customModelUrl]);
+
+  const scene = customLoaded && customLoaded.url === customModelUrl ? customLoaded.scene : defaultScene;
+  const embeddedClips = customLoaded && customLoaded.url === customModelUrl ? customLoaded.clips : [];
+  const hasEmbeddedClips = embeddedClips.length > 0;
+  // Always prefer live creatureDef transform values so Admin edits ("Lưu & Đồng bộ Live")
+  // apply immediately without being shadowed by stale spawn-time snapshots!
+  const customTintHex = creatureDef ? creatureDef.transform.tintHex || '' : enemy.tintHex || '';
+  const customEmissiveHex = creatureDef?.transform.emissiveHex || '';
+  const customScale = creatureDef
+    ? (creatureDef.transform.defaultScale ?? 1.0) * (enemy.isElite ? 1.25 : 1.0)
+    : (enemy.scale ?? 1.0);
+  const customOffsetY = creatureDef?.transform.offsetY ?? 0;
+  const customRotYRad = ((creatureDef?.transform.rotationYDeg ?? 0) * Math.PI) / 180;
+  const customHpBarOffset = creatureDef?.transform.hpBarHeightOffset ?? enemy.hpBarHeightOffset;
+  const customCastShadow = creatureDef?.transform.castShadow !== false;
+  const customEmissiveColor = useMemo(
+    () => (customEmissiveHex ? new THREE.Color(customEmissiveHex) : null),
+    [customEmissiveHex]
+  );
 
   const groupRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);
   const hpBarWrapRef = useRef<HTMLDivElement>(null);
   const animatorRef = useRef<CrossfadeAnimator | null>(null);
+  const glbAnimatorRef = useRef<EmbeddedGlbAnimator | null>(null);
   const lastHpBarVisibleRef = useRef<boolean | null>(null);
   const lastCastShadowRef = useRef<boolean>(true);
   const enemyRef = useRef(enemy);
@@ -72,7 +153,8 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     wolfRig,
     ownedMats,
   } = useMemo(() => {
-    const clone = scene.clone(true);
+    const clone = SkeletonUtils.clone(scene);
+    const tintColor = customTintHex ? new THREE.Color(customTintHex) : null;
     const allMats: THREE.Material[] = [];
     const bodyFlash: THREE.MeshStandardMaterial[] = [];
     const cores: THREE.MeshStandardMaterial[] = [];
@@ -90,6 +172,9 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
           allMats.push(copy);
           if (copy instanceof THREE.MeshStandardMaterial) {
             copy.flatShading = false;
+            if (tintColor) {
+              copy.color.lerp(tintColor, 0.52);
+            }
             const n = copy.name;
             if (n.includes('Wisp_Core')) {
               cores.push(copy);
@@ -138,7 +223,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
           : null,
       ownedMats: allMats,
     };
-  }, [scene]);
+  }, [scene, customTintHex]);
 
   useEffect(() => {
     return () => {
@@ -146,17 +231,50 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     };
   }, [ownedMats]);
 
-  // Setup THREE.AnimationMixer with 0.15s crossfade transitions (Slime & Wisp)
+  // Setup THREE.AnimationMixer:
+  // 1) If custom .glb has embedded AnimationClips, bind them via EmbeddedGlbAnimator using Admin clip mappings
+  //    (completely bypassing synthetic Slime/Wisp bounce procedural tracks).
+  // 2) Otherwise fall back to CrossfadeAnimator respecting fallbackRig.
   useEffect(() => {
     const root = groupRef.current;
     if (!root) return;
-    const anim = new CrossfadeAnimator(root, 'EnemyBodyAnim', enemy.kind);
+
+    if (hasEmbeddedClips) {
+      if (bodyRef.current) {
+        bodyRef.current.position.set(0, 0, 0);
+        bodyRef.current.rotation.set(0, 0, 0);
+        bodyRef.current.scale.setScalar(1);
+      }
+      const glbAnim = new EmbeddedGlbAnimator(clonedScene, embeddedClips, creatureDef?.animation);
+      glbAnimatorRef.current = glbAnim;
+      animatorRef.current = null;
+      return () => {
+        glbAnim.dispose();
+        glbAnimatorRef.current = null;
+      };
+    }
+
+    const fb = creatureDef?.animation?.fallbackProceduralRig;
+    const profile: AnimProfile =
+      fb === 'SLIME' || fb === 'WISP' || fb === 'WOLF' || fb === 'BOSS' ? fb : enemy.kind;
+    const anim = new CrossfadeAnimator(root, 'EnemyBodyAnim', profile);
     animatorRef.current = anim;
+    glbAnimatorRef.current = null;
     return () => {
       anim.dispose(root);
       animatorRef.current = null;
     };
-  }, [enemy.kind, enemy.state === 'DEAD']);
+  }, [
+    enemy.kind,
+    enemy.state === 'DEAD',
+    hasEmbeddedClips,
+    clonedScene,
+    embeddedClips,
+    creatureDef?.animation,
+    customOffsetY,
+    customRotYRad,
+    customScale,
+  ]);
 
   useEffect(() => {
     const store = useGameStore.getState();
@@ -322,7 +440,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         // Dynamically cull shadow-map casting beyond 22m to slash shadow-pass draw calls in big fights
         const dxObs = pos.x - obs.x;
         const dzObs = pos.z - obs.z;
-        const shouldCast = dxObs * dxObs + dzObs * dzObs <= ENEMY_SHADOW_CULL_DIST_SQ;
+        const shouldCast = customCastShadow && dxObs * dxObs + dzObs * dzObs <= ENEMY_SHADOW_CULL_DIST_SQ;
         if (shouldCast !== lastCastShadowRef.current) {
           lastCastShadowRef.current = shouldCast;
           for (let i = 0; i < shadowMeshes.length; i++) {
@@ -341,8 +459,22 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     const isAttacking = aiStateRef.current === 'ATTACK';
     const isHurt = now < enemy.hurtFlashUntil;
 
-    // Articulated Procedural Quadruped Joint Animation for Blight Wolf
-    if (enemy.kind === 'WOLF' && wolfRig) {
+    // 1) Priority: Real embedded .glb AnimationClips bound in Admin Console
+    if (glbAnimatorRef.current) {
+      const clipState: CreatureClipState = isHurt
+        ? 'HURT'
+        : isAttacking
+          ? 'ATTACK'
+          : isTelegraphing
+            ? 'TELEGRAPH'
+            : aiStateRef.current === 'CHASE' && movingSpeed > 0.25
+              ? 'CHASE'
+              : movingSpeed > 0.25
+                ? 'WALK'
+                : 'IDLE';
+      glbAnimatorRef.current.transitionTo(clipState);
+      glbAnimatorRef.current.update(dt);
+    } else if (enemy.kind === 'WOLF' && wolfRig) {
       const speedRatio = Math.min(1.6, movingSpeed / Math.max(0.1, tpl.speed));
       if (isTelegraphing) {
         if (wolfRig.body) {
@@ -465,8 +597,11 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         mat.emissiveIntensity = 0.5 + pulse * 0.85;
       } else if (gameRefs.nightFactor > 0.15) {
         // Subtle red/purple sinister night-empowered aura on mobs (+25% damage at night!)
-        mat.emissive.copy(nightColor);
-        mat.emissiveIntensity = 0.36 * gameRefs.nightFactor;
+        mat.emissive.copy(customEmissiveColor ?? nightColor);
+        mat.emissiveIntensity = (customEmissiveColor ? 0.55 : 0.36) * Math.max(0.5, gameRefs.nightFactor);
+      } else if (customEmissiveColor) {
+        mat.emissive.copy(customEmissiveColor);
+        mat.emissiveIntensity = 0.42;
       } else if (mat.emissiveIntensity !== 0) {
         mat.emissive.copy(COLOR_BLACK);
         mat.emissiveIntensity = 0;
@@ -495,18 +630,37 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
       <mesh
         position={[0, 0.04, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
+        scale={customScale}
         geometry={enemy.kind === 'WOLF' ? SHARED_WOLF_SHADOW_GEO : SHARED_SLIME_SHADOW_GEO}
       >
         <meshBasicMaterial color="#182613" transparent opacity={0.38} />
       </mesh>
 
       <group ref={bodyRef} name="EnemyBodyAnim">
-        <primitive object={clonedScene} />
+        <group
+          position={[0, customOffsetY, 0]}
+          rotation={[0, customRotYRad, 0]}
+          scale={customScale}
+        >
+          <primitive object={clonedScene} />
+        </group>
       </group>
 
       {enemy.hp < enemy.maxHp && (
         <Html
-          position={[0, enemy.kind === 'WISP' ? (IS_MOBILE_TOUCH ? 2.42 : 2.28) : (IS_MOBILE_TOUCH ? 1.88 : 1.72), 0]}
+          position={[
+            0,
+            customHpBarOffset
+              ? customHpBarOffset * Math.max(0.85, customScale)
+              : enemy.kind === 'WISP'
+                ? IS_MOBILE_TOUCH
+                  ? 2.42
+                  : 2.28
+                : IS_MOBILE_TOUCH
+                  ? 1.88
+                  : 1.72,
+            0,
+          ]}
           center
           zIndexRange={[10, 0]}
           style={{ pointerEvents: 'none' }}
@@ -523,10 +677,21 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
               }`}
               style={{ textShadow: '0 1px 2px rgba(0,0,0,0.95)' }}
             >
+              {enemy.isElite && (
+                <span className="text-amber-300 font-black" title="Quái Tinh Anh (Elite)">
+                  ★
+                </span>
+              )}
               <span className="font-mono font-extrabold text-amber-300">
                 Lv.{enemy.level ?? 1}
               </span>
-              <span>{getLocalizedEnemyName(enemy.kind || enemy.name, language)}</span>
+              <span>
+                {creatureDef
+                  ? language === 'en'
+                    ? creatureDef.name.en
+                    : creatureDef.name.vi
+                  : getLocalizedEnemyName(enemy.kind || enemy.name, language)}
+              </span>
               {isNight && (
                 <span className="text-rose-400 font-extrabold" title="Ban Đêm: +25% Sát thương">
                   ☾

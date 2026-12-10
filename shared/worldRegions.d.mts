@@ -1,4 +1,5 @@
 import { RegionAssetSpawnRule } from './mapAssetTypes.mjs';
+import { RegionBossSpawnRule, RegionMobSpawnRule } from './creatureAssetTypes.mjs';
 
 export interface LocalizedText {
   vi: string;
@@ -58,6 +59,10 @@ export interface WorldRegionConfig {
   levelMin: number;
   levelMax: number;
   mobDensityMult: number;
+  maxActiveMobs?: number;
+  mobRespawnMult?: number;
+  mobExpMult?: number;
+  nightDensityMult?: number;
   mobHpMult: number;
   mobAtkMult: number;
   hasBossArena: boolean;
@@ -67,6 +72,8 @@ export interface WorldRegionConfig {
   theme: RegionThemeConfig;
   propWeights: RegionPropWeights;
   assetSpawns: RegionAssetSpawnRule[];
+  mobSpawns?: RegionMobSpawnRule[];
+  bossSpawns?: RegionBossSpawnRule[];
 }
 
 export interface WorldRiverConfig {

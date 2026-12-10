@@ -16,6 +16,8 @@ import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
 import { fetchAndApplyLiveWorldRegions } from './data/worldRegionsStore';
 import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 import { fetchAndApplyLiveMapAssets } from './store/useMapAssetStore';
+import { fetchAndApplyLiveCreatureAssets } from './store/useCreatureAssetStore';
+import { fetchAndApplyLiveSkills } from './store/useSkillCatalogStore';
 
 const AdminPage = lazy(() =>
   import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
@@ -42,6 +44,8 @@ function GameApp() {
     void fetchAndApplyLiveWorldRegions();
     void fetchAndApplyAssetManifest();
     void fetchAndApplyLiveMapAssets();
+    void fetchAndApplyLiveCreatureAssets();
+    void fetchAndApplyLiveSkills();
   }, []);
 
   // Dynamically switch strictly mutually-exclusive BGM (Boss > Victory > Night Eerie > Meadow Day)

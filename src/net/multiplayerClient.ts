@@ -26,7 +26,12 @@ import { applyLiveGameConfig } from '../data/gameConfig';
 import { applyLiveWorldRegions } from '../data/worldRegionsStore';
 import { applyAssetManifest } from '../store/useAssetStore';
 import { applyLiveMapAssets } from '../store/useMapAssetStore';
+import { applyLiveCreatureAssets } from '../store/useCreatureAssetStore';
+import { applyLiveSkills } from '../store/useSkillCatalogStore';
+import type { BossSkillDefinition } from '../../shared/bossSkillTypes.mjs';
+import type { BossTelegraphPlan } from '../../shared/bossSkillEngine.mjs';
 import { MapAssetDefinition } from '../../shared/mapAssetTypes.mjs';
+import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
 import { AssetOverrideEntry } from '../data/assetCatalog';
 import { soundEngine } from '../utils/audio';
 
@@ -506,6 +511,26 @@ class MultiplayerClient {
         if (Array.isArray(msg.assets)) {
           applyLiveMapAssets(
             msg.assets as MapAssetDefinition[],
+            typeof msg.version === 'number' ? msg.version : undefined
+          );
+        }
+        break;
+      }
+
+      case 'CREATURE_ASSETS_UPDATED': {
+        if (Array.isArray(msg.creatures)) {
+          applyLiveCreatureAssets(
+            msg.creatures as CreatureAssetDefinition[],
+            typeof msg.version === 'number' ? msg.version : undefined
+          );
+        }
+        break;
+      }
+
+      case 'SKILLS_CATALOG_UPDATED': {
+        if (Array.isArray(msg.skills)) {
+          applyLiveSkills(
+            msg.skills as BossSkillDefinition[],
             typeof msg.version === 'number' ? msg.version : undefined
           );
         }
@@ -1158,6 +1183,31 @@ class MultiplayerClient {
           color: String(payload.color ?? '#ffffff'),
           durationMs: Number(payload.durationMs ?? 450),
         });
+        break;
+      }
+
+      case 'BOSS_TELEGRAPH': {
+        const bId = typeof payload.bossId === 'string' ? payload.bossId : undefined;
+        const plan = (payload.plan as BossTelegraphPlan) ?? null;
+        store.updateBossTelemetry(
+          {
+            activeTelegraph: plan,
+            activeTelegraphStartedAt: Date.now(),
+          },
+          bId
+        );
+        break;
+      }
+
+      case 'BOSS_TELEGRAPH_CLEAR': {
+        const bId = typeof payload.bossId === 'string' ? payload.bossId : undefined;
+        store.updateBossTelemetry(
+          {
+            activeTelegraph: null,
+            activeTelegraphStartedAt: 0,
+          },
+          bId
+        );
         break;
       }
 

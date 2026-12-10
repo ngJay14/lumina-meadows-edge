@@ -2,6 +2,7 @@ import { ChangeEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect,
 import {
   CheckCircle2,
   Compass,
+  Crown,
   Download,
   Droplets,
   Eye,
@@ -13,6 +14,7 @@ import {
   Redo2,
   RotateCcw,
   Save,
+  Skull,
   Sparkles,
   Trash2,
   Undo2,
@@ -35,11 +37,21 @@ import {
   WorldRiverConfig,
 } from '../../../shared/worldRegions.mjs';
 import {
+  fetchAdminCreatureAssets,
   fetchAdminMapAssets,
   fetchAdminWorldRegions,
   resetAdminWorldRegions,
   saveAdminWorldRegions,
 } from '../../net/adminClient';
+import {
+  CREATURE_ARCHETYPE_META,
+  CreatureAssetDefinition,
+  RegionBossSpawnRule,
+  RegionMobSpawnRule,
+  SPAWN_TIME_OF_DAY_META,
+  SPAWN_TIME_OF_DAY_OPTIONS,
+  SpawnTimeOfDay,
+} from '../../../shared/creatureAssetTypes.mjs';
 import {
   ASSET_BEHAVIOR_META,
   AssetAmbientVfxConfig,
@@ -90,6 +102,13 @@ export function AdminWorldMapTab({
   const [assetPickerQuery, setAssetPickerQuery] = useState('');
   const [placingRuleId, setPlacingRuleId] = useState<string | null>(null);
 
+  // Dynamic Creature (Monster & Boss) Library integration
+  const [creatureAssets, setCreatureAssets] = useState<CreatureAssetDefinition[]>([]);
+  const [mobPickerOpen, setMobPickerOpen] = useState(false);
+  const [bossPickerOpen, setBossPickerOpen] = useState(false);
+  const [placingMobRuleId, setPlacingMobRuleId] = useState<string | null>(null);
+  const [placingBossRuleId, setPlacingBossRuleId] = useState<string | null>(null);
+
   const [zoom, setZoom] = useState(1.0);
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
@@ -108,13 +127,17 @@ export function AdminWorldMapTab({
     let active = true;
     (async () => {
       setLoading(true);
-      const [res, assetsRes] = await Promise.all([
+      const [res, assetsRes, creaturesRes] = await Promise.all([
         fetchAdminWorldRegions(),
         fetchAdminMapAssets(),
+        fetchAdminCreatureAssets(),
       ]);
       if (!active) return;
       if (assetsRes?.ok && Array.isArray(assetsRes.assets)) {
         setMapAssets(assetsRes.assets);
+      }
+      if (creaturesRes?.ok && Array.isArray(creaturesRes.creatures)) {
+        setCreatureAssets(creaturesRes.creatures);
       }
       if (res?.ok && res.config) {
         const clean = sanitizeWorldRegionsConfig(res.config);
@@ -460,6 +483,61 @@ export function AdminWorldMapTab({
         }
       }
     }
+
+    // Draw FIXED_PLACEMENTS mob nest pins for selected region
+    if (selectedRegion && Array.isArray(selectedRegion.mobSpawns)) {
+      for (const rule of selectedRegion.mobSpawns) {
+        if (!rule.enabled || rule.placementMode !== 'FIXED_PLACEMENTS') continue;
+        const isPlacingThis = placingMobRuleId === rule.id;
+        for (const pt of rule.fixedPoints) {
+          const [px, pz] = worldToCanvas(pt.x, pt.z);
+          ctx.save();
+          ctx.translate(px, pz);
+          ctx.rotate(Math.PI / 4);
+          const sz = isPlacingThis ? 6 : 4.5;
+          ctx.fillStyle = '#10b981';
+          ctx.fillRect(-sz, -sz, sz * 2, sz * 2);
+          ctx.strokeStyle = isPlacingThis ? '#ffffff' : '#052e16';
+          ctx.lineWidth = 1.8;
+          ctx.strokeRect(-sz, -sz, sz * 2, sz * 2);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Draw Boss Arenas for selected region
+    if (selectedRegion && Array.isArray(selectedRegion.bossSpawns)) {
+      for (const bossRule of selectedRegion.bossSpawns) {
+        if (!bossRule.enabled) continue;
+        const [bx, bz] = worldToCanvas(bossRule.arenaX, bossRule.arenaZ);
+        const pxRadius = Math.max(8, (bossRule.arenaRadius / (viewHalf * 2)) * CANVAS_SIZE);
+        const isPlacingThis = placingBossRuleId === bossRule.id;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bx, bz, pxRadius, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.18)';
+        ctx.fill();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = isPlacingThis ? '#ffffff' : '#fb7185';
+        ctx.lineWidth = isPlacingThis ? 2.5 : 1.8;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(bx, bz, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#f43f5e';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        const bDef = creatureAssets.find((c) => c.id === bossRule.creatureId);
+        const bLabel = bossRule.customNameOverride?.vi || bDef?.name.vi || bossRule.creatureId;
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fecdd3';
+        ctx.fillText(`☠ ${bLabel}`, bx, bz - pxRadius - 4);
+        ctx.restore();
+      }
+    }
   }, [
     previewBaked,
     draft,
@@ -474,6 +552,9 @@ export function AdminWorldMapTab({
     worldToCanvas,
     mapAssetsById,
     placingRuleId,
+    placingMobRuleId,
+    placingBossRuleId,
+    creatureAssets,
   ]);
 
   const getPointerCoords = (e: ReactPointerEvent<HTMLCanvasElement>): [number, number] => {
@@ -488,7 +569,7 @@ export function AdminWorldMapTab({
     const [cx, cz] = getPointerCoords(e);
     const [wx, wz] = canvasToWorld(cx, cz);
 
-    // Click-to-place FIXED_PLACEMENTS pin mode
+    // Click-to-place FIXED_PLACEMENTS pin mode (Map Assets)
     if (placingRuleId && selectedRegion) {
       commitDraft((prev) => {
         const reg = prev.regions.find((r) => r.id === selectedRegion.id);
@@ -505,6 +586,42 @@ export function AdminWorldMapTab({
         return prev;
       });
       onToast('ok', `Đã chấm vị trí (${wx.toFixed(1)}, ${wz.toFixed(1)}) trên bản đồ.`);
+      return;
+    }
+
+    // Click-to-place FIXED_PLACEMENTS mob nest pin mode
+    if (placingMobRuleId && selectedRegion) {
+      commitDraft((prev) => {
+        const reg = prev.regions.find((r) => r.id === selectedRegion.id);
+        const rule = reg?.mobSpawns?.find((s) => s.id === placingMobRuleId);
+        if (rule) {
+          rule.fixedPoints.push({
+            x: Number(wx.toFixed(1)),
+            z: Number(wz.toFixed(1)),
+            rotationYDeg: 0,
+            scale: 1.0,
+          });
+          rule.targetCount = rule.fixedPoints.length;
+        }
+        return prev;
+      });
+      onToast('ok', `Đã chấm ổ quái tại (${wx.toFixed(1)}, ${wz.toFixed(1)}).`);
+      return;
+    }
+
+    // Click-to-place Boss Arena center on 2D map
+    if (placingBossRuleId && selectedRegion) {
+      commitDraft((prev) => {
+        const reg = prev.regions.find((r) => r.id === selectedRegion.id);
+        const bossRule = reg?.bossSpawns?.find((b) => b.id === placingBossRuleId);
+        if (bossRule) {
+          bossRule.arenaX = Number(wx.toFixed(1));
+          bossRule.arenaZ = Number(wz.toFixed(1));
+        }
+        return prev;
+      });
+      setPlacingBossRuleId(null);
+      onToast('ok', `Đã đặt Đấu trường Boss tại (${wx.toFixed(1)}, ${wz.toFixed(1)}).`);
       return;
     }
 
@@ -1291,12 +1408,12 @@ export function AdminWorldMapTab({
                   </div>
                 </div>
 
-                {/* Gameplay & Boss */}
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
-                  <div className="font-semibold text-amber-300">Cấp Độ, Quái & Boss</div>
+                {/* Gameplay, Mật Độ Quái & Boss Tổng Quan */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+                  <div className="font-semibold text-amber-300">Cấp Độ, Mật Độ Quái &amp; Hệ Số Vùng</div>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     <label className="space-y-1">
-                      <span className="text-slate-400">Lv Min</span>
+                      <span className="text-[11px] font-semibold text-stone-200">Lv Min</span>
                       <AdminNumericInput
                         min={1}
                         max={99}
@@ -1311,7 +1428,7 @@ export function AdminWorldMapTab({
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-slate-400">Lv Max</span>
+                      <span className="text-[11px] font-semibold text-stone-200">Lv Max</span>
                       <AdminNumericInput
                         min={selectedRegion.levelMin}
                         max={99}
@@ -1324,8 +1441,8 @@ export function AdminWorldMapTab({
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
                     </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">HP Quái (×)</span>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="HP Quái (×)" helpKey="creatureMaxHp" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.1}
@@ -1339,9 +1456,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">ATK Quái (×)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="ATK Quái (×)" helpKey="creatureAttack" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.1}
@@ -1355,8 +1472,91 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
+                    </div>
                   </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 pt-1">
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Mật độ Quái (×)" helpKey="regionMobDensityMult" />
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.05}
+                        min={0}
+                        max={4}
+                        value={selectedRegion.mobDensityMult}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.mobDensityMult = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Trần Quái Vùng" helpKey="regionMaxActiveMobs" />
+                      <AdminNumericInput
+                        min={0}
+                        max={120}
+                        step={1}
+                        value={selectedRegion.maxActiveMobs ?? 22}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.maxActiveMobs = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Hồi sinh (×)" helpKey="regionMobRespawnMult" />
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.1}
+                        min={0.2}
+                        max={5}
+                        value={selectedRegion.mobRespawnMult ?? 1.0}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.mobRespawnMult = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Thưởng EXP/Vàng (×)" helpKey="regionMobExpMult" />
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.1}
+                        min={0.2}
+                        max={10}
+                        value={selectedRegion.mobExpMult ?? 1.0}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.mobExpMult = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Mật độ Đêm (×)" helpKey="regionNightDensityMult" />
+                      <AdminNumericInput
+                        allowDecimal
+                        step={0.05}
+                        min={0.5}
+                        max={3}
+                        value={selectedRegion.nightDensityMult ?? 1.25}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.nightDensityMult = v;
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-4 pt-1">
                     <label className="inline-flex items-center gap-1.5 text-slate-200">
                       <input
@@ -1368,7 +1568,7 @@ export function AdminWorldMapTab({
                           })
                         }
                       />
-                      Vùng An Toàn (Safe Zone)
+                      Vùng An Toàn (Safe Zone — Không spawn quái)
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-slate-200">
                       <input
@@ -1383,6 +1583,648 @@ export function AdminWorldMapTab({
                       Có Đấu Trường Boss
                     </label>
                   </div>
+                </div>
+
+                {/* Dynamic Region Mob Spawns from Creature Library */}
+                <div className="rounded-lg border border-emerald-500/35 bg-slate-950/70 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
+                        <Skull className="w-3.5 h-3.5" />
+                        Quái trong Vùng ({selectedRegion.mobSpawns?.length || 0} loại)
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Chọn loại quái từ Kho Quái &amp; Boss, chỉnh số lượng, kích thước đàn, tỉ lệ Tinh Anh, khung giờ Ngày/Đêm hoặc chấm ổ cố định.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobPickerOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/60 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/30"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Thêm Quái từ Kho
+                    </button>
+                  </div>
+
+                  {placingMobRuleId && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                      <span>
+                        Đang ở chế độ <strong>Chấm ổ quái trên bản đồ 2D</strong> — click vào bản đồ bên trái để thêm vị trí!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPlacingMobRuleId(null)}
+                        className="rounded bg-emerald-500/30 px-2 py-0.5 font-bold text-white hover:bg-emerald-500/50"
+                      >
+                        Xong
+                      </button>
+                    </div>
+                  )}
+
+                  {mobPickerOpen && (
+                    <div className="rounded-lg border border-slate-700 bg-slate-900/95 p-2 space-y-1.5 max-h-48 overflow-y-auto">
+                      {creatureAssets
+                        .filter((c) => c.category === 'MOB')
+                        .map((mob) => (
+                          <button
+                            key={mob.id}
+                            type="button"
+                            onClick={() => {
+                              const newRule: RegionMobSpawnRule = {
+                                id: `mob_${mob.id}_${Date.now().toString(36).slice(-4)}`,
+                                creatureId: mob.id,
+                                enabled: true,
+                                placementMode: 'PROCEDURAL_REGION',
+                                targetCount: 5,
+                                packSizeMin: 1,
+                                packSizeMax: 2,
+                                minSpacing: 15,
+                                levelMinOverride: 0,
+                                levelMaxOverride: 0,
+                                respawnSecOverride: 0,
+                                timeOfDay: 'ALL',
+                                eliteChance: 0.08,
+                                scaleMin: mob.transform.scaleMin,
+                                scaleMax: mob.transform.scaleMax,
+                                fixedPoints: [],
+                              };
+                              updateSelectedRegion((r) => {
+                                if (!Array.isArray(r.mobSpawns)) r.mobSpawns = [];
+                                r.mobSpawns.unshift(newRule);
+                              });
+                              setMobPickerOpen(false);
+                              onToast('ok', `Đã thêm quái "${mob.name.vi}" vào vùng.`);
+                            }}
+                            className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 hover:border-emerald-400/60 px-2.5 py-1.5 text-left"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-stone-100 truncate">{mob.name.vi}</div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {CREATURE_ARCHETYPE_META[mob.archetype]?.name.vi} • HP {mob.combat.maxHp} • ATK {mob.combat.attack}
+                              </div>
+                            </div>
+                            <Plus className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
+                  {(selectedRegion.mobSpawns || []).length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-2 text-center">
+                      Chưa cấu hình loại quái nào trong vùng này.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(selectedRegion.mobSpawns || []).map((rule) => {
+                        const cDef = creatureAssets.find((c) => c.id === rule.creatureId);
+                        return (
+                          <div
+                            key={rule.id}
+                            className={`rounded-lg border p-2.5 space-y-2 ${
+                              rule.enabled
+                                ? 'border-slate-700 bg-slate-900/75'
+                                : 'border-slate-800 bg-slate-950/50 opacity-60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={rule.enabled}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.enabled = e.target.checked;
+                                    })
+                                  }
+                                />
+                                <span className="font-bold text-xs text-emerald-200 truncate">
+                                  {cDef?.name.vi || rule.creatureId}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400 truncate">
+                                  ({rule.creatureId})
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedRegion((r) => {
+                                    r.mobSpawns = (r.mobSpawns || []).filter((s) => s.id !== rule.id);
+                                  })
+                                }
+                                className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
+                                title="Xóa loại quái khỏi vùng"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Chế độ đặt" helpKey="regionMobPlacementMode" />
+                                <select
+                                  value={rule.placementMode}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) {
+                                        item.placementMode = e.target.value as 'PROCEDURAL_REGION' | 'FIXED_PLACEMENTS';
+                                      }
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-white"
+                                >
+                                  <option value="PROCEDURAL_REGION">Rải Tự Động</option>
+                                  <option value="FIXED_PLACEMENTS">Tọa Độ Cố Định</option>
+                                </select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Số ổ / Số lượng" helpKey="regionMobRuleTargetCount" />
+                                <AdminNumericInput
+                                  min={0}
+                                  max={80}
+                                  value={rule.targetCount}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.targetCount = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Khung giờ" helpKey="regionMobTimeOfDay" />
+                                <select
+                                  value={rule.timeOfDay}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.timeOfDay = e.target.value as SpawnTimeOfDay;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-white"
+                                >
+                                  {SPAWN_TIME_OF_DAY_OPTIONS.map((tod) => (
+                                    <option key={tod} value={tod}>
+                                      {SPAWN_TIME_OF_DAY_META[tod].name.vi}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Đàn Min" helpKey="regionMobPackSize" />
+                                <AdminNumericInput
+                                  min={1}
+                                  max={6}
+                                  value={rule.packSizeMin}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) {
+                                        item.packSizeMin = v;
+                                        if (item.packSizeMax < v) item.packSizeMax = v;
+                                      }
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Đàn Max" helpKey="regionMobPackSize" />
+                                <AdminNumericInput
+                                  min={rule.packSizeMin}
+                                  max={8}
+                                  value={rule.packSizeMax}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.packSizeMax = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Cách nhau (m)" helpKey="regionMobMinSpacing" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={3}
+                                  max={120}
+                                  step={1}
+                                  value={rule.minSpacing}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.minSpacing = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Tỉ lệ Tinh Anh (0–1)" helpKey="regionMobEliteChance" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={0}
+                                  max={1}
+                                  step={0.02}
+                                  value={rule.eliteChance}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.eliteChance = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Cấp Min (0=vùng)" helpKey="regionMobLevelOverride" />
+                                <AdminNumericInput
+                                  min={0}
+                                  max={100}
+                                  value={rule.levelMinOverride}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.levelMinOverride = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Hồi sinh (s, 0=gốc)" helpKey="creatureRespawnSec" />
+                                <AdminNumericInput
+                                  min={0}
+                                  max={3600}
+                                  value={rule.respawnSecOverride}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                      if (item) item.respawnSecOverride = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                            </div>
+
+                            {rule.placementMode === 'FIXED_PLACEMENTS' && (
+                              <div className="pt-1 border-t border-slate-800 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] text-slate-400">
+                                    Đã chấm {rule.fixedPoints.length} ổ cố định
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPlacingRuleId(null);
+                                      setPlacingBossRuleId(null);
+                                      setPlacingMobRuleId((prev) => (prev === rule.id ? null : rule.id));
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-400/60 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-100"
+                                  >
+                                    <MapPin className="w-3 h-3" />
+                                    {placingMobRuleId === rule.id ? 'Đang chấm...' : 'Chấm vị trí trên 2D'}
+                                  </button>
+                                </div>
+                                {rule.fixedPoints.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {rule.fixedPoints.map((pt, idx) => (
+                                      <span
+                                        key={idx}
+                                        className="inline-flex items-center gap-1 rounded bg-slate-950 border border-slate-700 px-1.5 py-0.5 text-[10px] font-mono text-emerald-200"
+                                      >
+                                        ({pt.x}, {pt.z})
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateSelectedRegion((r) => {
+                                              const item = r.mobSpawns?.find((s) => s.id === rule.id);
+                                              if (item) {
+                                                item.fixedPoints.splice(idx, 1);
+                                                item.targetCount = item.fixedPoints.length;
+                                              }
+                                            })
+                                          }
+                                          className="text-rose-400 hover:text-rose-200"
+                                        >
+                                          <X className="w-2.5 h-2.5" />
+                                        </button>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Dynamic Region Boss Spawns from Creature Library */}
+                <div className="rounded-lg border border-rose-500/35 bg-slate-950/70 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-rose-300 flex items-center gap-1.5">
+                        <Crown className="w-3.5 h-3.5" />
+                        Boss trong Vùng ({selectedRegion.bossSpawns?.length || 0} Boss)
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Chọn 1 hoặc nhiều Boss từ Kho Quái &amp; Boss, đặt tọa độ Đấu Trường trên bản đồ 2D và chỉnh hệ số riêng.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBossPickerOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/60 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/30"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Thêm Boss từ Kho
+                    </button>
+                  </div>
+
+                  {placingBossRuleId && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-400/60 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200">
+                      <span>
+                        Đang chọn <strong>Vị trí Đấu Trường Boss</strong> — click vào bản đồ 2D bên trái để đặt!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPlacingBossRuleId(null)}
+                        className="rounded bg-rose-500/30 px-2 py-0.5 font-bold text-white"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  )}
+
+                  {bossPickerOpen && (
+                    <div className="rounded-lg border border-slate-700 bg-slate-900/95 p-2 space-y-1.5 max-h-48 overflow-y-auto">
+                      {creatureAssets
+                        .filter((c) => c.category === 'BOSS')
+                        .map((boss) => (
+                          <button
+                            key={boss.id}
+                            type="button"
+                            onClick={() => {
+                              const newBoss: RegionBossSpawnRule = {
+                                id: `boss_${boss.id}_${Date.now().toString(36).slice(-4)}`,
+                                creatureId: boss.id,
+                                enabled: true,
+                                arenaX: selectedRegion.centerX,
+                                arenaZ: selectedRegion.centerZ,
+                                arenaRadius: boss.skills.defaultArenaRadius || 16,
+                                customNameOverride: { vi: '', en: '' },
+                                levelOverride: 0,
+                                hpMult: selectedRegion.mobHpMult || 1.0,
+                                atkMult: selectedRegion.mobAtkMult || 1.0,
+                                respawnSec: boss.rewards.respawnSec || 0,
+                                timeOfDay: 'ALL',
+                              };
+                              updateSelectedRegion((r) => {
+                                if (!Array.isArray(r.bossSpawns)) r.bossSpawns = [];
+                                r.bossSpawns.push(newBoss);
+                                r.hasBossArena = true;
+                              });
+                              setBossPickerOpen(false);
+                              onToast('ok', `Đã thêm Boss "${boss.name.vi}" vào vùng.`);
+                            }}
+                            className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 hover:border-rose-400/60 px-2.5 py-1.5 text-left"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-rose-200 truncate">{boss.name.vi}</div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                HP {boss.combat.maxHp} • ATK {boss.combat.attack} • {boss.skills.enabledSkills.length} kỹ năng
+                              </div>
+                            </div>
+                            <Plus className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
+                  {(selectedRegion.bossSpawns || []).length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-2 text-center">
+                      Vùng này chưa có Boss. Bấm &quot;Thêm Boss từ Kho&quot; để đặt Đấu Trường Boss.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(selectedRegion.bossSpawns || []).map((bossRule) => {
+                        const bDef = creatureAssets.find((c) => c.id === bossRule.creatureId);
+                        return (
+                          <div
+                            key={bossRule.id}
+                            className={`rounded-lg border p-2.5 space-y-2 ${
+                              bossRule.enabled
+                                ? 'border-rose-500/40 bg-rose-950/15'
+                                : 'border-slate-800 bg-slate-950/50 opacity-60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={bossRule.enabled}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.enabled = e.target.checked;
+                                    })
+                                  }
+                                />
+                                <span className="font-bold text-xs text-rose-200 truncate">
+                                  {bossRule.customNameOverride?.vi || bDef?.name.vi || bossRule.creatureId}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPlacingRuleId(null);
+                                    setPlacingMobRuleId(null);
+                                    setPlacingBossRuleId((prev) => (prev === bossRule.id ? null : bossRule.id));
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-400/60 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-100"
+                                >
+                                  <MapPin className="w-3 h-3" />
+                                  {placingBossRuleId === bossRule.id ? 'Click bản đồ...' : 'Đặt vị trí 2D'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateSelectedRegion((r) => {
+                                      r.bossSpawns = (r.bossSpawns || []).filter((b) => b.id !== bossRule.id);
+                                      if ((r.bossSpawns || []).length === 0) r.hasBossArena = false;
+                                    })
+                                  }
+                                  className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Tọa độ X" helpKey="regionBossArenaPos" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={-680}
+                                  max={680}
+                                  step={1}
+                                  value={bossRule.arenaX}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.arenaX = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Tọa độ Z" helpKey="regionBossArenaPos" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={-680}
+                                  max={680}
+                                  step={1}
+                                  value={bossRule.arenaZ}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.arenaZ = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Bán kính Đấu trường (m)" helpKey="regionBossArenaPos" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={10}
+                                  max={34}
+                                  step={0.5}
+                                  value={bossRule.arenaRadius}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.arenaRadius = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="HP Boss (×)" helpKey="regionBossMultipliers" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={0.2}
+                                  max={10}
+                                  step={0.1}
+                                  value={bossRule.hpMult}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.hpMult = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="ATK Boss (×)" helpKey="regionBossMultipliers" />
+                                <AdminNumericInput
+                                  allowDecimal
+                                  min={0.2}
+                                  max={10}
+                                  step={0.1}
+                                  value={bossRule.atkMult}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.atkMult = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Tái sinh Boss (s)" helpKey="regionBossRespawnSec" />
+                                <AdminNumericInput
+                                  min={0}
+                                  max={7200}
+                                  step={10}
+                                  value={bossRule.respawnSec}
+                                  onChange={(v) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.respawnSec = v;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                                />
+                              </div>
+                              <div className="space-y-1 sm:col-span-2">
+                                <FieldHelpLabel label="Tên riêng Boss (VI, trống=gốc)" helpKey="regionBossCustomName" />
+                                <input
+                                  type="text"
+                                  value={bossRule.customNameOverride?.vi || ''}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) {
+                                        item.customNameOverride = {
+                                          vi: e.target.value,
+                                          en: item.customNameOverride?.en || e.target.value,
+                                        };
+                                      }
+                                    })
+                                  }
+                                  placeholder={bDef?.name.vi || 'Tên Boss mặc định'}
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <FieldHelpLabel label="Khung giờ" helpKey="regionMobTimeOfDay" />
+                                <select
+                                  value={bossRule.timeOfDay}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.bossSpawns?.find((b) => b.id === bossRule.id);
+                                      if (item) item.timeOfDay = e.target.value as SpawnTimeOfDay;
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-white"
+                                >
+                                  {SPAWN_TIME_OF_DAY_OPTIONS.map((tod) => (
+                                    <option key={tod} value={tod}>
+                                      {SPAWN_TIME_OF_DAY_META[tod].name.vi}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Dynamic Region Asset Spawns from Map Asset Library */}

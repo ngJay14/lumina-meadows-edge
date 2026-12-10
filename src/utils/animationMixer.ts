@@ -206,3 +206,162 @@ export class CrossfadeAnimator {
     this.mixer.uncacheRoot(root);
   }
 }
+
+export type CreatureClipState =
+  | 'IDLE'
+  | 'WALK'
+  | 'CHASE'
+  | 'TELEGRAPH'
+  | 'ATTACK'
+  | 'SKILL1'
+  | 'SKILL2'
+  | 'HURT'
+  | 'DEATH'
+  | 'ENRAGE';
+
+export interface CreatureClipBindings {
+  idleClip?: string;
+  walkClip?: string;
+  chaseClip?: string;
+  telegraphClip?: string;
+  attackClip?: string;
+  skill1Clip?: string;
+  skill2Clip?: string;
+  hurtClip?: string;
+  deathClip?: string;
+  enrageClip?: string;
+  animSpeed?: number;
+  playbackSpeed?: number;
+  crossfadeSec?: number;
+}
+
+/**
+ * Plays real embedded AnimationClips from custom .glb creatures & bosses using
+ * Admin-configured state bindings (idleClip, walkClip, chaseClip, attackClip, etc.),
+ * completely bypassing synthetic Slime/Wisp bounce procedural overrides.
+ */
+export class EmbeddedGlbAnimator {
+  public readonly mixer: THREE.AnimationMixer;
+  private readonly actionsByName = new Map<string, THREE.AnimationAction>();
+  private readonly actionsByLower = new Map<string, THREE.AnimationAction>();
+  private readonly stateToClipName: Partial<Record<CreatureClipState, string>> = {};
+  private currentClipName = '';
+  private readonly playbackSpeed: number;
+  private readonly defaultFadeSec: number;
+  private readonly root: THREE.Object3D;
+
+  constructor(
+    root: THREE.Object3D,
+    clips: THREE.AnimationClip[],
+    bindings?: CreatureClipBindings | null
+  ) {
+    this.root = root;
+    this.mixer = new THREE.AnimationMixer(root);
+    this.playbackSpeed = Math.max(
+      0.25,
+      Math.min(3.0, Number(bindings?.animSpeed ?? bindings?.playbackSpeed) || 1.0)
+    );
+    this.defaultFadeSec = Math.max(0.02, Math.min(0.6, Number(bindings?.crossfadeSec) || 0.15));
+
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      if (!clip || !clip.name) continue;
+      const action = this.mixer.clipAction(clip);
+      this.actionsByName.set(clip.name, action);
+      this.actionsByLower.set(clip.name.toLowerCase(), action);
+    }
+
+    const pickByKeywords = (keywords: string[]): string | undefined => {
+      for (const kw of keywords) {
+        for (const name of this.actionsByName.keys()) {
+          if (name.toLowerCase().includes(kw)) return name;
+        }
+      }
+      return undefined;
+    };
+
+    const resolve = (explicit?: string, fallbackKeywords?: string[]): string | undefined => {
+      if (explicit && this.findAction(explicit)) return this.normalizeClipName(explicit);
+      if (fallbackKeywords) return pickByKeywords(fallbackKeywords);
+      return undefined;
+    };
+
+    const firstClip = clips[0]?.name;
+    const idle = resolve(bindings?.idleClip, ['idle', 'stand', 'breath']) || firstClip;
+    const walk = resolve(bindings?.walkClip, ['walk', 'move', 'run']) || idle;
+    const chase = resolve(bindings?.chaseClip, ['run', 'chase', 'gallop', 'sprint', 'walk']) || walk;
+    const attack = resolve(bindings?.attackClip, ['attack', 'bite', 'slash', 'hit', 'strike']) || chase;
+    const telegraph = resolve(bindings?.telegraphClip, ['telegraph', 'windup', 'roar', 'howl']) || attack;
+    const skill1 = resolve(bindings?.skill1Clip, ['skill1', 'slam', 'heavy', 'attack']) || attack;
+    const skill2 = resolve(bindings?.skill2Clip, ['skill2', 'sweep', 'cast', 'howl', 'attack']) || attack;
+    const hurt = resolve(bindings?.hurtClip, ['hurt', 'hit', 'damage', 'flinch']);
+    const death = resolve(bindings?.deathClip, ['death', 'die']);
+    const enrage = resolve(bindings?.enrageClip, ['enrage', 'roar', 'howl']) || attack;
+
+    this.stateToClipName.IDLE = idle;
+    this.stateToClipName.WALK = walk;
+    this.stateToClipName.CHASE = chase;
+    this.stateToClipName.TELEGRAPH = telegraph;
+    this.stateToClipName.ATTACK = attack;
+    this.stateToClipName.SKILL1 = skill1;
+    this.stateToClipName.SKILL2 = skill2;
+    this.stateToClipName.HURT = hurt;
+    this.stateToClipName.DEATH = death;
+    this.stateToClipName.ENRAGE = enrage;
+
+    if (idle) {
+      this.playClipByName(idle, 0);
+    }
+  }
+
+  private normalizeClipName(name: string): string {
+    if (this.actionsByName.has(name)) return name;
+    const lower = name.toLowerCase();
+    for (const key of this.actionsByName.keys()) {
+      if (key.toLowerCase() === lower) return key;
+    }
+    return name;
+  }
+
+  private findAction(name?: string): THREE.AnimationAction | undefined {
+    if (!name) return undefined;
+    return this.actionsByName.get(name) ?? this.actionsByLower.get(name.toLowerCase());
+  }
+
+  public playClipByName(clipName: string, fadeSeconds?: number): boolean {
+    const resolved = this.normalizeClipName(clipName);
+    const nextAction = this.findAction(resolved);
+    if (!nextAction) return false;
+    if (this.currentClipName === resolved) return true;
+
+    const fade = fadeSeconds ?? this.defaultFadeSec;
+    const prevAction = this.findAction(this.currentClipName);
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.fadeOut(fade);
+    }
+    nextAction
+      .reset()
+      .setEffectiveTimeScale(this.playbackSpeed)
+      .setEffectiveWeight(1)
+      .fadeIn(fade)
+      .play();
+    this.currentClipName = resolved;
+    return true;
+  }
+
+  public transitionTo(state: CreatureClipState, fadeSeconds?: number): void {
+    const clipName = this.stateToClipName[state] || this.stateToClipName.IDLE;
+    if (clipName) {
+      this.playClipByName(clipName, fadeSeconds);
+    }
+  }
+
+  public update(dt: number): void {
+    this.mixer.update(dt);
+  }
+
+  public dispose(): void {
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.root);
+  }
+}

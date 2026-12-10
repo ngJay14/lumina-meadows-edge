@@ -7,6 +7,10 @@ import {
   buildDefaultAssetSpawnsFromWeights,
   sanitizeRegionAssetSpawns,
 } from './mapAssetTypes.mjs';
+import {
+  sanitizeRegionBossSpawns,
+  sanitizeRegionMobSpawns,
+} from './creatureAssetTypes.mjs';
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -813,6 +817,10 @@ export function sanitizeWorldRegionsConfig(raw) {
       levelMin,
       levelMax,
       mobDensityMult: clampFloat(r.mobDensityMult, fallback.mobDensityMult, 0, 4, 2),
+      maxActiveMobs: clampInt(r.maxActiveMobs, 22, 0, 120),
+      mobRespawnMult: clampFloat(r.mobRespawnMult, 1.0, 0.2, 5.0, 2),
+      mobExpMult: clampFloat(r.mobExpMult, 1.0, 0.2, 10.0, 2),
+      nightDensityMult: clampFloat(r.nightDensityMult, 1.25, 0.5, 3.0, 2),
       mobHpMult: clampFloat(r.mobHpMult, fallback.mobHpMult, 0.2, 10, 2),
       mobAtkMult: clampFloat(r.mobAtkMult, fallback.mobAtkMult, 0.2, 10, 2),
       hasBossArena: Boolean(r.hasBossArena),
@@ -871,6 +879,25 @@ export function sanitizeWorldRegionsConfig(raw) {
           height: clampFloat(r.height, fallback.height, 30, 1200, 1),
         }
       ),
+      mobSpawns: sanitizeRegionMobSpawns(r.mobSpawns, {
+        isSafeZone: Boolean(r.isSafeZone),
+        levelMin,
+        mobDensityMult: clampFloat(r.mobDensityMult, fallback.mobDensityMult, 0, 4, 2),
+        width: clampFloat(r.width, fallback.width, 30, 1200, 1),
+        height: clampFloat(r.height, fallback.height, 30, 1200, 1),
+      }),
+      bossSpawns: sanitizeRegionBossSpawns(r.bossSpawns, {
+        id,
+        hasBossArena: Boolean(r.hasBossArena),
+        bossName:
+          typeof r.bossName === 'string' && r.bossName.trim()
+            ? r.bossName.trim().slice(0, 60)
+            : fallback.bossName,
+        centerX,
+        centerZ,
+        mobHpMult: clampFloat(r.mobHpMult, fallback.mobHpMult, 0.2, 10, 2),
+        mobAtkMult: clampFloat(r.mobAtkMult, fallback.mobAtkMult, 0.2, 10, 2),
+      }),
     });
   }
 
