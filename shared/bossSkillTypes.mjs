@@ -818,6 +818,18 @@ export const SKILL_FIELD_HELP = {
     logicDetail: 'Bỏ qua hồi chiêu và ưu tiên tung ngay 1 lần duy nhất khi Boss vừa bước vào Phase tương ứng.',
     example: 'Phase 2 → Triệu Hồi Đệ Tử | Phase 3 → Vòng Xoáy Tàn Độc',
   },
+  bossEmbeddedSkills: {
+    shortHint: 'Kỹ năng được đọc trực tiếp từ file model .glb của Boss (extras.luminaBossSkills hoặc tên Animation Clip).',
+    usage: 'Lưu riêng trên từng Boss (không làm đầy Kho Kỹ Năng chung). Bật công tắc "Bật cho Boss" để thêm vào bộ chiêu thức, hoặc bấm Chỉnh để tinh chỉnh thông số.',
+    logicDetail: 'Upload model tự đọc extras.luminaBossSkills trước; nếu không có sẽ suy ra từ tên clip có tiền tố Skill_ hoặc từ khóa (slam, nova, sweep, dash...). Boss chỉ tung chiêu sau khi Admin bật.',
+    example: 'lumina_boss_titan_template.gltf → Đập Đất Titan (Extras), Vòng Lõi Bùng Nổ (P2+), Quét Tay Khổng Lồ',
+  },
+  bossEmbeddedSource: {
+    shortHint: 'Nguồn gốc của kỹ năng nhúng: đọc từ extras JSON trong .glb hay suy ra từ tên Animation Clip.',
+    usage: 'Nhãn "Extras" mang đầy đủ thông số thiết kế trong file; nhãn "Clip" lấy timing từ độ dài clip và dùng cấu hình chuẩn của kiểu chiêu tương ứng.',
+    logicDetail: 'Khi upload lại model (re-scan), kỹ năng đã được Admin chỉnh tay sẽ được giữ nguyên; kỹ năng không còn trong file mới sẽ tự gỡ.',
+    example: 'Extras · Skill_Slam | Clip · Skill_CONE_CLEAVE_FrostBreath',
+  },
 };
 
 // === SANITIZERS ===

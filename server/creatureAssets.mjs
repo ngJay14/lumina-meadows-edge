@@ -20,6 +20,11 @@ import {
   WEAPON_RARITY_OPTIONS,
 } from '../shared/creatureAssetTypes.mjs';
 import { sanitizeBossPhases, sanitizeBossSkillSlots } from '../shared/bossSkillTypes.mjs';
+import {
+  isEmbeddedSkillId,
+  rekeyEmbeddedSkills,
+  sanitizeEmbeddedBossSkills,
+} from '../shared/bossSkillFromModel.mjs';
 
 function makeSeedCreature(overrides) {
   const isBoss = overrides.category === 'BOSS';
@@ -110,6 +115,7 @@ function makeSeedCreature(overrides) {
       enabledSkills: isBoss
         ? ['GROUND_SLAM', 'BOULDER_THROW', 'RING_OF_BLIGHT', 'MIRE_SPIT', 'SUMMON']
         : [],
+      embeddedSkills: [],
       phase2HpThreshold: isBoss ? 0.5 : 0,
       phase2AtkMult: 1.25,
       phase2SpeedMult: 1.2,
@@ -632,6 +638,41 @@ export function sanitizeCreatureAssetInput(raw, existing = null) {
   const phase2SpeedMult = clampNum(sk.phase2SpeedMult, exSk.phase2SpeedMult ?? 1.2, 1.0, 2.5, 2);
   const rawSlots = Array.isArray(sk.skillSlots) ? sk.skillSlots : exSk.skillSlots;
   const rawPhases = Array.isArray(sk.phases) ? sk.phases : exSk.phases;
+  const rawEmbedded = Array.isArray(sk.embeddedSkills) ? sk.embeddedSkills : exSk.embeddedSkills;
+  const sanitizedEmbedded = isBoss ? sanitizeEmbeddedBossSkills(rawEmbedded, id) : [];
+  const { skills: embeddedSkills, idMap: embeddedIdMap } = isBoss
+    ? rekeyEmbeddedSkills(sanitizedEmbedded, id)
+    : { skills: [], idMap: {} };
+  const validEmbeddedIds = new Set(embeddedSkills.map((s) => s.id));
+
+  const remappedRawSlots = Array.isArray(rawSlots)
+    ? rawSlots.map((sl) =>
+        sl && typeof sl === 'object' && embeddedIdMap[sl.skillId]
+          ? { ...sl, skillId: embeddedIdMap[sl.skillId] }
+          : sl
+      )
+    : rawSlots;
+  const cleanedSkillSlots = isBoss
+    ? sanitizeBossSkillSlots(remappedRawSlots, resolvedEnabledSkills).filter(
+        (sl) => !isEmbeddedSkillId(sl.skillId) || validEmbeddedIds.has(sl.skillId)
+      )
+    : [];
+
+  const remappedRawPhases = Array.isArray(rawPhases)
+    ? rawPhases.map((ph) =>
+        ph && typeof ph === 'object' && embeddedIdMap[ph.onEnterSkillId]
+          ? { ...ph, onEnterSkillId: embeddedIdMap[ph.onEnterSkillId] }
+          : ph
+      )
+    : rawPhases;
+  const cleanedPhases = isBoss
+    ? sanitizeBossPhases(remappedRawPhases, phase2HpThreshold, phase2AtkMult, phase2SpeedMult).map((ph) =>
+        isEmbeddedSkillId(ph.onEnterSkillId) && !validEmbeddedIds.has(ph.onEnterSkillId)
+          ? { ...ph, onEnterSkillId: '' }
+          : ph
+      )
+    : [];
+
   const skills = {
     projectileKind: CREATURE_PROJECTILE_KINDS.includes(sk.projectileKind)
       ? sk.projectileKind
@@ -640,10 +681,9 @@ export function sanitizeCreatureAssetInput(raw, existing = null) {
     projectileColor: sanitizeHexRequired(sk.projectileColor, exSk.projectileColor || '#38bdf8'),
     lungeSpeed: clampNum(sk.lungeSpeed, exSk.lungeSpeed ?? 13.5, 5.0, 30.0, 1),
     enabledSkills: resolvedEnabledSkills,
-    skillSlots: isBoss ? sanitizeBossSkillSlots(rawSlots, resolvedEnabledSkills) : [],
-    phases: isBoss
-      ? sanitizeBossPhases(rawPhases, phase2HpThreshold, phase2AtkMult, phase2SpeedMult)
-      : [],
+    skillSlots: cleanedSkillSlots,
+    embeddedSkills,
+    phases: cleanedPhases,
     phase2HpThreshold,
     phase2AtkMult,
     phase2SpeedMult,

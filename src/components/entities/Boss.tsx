@@ -9,7 +9,7 @@ import { useGameStore } from '../../store/useGameStore';
 import { gameRefs, getNearestLivingPlayer, triggerCameraShake } from '../../store/gameRefs';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { useCreatureAssetStore } from '../../store/useCreatureAssetStore';
-import { getLiveSkills } from '../../store/useSkillCatalogStore';
+import { getLiveSkills, useSkillCatalogStore } from '../../store/useSkillCatalogStore';
 import { multiplayerClient } from '../../net/multiplayerClient';
 import { isPointInSpecificBossArena, SHRINE_CENTER, SHRINE_RADIUS } from '../../data/worldLayout';
 import { soundEngine } from '../../utils/audio';
@@ -73,6 +73,11 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   const bossTintProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.tintHex);
   const bossCreatureDef = useCreatureAssetStore((s) =>
     bossCreatureId ? s.byId[bossCreatureId] : undefined
+  );
+  const liveSkillsVersion = useSkillCatalogStore((s) => s.version);
+  const skillDefsMap = useMemo(
+    () => buildSkillDefMap(getLiveSkills(), bossCreatureDef?.skills?.embeddedSkills),
+    [liveSkillsVersion, bossCreatureDef?.skills?.embeddedSkills]
   );
   const resolvedCustomUrl =
     bossCreatureDef?.modelUrl && bossCreatureDef.modelUrl !== BOSS_GLB_PATH
@@ -539,7 +544,6 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           aiPhaseRef.current = 'TELEGRAPH';
           if (Math.random() < 0.5) strafeDirRef.current *= -1;
 
-          const skillDefsMap = buildSkillDefMap(getLiveSkills());
           let picked: { slot: BossSkillSlot | null; def: BossSkillDefinition };
           if (pendingOnEnterSkillId && skillDefsMap.has(pendingOnEnterSkillId)) {
             picked = {

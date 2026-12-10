@@ -9,7 +9,30 @@
  */
 
 import { getActiveGameConfig } from './gameConfig.mjs';
-import { getActiveCreatureAssets, getActiveSkillDefinitions } from './db.mjs';
+import {
+  getActiveCreatureAssets,
+  getActiveSkillDefinitions,
+  getActiveSkillDefinitionsVersion,
+} from './db.mjs';
+
+const bossSkillDefMapCache = new WeakMap();
+let fallbackSkillDefMapVersion = -1;
+let fallbackSkillDefMap = null;
+
+function getBossSkillDefsMap(bossAsset) {
+  const version = getActiveSkillDefinitionsVersion();
+  if (!bossAsset || typeof bossAsset !== 'object') {
+    if (fallbackSkillDefMap && fallbackSkillDefMapVersion === version) return fallbackSkillDefMap;
+    fallbackSkillDefMap = buildSkillDefMap(getActiveSkillDefinitions());
+    fallbackSkillDefMapVersion = version;
+    return fallbackSkillDefMap;
+  }
+  const cached = bossSkillDefMapCache.get(bossAsset);
+  if (cached && cached.version === version) return cached.map;
+  const map = buildSkillDefMap(getActiveSkillDefinitions(), bossAsset.skills?.embeddedSkills);
+  bossSkillDefMapCache.set(bossAsset, { version, map });
+  return map;
+}
 import {
   buildSkillDefMap,
   buildTelegraphPlan,
@@ -1258,7 +1281,7 @@ export class RoomSimulation {
       creatureList.find((c) => c.category === 'BOSS' && (c.id === b.creatureId || c.slug === b.creatureId)) ||
       creatureList.find((c) => c.category === 'BOSS') ||
       null;
-    const skillDefsMap = buildSkillDefMap(getActiveSkillDefinitions());
+    const skillDefsMap = getBossSkillDefsMap(bossAsset);
 
     // Multi-Phase resolution (2-4 phases)
     const hpRatio = b.maxHp > 0 ? b.hp / b.maxHp : 1;

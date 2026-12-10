@@ -136,7 +136,8 @@ export function getEffectiveSkillParams(
 ): EffectiveSkillParams;
 
 export function buildSkillDefMap(
-  skillListOrMap?: BossSkillDefinition[] | Map<string, BossSkillDefinition> | Record<string, BossSkillDefinition> | null
+  skillListOrMap?: BossSkillDefinition[] | Map<string, BossSkillDefinition> | Record<string, BossSkillDefinition> | null,
+  embeddedSkills?: BossSkillDefinition[] | null
 ): Map<string, BossSkillDefinition>;
 
 export function selectNextBossSkill(params: {

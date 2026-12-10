@@ -2,6 +2,14 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.4.0] - 2026-12-10
+
+### Added
+- **Model-Embedded Boss Skills (`.glb` Extras + Clip Inference) (`shared/bossSkillFromModel.mjs`, `server/glbInspector.mjs`, `server/creatureAssets.mjs`, `shared/bossSkillEngine.mjs`)**: Boss `.glb` uploads now automatically extract embedded skills directly from the model file via a 2-tier pipeline — reading full `extras.luminaBossSkills` definitions first, or inferring skills from `Skill_*` / keyword animation clip names (with bilingual `{ vi, en }` labels and clip-duration telegraph timing). Embedded skills are stored per-boss in `creature.skills.embeddedSkills` (`skills_json`, no DB migration required), never pollute the global Skill Library, and merge cleanly on re-scan (preserving Admin-edited skills, adding new ones, and stripping removed ones).
+- **Zero-Allocation Solo & 20Hz Server Runtime Resolution (`src/components/entities/Boss.tsx`, `server/roomSim.mjs`)**: Extended `buildSkillDefMap(library, embeddedSkills)` and cached per-boss skill maps (`useMemo` on client, `WeakMap` + catalog version on server) so Bosses seamlessly execute both Model-embedded skills and Library skills with zero per-frame/per-tick allocation.
+- **Boss Titan `.gltf` Template with Embedded Skills Example (`server/gltfTemplateGenerator.mjs`)**: Upgraded `lumina_boss_titan_template.gltf` with 6 animation clips (`idle`, `walk`, `Skill_Slam`, `Skill_Nova`, `Skill_Sweep`, `enrage`), 3 sample `extras.luminaBossSkills` entries across 3 delivery primitives (`AOE_CIRCLE`, `PROJECTILE_RING` P2+, `CONE_CLEAVE`), and bilingual `extras.luminaBossSkillsDoc`.
+- **Admin Console Model-Skill Controls & 3D Demo (`src/components/admin/AdminCreatureAssetsTab.tsx`, `src/components/admin/AdminSkillsTab.tsx`, `src/components/admin/BossSkillPreview3D.tsx`)**: Added **Kỹ năng từ Model** panel in `Kho Quái & Boss` with manual **Bật cho Boss** toggle (off by default, applying `suggestedSlot` when enabled), **Chỉnh** modal (`EditEmbeddedSkillModal` marking `adminEdited`), **Quét lại từ model**, **Demo 3D** (playing the skill's `sourceClip`), and **Sao chép vào Kho**. Added a grouped **"Từ model"** section at the top of `Kho Kỹ Năng Boss` whose Live Save updates the owning Boss directly.
+
 ## [1.3.0] - 2026-12-10
 
 > Consolidated release of all unpushed work since `v1.2.1` (previously drafted as 1.3.0 → 1.4.5): Creature & Boss Asset Library, Data-Driven Boss Skill Engine, and follow-up fixes.

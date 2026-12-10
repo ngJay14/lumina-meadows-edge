@@ -67,8 +67,10 @@ export function getEffectiveSkillParams(skillDef, phase = 1, slot = null) {
 
 /**
  * Build a Map<skillId, BossSkillDefinition> from an array or map, always including built-ins as fallback.
+ * Optional `embeddedSkills` (per-boss skills from .glb) are merged in on top so runtime lookups
+ * seamlessly resolve both Library skills and Model-embedded skills.
  */
-export function buildSkillDefMap(skillListOrMap) {
+export function buildSkillDefMap(skillListOrMap, embeddedSkills = null) {
   const map = new Map();
   for (const def of BUILTIN_SKILL_DEFINITIONS) {
     map.set(def.id, def);
@@ -84,6 +86,11 @@ export function buildSkillDefMap(skillListOrMap) {
   } else if (skillListOrMap && typeof skillListOrMap === 'object') {
     for (const [k, v] of Object.entries(skillListOrMap)) {
       if (v && v.id) map.set(k, v);
+    }
+  }
+  if (Array.isArray(embeddedSkills)) {
+    for (const def of embeddedSkills) {
+      if (def && def.id) map.set(def.id, def);
     }
   }
   return map;

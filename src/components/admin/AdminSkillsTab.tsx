@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Box,
   Copy,
   Flame,
   Plus,
@@ -35,7 +36,12 @@ import {
   CREATURE_PROJECTILE_KINDS,
   type CreatureAssetDefinition,
 } from '../../../shared/creatureAssetTypes.mjs';
+import {
+  sanitizeEmbeddedBossSkill,
+  type EmbeddedBossSkill,
+} from '../../../shared/bossSkillFromModel.mjs';
 import { applyLiveSkills } from '../../store/useSkillCatalogStore';
+import { applyLiveCreatureAssets, useCreatureAssetStore } from '../../store/useCreatureAssetStore';
 import { AdminNumericInput } from './AdminNumericInput';
 import { FieldHelpLabel } from './FieldHelpLabel';
 import { BossSkillPreview3D } from './BossSkillPreview3D';
@@ -1134,9 +1140,116 @@ export function QuickCreateSkillModal({
   );
 }
 
-export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
+/**
+ * Modal for editing a Boss's embedded model skill directly inside AdminCreatureAssetsTab.
+ * Saves into the Boss draft (never into the global Skill Library) and marks `adminEdited = true`.
+ */
+export function EditEmbeddedSkillModal({
+  skill,
+  lockedBoss,
+  creatures,
+  onClose,
+  onSave,
+}: {
+  skill: EmbeddedBossSkill;
+  lockedBoss: CreatureAssetDefinition;
+  creatures: CreatureAssetDefinition[];
+  onClose: () => void;
+  onSave: (updated: EmbeddedBossSkill) => void;
+}) {
+  const [draft, setDraft] = useState<BossSkillDefinition>(() => structuredClone(skill));
+  const mobsForSummon = useMemo(() => creatures.filter((c) => c.category === 'MOB'), [creatures]);
+
+  const handleApply = () => {
+    const updated = sanitizeEmbeddedBossSkill(
+      {
+        ...draft,
+        id: skill.id,
+        slug: skill.slug,
+        source: skill.source,
+        sourceClip: skill.sourceClip,
+        suggestedSlot: skill.suggestedSlot,
+        adminEdited: true,
+      },
+      lockedBoss.id || lockedBoss.slug || 'boss',
+      skill
+    );
+    onSave(updated);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm">
+      <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl border border-cyan-500/40 bg-stone-950 p-4 shadow-2xl space-y-3">
+        <div className="flex items-center justify-between gap-2 border-b border-stone-800 pb-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Box className="w-4 h-4 text-cyan-400" />
+            <h3 className="text-sm font-bold text-stone-100">
+              Chỉnh Kỹ Năng Từ Model: {skill.name.vi} ({lockedBoss.name.vi})
+            </h3>
+            <span className="rounded bg-cyan-500/20 border border-cyan-400/40 px-1.5 py-0.5 text-[10px] font-mono text-cyan-200">
+              {skill.source === 'GLB_EXTRAS' ? 'Extras' : 'Clip'}
+              {skill.sourceClip ? ` · ${skill.sourceClip}` : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-stone-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-5">
+            <BossSkillPreview3D
+              skill={draft}
+              bosses={creatures}
+              lockedBoss={lockedBoss}
+              animClipOverride={skill.sourceClip || ''}
+              className="h-72"
+            />
+          </div>
+          <div className="lg:col-span-7">
+            <SkillEditorForm draft={draft} setDraft={setDraft} mobsForSummon={mobsForSummon} />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-stone-800 pt-3">
+          <span className="text-[11px] text-stone-400">
+            Lưu riêng trên Boss này (không thêm vào Kho chung). Đánh dấu &ldquo;Đã chỉnh&rdquo; để giữ nguyên khi upload lại model.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-stone-700 bg-stone-900 px-3 py-1.5 text-xs font-semibold text-stone-300 hover:bg-stone-800"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={handleApply}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 px-4 py-1.5 text-xs font-bold text-stone-950"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Áp dụng vào Boss
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AdminSkillsTab({ token, creatures: creaturesProp }: AdminSkillsTabProps) {
+  const liveCreatures = useCreatureAssetStore((s) => s.creatures);
+  const creatures = liveCreatures.length > 0 ? liveCreatures : creaturesProp;
+
   const [skills, setSkills] = useState<BossSkillDefinition[]>(BUILTIN_SKILL_DEFINITIONS);
   const [selectedId, setSelectedId] = useState<string>(BUILTIN_SKILL_DEFINITIONS[0].id);
+  const [selectedEmbeddedOwnerId, setSelectedEmbeddedOwnerId] = useState<string | null>(null);
   const [draft, setDraft] = useState<BossSkillDefinition>(BUILTIN_SKILL_DEFINITIONS[0]);
   const [search, setSearch] = useState('');
   const [deliveryFilter, setDeliveryFilter] = useState<'ALL' | SkillDeliveryType>('ALL');
@@ -1145,6 +1258,45 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const mobsForSummon = useMemo(() => creatures.filter((c) => c.category === 'MOB'), [creatures]);
+  const selectedEmbeddedOwner = useMemo(
+    () => (selectedEmbeddedOwnerId ? creatures.find((c) => c.id === selectedEmbeddedOwnerId) || null : null),
+    [creatures, selectedEmbeddedOwnerId]
+  );
+
+  const embeddedGroups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const groups: Array<{ boss: CreatureAssetDefinition; skills: EmbeddedBossSkill[] }> = [];
+    for (const c of creatures) {
+      if (c.category !== 'BOSS') continue;
+      const list = Array.isArray(c.skills?.embeddedSkills) ? c.skills.embeddedSkills : [];
+      if (list.length === 0) continue;
+      const filtered = list.filter((s) => {
+        if (deliveryFilter !== 'ALL' && s.deliveryType !== deliveryFilter) return false;
+        if (!q) return true;
+        return (
+          s.name.vi.toLowerCase().includes(q) ||
+          s.name.en.toLowerCase().includes(q) ||
+          s.slug.toLowerCase().includes(q) ||
+          c.name.vi.toLowerCase().includes(q) ||
+          (s.sourceClip || '').toLowerCase().includes(q)
+        );
+      });
+      if (filtered.length > 0) {
+        groups.push({ boss: c, skills: filtered });
+      }
+    }
+    return groups;
+  }, [creatures, search, deliveryFilter]);
+
+  const totalEmbeddedCount = useMemo(
+    () =>
+      creatures.reduce(
+        (acc, c) =>
+          acc + (c.category === 'BOSS' && Array.isArray(c.skills?.embeddedSkills) ? c.skills.embeddedSkills.length : 0),
+        0
+      ),
+    [creatures]
+  );
 
   const fetchSkills = async () => {
     setLoading(true);
@@ -1188,6 +1340,14 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
   }, [skills, search, deliveryFilter]);
 
   const handleSelect = (sk: BossSkillDefinition) => {
+    setSelectedEmbeddedOwnerId(null);
+    setSelectedId(sk.id);
+    setDraft(structuredClone(sk));
+    setNotice(null);
+  };
+
+  const handleSelectEmbedded = (boss: CreatureAssetDefinition, sk: EmbeddedBossSkill) => {
+    setSelectedEmbeddedOwnerId(boss.id);
     setSelectedId(sk.id);
     setDraft(structuredClone(sk));
     setNotice(null);
@@ -1195,6 +1355,7 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
 
   const handleCreateNew = (type: SkillDeliveryType = 'CONE_CLEAVE') => {
     const fresh = createBlankSkill(type);
+    setSelectedEmbeddedOwnerId(null);
     setSelectedId(fresh.id);
     setDraft(fresh);
     setNotice({ type: 'ok', text: 'Đã tạo bản nháp kỹ năng mới. Hãy chỉnh thông số, bấm Demo 3D rồi Lưu!' });
@@ -1209,6 +1370,7 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
       name: { vi: `${draft.name.vi} (Bản sao)`, en: `${draft.name.en} (Copy)` },
       isBuiltin: false,
     });
+    setSelectedEmbeddedOwnerId(null);
     setSelectedId(cloned.id);
     setDraft(cloned);
     setNotice({ type: 'ok', text: 'Đã nhân bản kỹ năng. Bấm Lưu & Đồng bộ Live để thêm vào Kho.' });
@@ -1218,6 +1380,58 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
     setSaving(true);
     setNotice(null);
     try {
+      if (selectedEmbeddedOwner) {
+        const existingList = selectedEmbeddedOwner.skills.embeddedSkills || [];
+        const prevItem = existingList.find((s) => s.id === draft.id) || null;
+        const updatedEmbedded = sanitizeEmbeddedBossSkill(
+          {
+            ...draft,
+            id: prevItem?.id || draft.id,
+            slug: prevItem?.slug || draft.slug,
+            source: prevItem?.source || 'GLB_EXTRAS',
+            sourceClip: prevItem?.sourceClip || '',
+            suggestedSlot: prevItem?.suggestedSlot,
+            adminEdited: true,
+          },
+          selectedEmbeddedOwner.id,
+          prevItem
+        );
+        const nextBoss: CreatureAssetDefinition = {
+          ...selectedEmbeddedOwner,
+          skills: {
+            ...selectedEmbeddedOwner.skills,
+            embeddedSkills: existingList.map((s) => (s.id === updatedEmbedded.id ? updatedEmbedded : s)),
+          },
+        };
+        const res = await fetch('/api/admin/creature-assets', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ creature: nextBoss }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setNotice({ type: 'err', text: data.error || 'Không thể lưu kỹ năng nhúng trên Boss.' });
+        } else {
+          if (Array.isArray(data.creatures)) {
+            applyLiveCreatureAssets(data.creatures, data.version);
+          }
+          const savedBoss: CreatureAssetDefinition | undefined = data.creature;
+          const savedSkill = savedBoss?.skills?.embeddedSkills?.find((s) => s.id === updatedEmbedded.id);
+          if (savedSkill) {
+            setSelectedId(savedSkill.id);
+            setDraft(structuredClone(savedSkill));
+          }
+          setNotice({
+            type: 'ok',
+            text: `Đã lưu & đồng bộ Live kỹ năng từ model "${updatedEmbedded.name.vi}" trên Boss "${selectedEmbeddedOwner.name.vi}"!`,
+          });
+        }
+        return;
+      }
+
       const res = await fetch('/api/admin/skills', {
         method: 'POST',
         headers: {
@@ -1281,7 +1495,7 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
           <div className="flex items-center gap-2">
             <Flame className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-bold text-stone-100">
-              Kho Kỹ Năng Boss Động ({skills.length} kỹ năng)
+              Kho Kỹ Năng Boss Động ({skills.length} trong kho{totalEmbeddedCount > 0 ? ` • ${totalEmbeddedCount} từ model` : ''})
             </h2>
           </div>
           <p className="text-[11px] text-stone-400">
@@ -1326,7 +1540,13 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left Column: Skill List + Live 3D Boss Demo */}
         <div className="lg:col-span-5 space-y-3">
-          <BossSkillPreview3D skill={draft} bosses={creatures} className="h-72" />
+          <BossSkillPreview3D
+            skill={draft}
+            bosses={creatures}
+            lockedBoss={selectedEmbeddedOwner}
+            animClipOverride={(draft as Partial<EmbeddedBossSkill>).sourceClip || ''}
+            className="h-72"
+          />
 
           <div className="rounded-2xl border border-stone-800 bg-stone-900/60 p-3 space-y-2.5">
             <div className="flex flex-wrap gap-2">
@@ -1354,10 +1574,69 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
               </select>
             </div>
 
-            <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+            <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+              {/* Group 1: Embedded Boss Skills from .glb models */}
+              {embeddedGroups.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                    <Box className="w-3 h-3" />
+                    Từ model ({embeddedGroups.reduce((a, g) => a + g.skills.length, 0)})
+                  </div>
+                  {embeddedGroups.map(({ boss, skills: embList }) => (
+                    <div key={boss.id} className="space-y-1">
+                      <div className="px-1.5 text-[10px] font-semibold text-stone-400">
+                        Từ model · {boss.name.vi}
+                      </div>
+                      {embList.map((sk) => {
+                        const meta = SKILL_DELIVERY_META[sk.deliveryType];
+                        const active = selectedEmbeddedOwnerId === boss.id && sk.id === selectedId;
+                        return (
+                          <button
+                            key={sk.id}
+                            type="button"
+                            onClick={() => handleSelectEmbedded(boss, sk)}
+                            className={`w-full text-left rounded-xl border p-2.5 transition ${
+                              active
+                                ? 'border-cyan-400/80 bg-cyan-500/15'
+                                : 'border-cyan-900/50 bg-stone-950/70 hover:border-cyan-700/60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-stone-100 truncate">{sk.name.vi}</span>
+                              <span
+                                className="rounded-md px-1.5 py-0.5 text-[9px] font-bold text-stone-950 shrink-0"
+                                style={{ backgroundColor: meta?.badgeColor || '#f59e0b' }}
+                              >
+                                {meta?.name.vi || sk.deliveryType}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-stone-400 font-mono">
+                              <span className="rounded bg-cyan-950/80 border border-cyan-500/30 px-1 text-[9px] text-cyan-200">
+                                {sk.source === 'GLB_EXTRAS' ? 'Extras' : 'Clip'}
+                                {sk.sourceClip ? `: ${sk.sourceClip}` : ''}
+                              </span>
+                              <span>• {sk.payload.damageMult}× ATK</span>
+                              <span>• CD {sk.timing.cooldownSec}s</span>
+                              {sk.adminEdited && (
+                                <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-200">
+                                  Đã chỉnh
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                  <div className="pt-1 border-t border-stone-800/80 px-1 text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                    Kho Kỹ Năng ({filteredSkills.length})
+                  </div>
+                </div>
+              )}
+
               {filteredSkills.map((sk) => {
                 const meta = SKILL_DELIVERY_META[sk.deliveryType];
-                const active = sk.id === selectedId;
+                const active = !selectedEmbeddedOwnerId && sk.id === selectedId;
                 return (
                   <button
                     key={sk.id}
@@ -1397,7 +1676,14 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
         <div className="lg:col-span-7 rounded-2xl border border-stone-800 bg-stone-900/60 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 pb-3">
             <div>
-              <div className="text-sm font-bold text-stone-100">{draft.name.vi || 'Kỹ Năng Mới'}</div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="text-sm font-bold text-stone-100">{draft.name.vi || 'Kỹ Năng Mới'}</div>
+                {selectedEmbeddedOwner && (
+                  <span className="rounded-md bg-cyan-500/20 border border-cyan-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200">
+                    Từ model · {selectedEmbeddedOwner.name.vi}
+                  </span>
+                )}
+              </div>
               <div className="text-[11px] text-stone-400 font-mono">
                 ID: {draft.id} • Bấm nút (?) cạnh bất kỳ thông số nào để xem giải thích &amp; ví dụ chi tiết
               </div>
@@ -1412,7 +1698,7 @@ export function AdminSkillsTab({ token, creatures }: AdminSkillsTabProps) {
                 <Copy className="w-3.5 h-3.5" />
                 Nhân bản
               </button>
-              {!draft.isBuiltin && (
+              {!draft.isBuiltin && !selectedEmbeddedOwner && (
                 <button
                   type="button"
                   onClick={handleDelete}

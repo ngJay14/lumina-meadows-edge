@@ -13,6 +13,7 @@ import {
   PLAYER_EFFECT_PRESET_META,
   PLAYER_EFFECT_PRESETS,
 } from '../shared/mapAssetTypes.mjs';
+import { extractBossSkillsFromGltf } from '../shared/bossSkillFromModel.mjs';
 
 function clampNum(v, fallback, min, max) {
   const n = Number(v);
@@ -170,6 +171,7 @@ export function inspectGlbBuffer(buf) {
   }
 
   const { detectedPlayerEffect, detectedAssetVfx } = extractLuminaVfxExtras(gltf);
+  const detectedBossSkills = extractBossSkillsFromGltf(gltf, animations);
 
   return {
     ok: true,
@@ -181,6 +183,7 @@ export function inspectGlbBuffer(buf) {
       sizeBytes: buf.length,
       detectedPlayerEffect,
       detectedAssetVfx,
+      detectedBossSkills,
     },
   };
 }

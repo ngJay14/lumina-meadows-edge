@@ -2,6 +2,7 @@ import { GameBalanceConfig } from '../data/gameConfig';
 import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
 import { MapAssetDefinition, MapAssetModelMeta } from '../../shared/mapAssetTypes.mjs';
 import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
+import type { EmbeddedBossSkill } from '../../shared/bossSkillFromModel.mjs';
 import { AssetCatalogItem, AssetKey, AssetOverrideEntry } from '../data/assetCatalog';
 import { PersistentPlayerProfile } from './dbClient';
 
@@ -553,7 +554,7 @@ export async function uploadAdminMapAssetGlb(file: File): Promise<{
   url?: string;
   byteSize?: number;
   filename?: string;
-  modelMeta?: MapAssetModelMeta;
+  modelMeta?: MapAssetModelMeta & { detectedBossSkills?: EmbeddedBossSkill[] };
   error?: string;
 }> {
   try {
@@ -643,7 +644,7 @@ export async function uploadAdminCreatureAssetGlb(file: File): Promise<{
   url?: string;
   byteSize?: number;
   filename?: string;
-  modelMeta?: MapAssetModelMeta;
+  modelMeta?: MapAssetModelMeta & { detectedBossSkills?: EmbeddedBossSkill[] };
   error?: string;
 }> {
   try {

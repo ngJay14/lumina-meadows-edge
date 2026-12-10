@@ -6,6 +6,7 @@ import type {
   LocalizedText,
 } from './mapAssetTypes.mjs';
 import type { BossPhaseConfig, BossSkillSlot } from './bossSkillTypes.mjs';
+import type { EmbeddedBossSkill } from './bossSkillFromModel.mjs';
 
 export type { AssetFieldHelpEntry, LocalizedText };
 
@@ -143,6 +144,7 @@ export interface CreatureSkillsConfig {
   lungeSpeed: number;
   enabledSkills: BossSkillType[];
   skillSlots?: BossSkillSlot[];
+  embeddedSkills?: EmbeddedBossSkill[];
   phases?: BossPhaseConfig[];
   phase2HpThreshold: number;
   phase2AtkMult: number;
@@ -184,7 +186,7 @@ export interface CreatureAssetDefinition {
   defaultModelPath: string;
   blobSha256: string | null;
   modelUrl: string;
-  modelMeta: AssetModelMeta;
+  modelMeta: AssetModelMeta & { detectedBossSkills?: EmbeddedBossSkill[] };
   transform: CreatureTransformConfig;
   animation: CreatureAnimationConfig;
   combat: CreatureCombatStats;

@@ -550,6 +550,9 @@ export function BossSkillPreview3D({
     return bossList.find((b) => b.id === selectedBossId) || bossList[0] || null;
   }, [lockedBoss, bossList, selectedBossId]);
 
+  const effectiveAnimClip =
+    animClipOverride ||
+    ((skill as BossSkillDefinition & { sourceClip?: string }).sourceClip ?? '');
   const bossAtk = activeBoss?.combat?.attack ?? 26;
   const eff = getEffectiveSkillParams(skill, phase, null);
   const estDamage = Math.round(bossAtk * (phase >= 2 ? activeBoss?.skills?.phase2AtkMult ?? 1.28 : 1.0) * eff.damageMult);
@@ -640,7 +643,7 @@ export function BossSkillPreview3D({
             skill={skill}
             phase={phase}
             targetDist={targetDist}
-            animClipOverride={animClipOverride}
+            animClipOverride={effectiveAnimClip}
             playTrigger={playTrigger}
             autoLoop={autoLoop}
             onStageChange={setStage}

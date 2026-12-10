@@ -210,10 +210,10 @@ export const GLTF_TEMPLATE_PRESETS = {
   },
   boss_titan: {
     filename: 'lumina_boss_titan_template.gltf',
-    label: { vi: 'Mẫu Boss Khổng Lồ (BossRig — Arm_L/R + Core)', en: 'Boss Titan Rig Template' },
+    label: { vi: 'Mẫu Boss Khổng Lồ (BossRig — Arm_L/R + Core + Skill Nhúng)', en: 'Boss Titan Rig Template (with Embedded Skills)' },
     desc: {
-      vi: 'Gồm BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) kèm 4 animation mẫu: "idle", "walk", "slam", "enrage".',
-      en: 'Includes BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) with 4 sample clips: "idle", "walk", "slam", "enrage".',
+      vi: 'Gồm BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) kèm 6 animation mẫu (idle, walk, Skill_Slam, Skill_Nova, Skill_Sweep, enrage) và sẵn extras.luminaBossSkills (upload .glb là Boss tự có bộ chiêu).',
+      en: 'Includes BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) with 6 sample clips (idle, walk, Skill_Slam, Skill_Nova, Skill_Sweep, enrage) and embedded extras.luminaBossSkills.',
     },
   },
 };
@@ -251,9 +251,74 @@ export function generateGltfTemplate(presetKey) {
     const armMesh = b.addMesh(buildBoxGeometry(0.18 * scaleF, -0.8 * scaleF, 0.1 * scaleF, 0.18 * scaleF), 0, 'Arm_Mesh');
     const meshes = [bodyMesh, coreMesh, armMesh];
 
+    const bossExtras = isBoss
+      ? {
+          luminaBossSkillsDoc: {
+            vi: "Mỗi phần tử là 1 kỹ năng Boss. Trường bỏ trống sẽ lấy mặc định theo deliveryType. 'clip' phải trùng tên Animation trong file. Xóa toàn bộ luminaBossSkills để engine tự suy ra chiêu từ tên clip có tiền tố Skill_.",
+            en: "Each entry is one Boss skill. Omitted fields fall back to deliveryType defaults. 'clip' must match an Animation name in this file. Remove luminaBossSkills entirely to auto-infer skills from Skill_-prefixed clip names.",
+            deliveryTypes: [
+              'AOE_CIRCLE',
+              'PROJECTILE_FAN',
+              'PROJECTILE_RING',
+              'PARABOLIC_HAZARD',
+              'CONE_CLEAVE',
+              'DASH_CHARGE',
+              'SUMMON_MINIONS',
+            ],
+            clipNamingExamples: ['Skill_Slam', 'Skill_Nova', 'Skill_CONE_CLEAVE_FrostBreath', 'Skill_Dash'],
+          },
+          luminaBossSkills: [
+            {
+              slug: 'titan_slam',
+              deliveryType: 'AOE_CIRCLE',
+              element: 'NATURE',
+              clip: 'Skill_Slam',
+              name: { vi: 'Đập Đất Titan', en: 'Titan Slam' },
+              description: {
+                vi: 'Cảnh báo vòng tròn rồi giáng xuống đất gây sát thương diện rộng.',
+                en: 'Telegraphs a ground circle then slams down for heavy AoE damage.',
+              },
+              targeting: { minRange: 0, maxRange: 8.5, aimMode: 'TARGET_POS' },
+              timing: { telegraphSec: 0.9, cooldownSec: 5, recoverySec: 1.0 },
+              telegraph: { shape: 'CIRCLE', radius: 4.0, colorHex: '#ef4444', cameraShake: 0.55 },
+              payload: { damageMult: 1.2, knockback: 1.6 },
+              presentation: { soundKey: 'BOSS_SLAM', vfxColorHex: '#ff595e' },
+              phase2Override: { radius: 4.6, damageMult: 1.35, cooldownMult: 0.85 },
+              slot: { enabledPhases: [1, 2, 3, 4], weight: 120, priority: 1 },
+            },
+            {
+              slug: 'titan_core_nova',
+              deliveryType: 'PROJECTILE_RING',
+              element: 'ARCANE',
+              clip: 'Skill_Nova',
+              name: { vi: 'Vòng Lõi Bùng Nổ', en: 'Core Nova' },
+              timing: { telegraphSec: 0.7, cooldownSec: 7 },
+              payload: {
+                damageMult: 0.85,
+                projectileKind: 'BLIGHT_ORB',
+                projectileCount: 10,
+                projectileSpeed: 10,
+              },
+              phase2Override: { projectileCount: 14 },
+              slot: { enabledPhases: [2, 3, 4], weight: 90, priority: 2 },
+            },
+            {
+              slug: 'titan_arm_sweep',
+              deliveryType: 'CONE_CLEAVE',
+              clip: 'Skill_Sweep',
+              name: { vi: 'Quét Tay Khổng Lồ', en: 'Titan Arm Sweep' },
+              targeting: { maxRange: 6.5 },
+              telegraph: { shape: 'CONE', radius: 6.0, angleDeg: 100, colorHex: '#38bdf8' },
+              payload: { damageMult: 1.0, knockback: 2.2 },
+              slot: { weight: 100 },
+            },
+          ],
+        }
+      : undefined;
+
     const nodes = isBoss
       ? [
-          { name: 'BossRoot', children: [1, 5, 6] },
+          { name: 'BossRoot', children: [1, 5, 6], extras: bossExtras },
           { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2, 3, 4] },
           { name: 'Boss_Core', translation: [0, 1.15, 0.52], mesh: 1 },
           { name: 'Boss_Arm_L', translation: [1.18, 1.85, 0], mesh: 2 },
@@ -299,19 +364,41 @@ export function generateGltfTemplate(presetKey) {
       channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
     });
 
-    // attack / slam
+    // attack / Skill_Slam
     const tAtk = b.addFloatAccessor([0, 0.22, 0.45, 0.75], 'SCALAR', [0], [0.75]);
     const qAtk = b.addFloatAccessor(
       [0, 0, 0, 1, -0.32, 0, 0, 0.947, 0.38, 0, 0, 0.925, 0, 0, 0, 1],
       'VEC4'
     );
     anims.push({
-      name: isBoss ? 'slam' : 'attack',
+      name: isBoss ? 'Skill_Slam' : 'attack',
       samplers: [{ input: tAtk, output: qAtk, interpolation: 'LINEAR' }],
       channels: [{ sampler: 0, target: { node: isBoss ? 3 : 1, path: 'rotation' } }],
     });
 
     if (isBoss) {
+      const tNova = b.addFloatAccessor([0, 0.35, 0.7, 1.05], 'SCALAR', [0], [1.05]);
+      const qNova = b.addFloatAccessor(
+        [0, 0, 0, 1, 0, 0.707, 0, 0.707, 0, 1, 0, 0, 0, 0, 0, 1],
+        'VEC4'
+      );
+      anims.push({
+        name: 'Skill_Nova',
+        samplers: [{ input: tNova, output: qNova, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 2, path: 'rotation' } }],
+      });
+
+      const tSweep = b.addFloatAccessor([0, 0.3, 0.65, 1.0], 'SCALAR', [0], [1.0]);
+      const qSweep = b.addFloatAccessor(
+        [0, 0, 0, 1, 0, -0.48, 0, 0.877, 0, 0.56, 0, 0.828, 0, 0, 0, 1],
+        'VEC4'
+      );
+      anims.push({
+        name: 'Skill_Sweep',
+        samplers: [{ input: tSweep, output: qSweep, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 4, path: 'rotation' } }],
+      });
+
       const tEnr = b.addFloatAccessor([0, 0.4, 0.8], 'SCALAR', [0], [0.8]);
       const sEnr = b.addFloatAccessor([1, 1, 1, 1.15, 1.15, 1.15, 1, 1, 1], 'VEC3');
       anims.push({

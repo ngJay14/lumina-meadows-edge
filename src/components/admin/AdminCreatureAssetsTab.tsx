@@ -1,5 +1,6 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Box,
   Copy,
   Crown,
   Database,
@@ -7,8 +8,10 @@ import {
   Flame,
   HardDrive,
   Lock,
+  Pencil,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Search,
   Shield,
@@ -58,22 +61,32 @@ import {
   uploadAdminCreatureAssetGlb,
 } from '../../net/adminClient';
 import { applyLiveCreatureAssets } from '../../store/useCreatureAssetStore';
-import { fetchAndApplyLiveSkills, useSkillCatalogStore } from '../../store/useSkillCatalogStore';
+import { applyLiveSkills, fetchAndApplyLiveSkills, useSkillCatalogStore } from '../../store/useSkillCatalogStore';
 import {
   SKILL_DELIVERY_META,
   sanitizeBossPhases,
   sanitizeBossSkillSlots,
+  sanitizeSkillDefinition,
+  sanitizeSkillSlug,
   type BossPhaseConfig,
   type BossSkillDefinition,
   type BossSkillSlot,
 } from '../../../shared/bossSkillTypes.mjs';
+import {
+  extractBossSkillsFromGltf,
+  isEmbeddedSkillId,
+  mergeEmbeddedSkills,
+  rekeyEmbeddedSkills,
+  slotFromEmbedded,
+  type EmbeddedBossSkill,
+} from '../../../shared/bossSkillFromModel.mjs';
 import { AdminNumericInput } from './AdminNumericInput';
 import { FieldHelpLabel } from './FieldHelpLabel';
 import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
 import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
 import { getProceduralAnimationsForCreature } from './skinPreviewAnimations';
 import { BossSkillPreview3D } from './BossSkillPreview3D';
-import { QuickCreateSkillModal } from './AdminSkillsTab';
+import { EditEmbeddedSkillModal, QuickCreateSkillModal } from './AdminSkillsTab';
 
 const BUILTIN_CREATURE_MODELS = [
   { path: '/models/enemy_slime.glb', label: 'Shadow Slime (enemy_slime.glb)' },
@@ -272,10 +285,23 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
   const skillById = useSkillCatalogStore((s) => s.byId);
   const [addSkillPickerId, setAddSkillPickerId] = useState<string>('');
   const [quickCreateSkillOpen, setQuickCreateSkillOpen] = useState(false);
+  const [editingEmbeddedSkill, setEditingEmbeddedSkill] = useState<EmbeddedBossSkill | null>(null);
+  const [copyingEmbeddedId, setCopyingEmbeddedId] = useState<string | null>(null);
   const [demoSkillModal, setDemoSkillModal] = useState<{
     skill: BossSkillDefinition;
     animClip: string;
   } | null>(null);
+
+  const embeddedSkills: EmbeddedBossSkill[] = useMemo(
+    () => (draft.category === 'BOSS' && Array.isArray(draft.skills.embeddedSkills) ? draft.skills.embeddedSkills : []),
+    [draft.category, draft.skills.embeddedSkills]
+  );
+
+  const embeddedById = useMemo(() => {
+    const map: Record<string, EmbeddedBossSkill> = {};
+    for (const s of embeddedSkills) map[s.id] = s;
+    return map;
+  }, [embeddedSkills]);
 
   const effectiveSkillSlots: BossSkillSlot[] = useMemo(
     () =>
@@ -428,22 +454,71 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
       return;
     }
     const anims = res.modelMeta?.animations ?? [];
-    setDraft((prev) => ({
-      ...prev,
-      blobSha256: res.sha256!,
-      modelUrl: res.url!,
-      modelMeta: res.modelMeta ?? prev.modelMeta,
-      animation: {
-        ...prev.animation,
-        idleClip: prev.animation.idleClip || anims.find((a) => /idle|breath|stand/i.test(a.name))?.name || anims[0]?.name || '',
-        walkClip: prev.animation.walkClip || anims.find((a) => /walk|run|move/i.test(a.name))?.name || '',
-        attackClip: prev.animation.attackClip || anims.find((a) => /attack|bite|slam|hit|cast/i.test(a.name))?.name || '',
-        deathClip: prev.animation.deathClip || anims.find((a) => /death|die/i.test(a.name))?.name || '',
-      },
-    }));
+    const ownerId = draft.id || draft.slug || 'boss';
+    const rawDetected = Array.isArray(res.modelMeta?.detectedBossSkills)
+      ? res.modelMeta.detectedBossSkills
+      : [];
+    const { skills: rekeyedDetected } = rekeyEmbeddedSkills(rawDetected, ownerId);
+
+    let embeddedToastSuffix = '';
+    if (draft.category === 'BOSS') {
+      const mergeRes = mergeEmbeddedSkills(draft.skills.embeddedSkills || [], rekeyedDetected);
+      const removedSet = new Set(mergeRes.removed);
+      const extrasCount = mergeRes.merged.filter((s) => s.source === 'GLB_EXTRAS').length;
+      const clipCount = mergeRes.merged.filter((s) => s.source === 'GLB_CLIP').length;
+
+      setDraft((prev) => {
+        const nextSlots = Array.isArray(prev.skills.skillSlots)
+          ? prev.skills.skillSlots.filter((sl) => !removedSet.has(sl.skillId))
+          : prev.skills.skillSlots;
+        const nextPhases = Array.isArray(prev.skills.phases)
+          ? prev.skills.phases.map((ph) =>
+              removedSet.has(ph.onEnterSkillId) ? { ...ph, onEnterSkillId: '' } : ph
+            )
+          : prev.skills.phases;
+        return {
+          ...prev,
+          blobSha256: res.sha256!,
+          modelUrl: res.url!,
+          modelMeta: res.modelMeta ?? prev.modelMeta,
+          animation: {
+            ...prev.animation,
+            idleClip: prev.animation.idleClip || anims.find((a) => /idle|breath|stand/i.test(a.name))?.name || anims[0]?.name || '',
+            walkClip: prev.animation.walkClip || anims.find((a) => /walk|run|move/i.test(a.name))?.name || '',
+            attackClip: prev.animation.attackClip || anims.find((a) => /attack|bite|slam|hit|cast/i.test(a.name))?.name || '',
+            deathClip: prev.animation.deathClip || anims.find((a) => /death|die/i.test(a.name))?.name || '',
+          },
+          skills: {
+            ...prev.skills,
+            embeddedSkills: mergeRes.merged,
+            skillSlots: nextSlots,
+            phases: nextPhases,
+          },
+        };
+      });
+
+      if (mergeRes.merged.length > 0 || mergeRes.removed.length > 0) {
+        embeddedToastSuffix = ` Đã đọc ${mergeRes.merged.length} kỹ năng từ model (Extras: ${extrasCount}, Clip: ${clipCount}), +${mergeRes.added.length} mới, −${mergeRes.removed.length} đã gỡ, ${mergeRes.kept.length} giữ bản chỉnh tay. Bật kỹ năng để Boss sử dụng.`;
+      }
+    } else {
+      setDraft((prev) => ({
+        ...prev,
+        blobSha256: res.sha256!,
+        modelUrl: res.url!,
+        modelMeta: res.modelMeta ?? prev.modelMeta,
+        animation: {
+          ...prev.animation,
+          idleClip: prev.animation.idleClip || anims.find((a) => /idle|breath|stand/i.test(a.name))?.name || anims[0]?.name || '',
+          walkClip: prev.animation.walkClip || anims.find((a) => /walk|run|move/i.test(a.name))?.name || '',
+          attackClip: prev.animation.attackClip || anims.find((a) => /attack|bite|slam|hit|cast/i.test(a.name))?.name || '',
+          deathClip: prev.animation.deathClip || anims.find((a) => /death|die/i.test(a.name))?.name || '',
+        },
+      }));
+    }
+
     pushToast(
       'ok',
-      `Đã tải "${file.name}" (${formatBytes(res.byteSize || file.size)}) — phát hiện ${anims.length} AnimationClip!`
+      `Đã tải "${file.name}" (${formatBytes(res.byteSize || file.size)}) — phát hiện ${anims.length} AnimationClip!${embeddedToastSuffix}`
     );
   };
 
@@ -1785,6 +1860,204 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                   </div>
                 )}
 
+                {/* === MODEL-EMBEDDED BOSS SKILLS === */}
+                <div className={`rounded-xl border border-cyan-500/30 bg-cyan-950/10 p-3 space-y-2.5 ${!isBoss ? 'opacity-45 select-none pointer-events-none' : ''}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Box className="w-3.5 h-3.5 text-cyan-400" />
+                      <FieldHelpLabel
+                        label={`Kỹ năng từ Model (${embeddedSkills.length})`}
+                        helpKey="bossEmbeddedSkills"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!isBoss}
+                      onClick={() => {
+                        const ownerId = draft.id || draft.slug || 'boss';
+                        const fromMeta = Array.isArray(draft.modelMeta?.detectedBossSkills)
+                          ? draft.modelMeta.detectedBossSkills
+                          : [];
+                        const detected =
+                          fromMeta.length > 0
+                            ? rekeyEmbeddedSkills(fromMeta, ownerId).skills
+                            : extractBossSkillsFromGltf(null, mergedGlbClips, ownerId);
+                        const mergeRes = mergeEmbeddedSkills(embeddedSkills, detected);
+                        const removedSet = new Set(mergeRes.removed);
+                        setDraft((prev) => ({
+                          ...prev,
+                          skills: {
+                            ...prev.skills,
+                            embeddedSkills: mergeRes.merged,
+                            skillSlots: Array.isArray(prev.skills.skillSlots)
+                              ? prev.skills.skillSlots.filter((sl) => !removedSet.has(sl.skillId))
+                              : prev.skills.skillSlots,
+                            phases: Array.isArray(prev.skills.phases)
+                              ? prev.skills.phases.map((ph) =>
+                                  removedSet.has(ph.onEnterSkillId) ? { ...ph, onEnterSkillId: '' } : ph
+                                )
+                              : prev.skills.phases,
+                          },
+                        }));
+                        const extrasCount = mergeRes.merged.filter((s) => s.source === 'GLB_EXTRAS').length;
+                        const clipCount = mergeRes.merged.filter((s) => s.source === 'GLB_CLIP').length;
+                        pushToast(
+                          'ok',
+                          mergeRes.merged.length > 0
+                            ? `Quét lại thành công: ${mergeRes.merged.length} kỹ năng (Extras: ${extrasCount}, Clip: ${clipCount}), +${mergeRes.added.length} mới, −${mergeRes.removed.length} gỡ, ${mergeRes.kept.length} giữ bản chỉnh tay.`
+                            : 'Model hiện tại không có extras.luminaBossSkills hoặc clip Skill_* nào.'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-950/40 hover:bg-cyan-900/50 px-2 py-1 text-[11px] font-semibold text-cyan-200 transition"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Quét lại từ model
+                    </button>
+                  </div>
+
+                  {embeddedSkills.length === 0 ? (
+                    <p className="text-[11px] text-stone-400">
+                      Chưa phát hiện kỹ năng nhúng trong model hiện tại. Upload file <code className="text-cyan-300">.glb</code> có{' '}
+                      <code className="text-cyan-300">extras.luminaBossSkills</code> hoặc animation có tiền tố{' '}
+                      <code className="text-cyan-300">Skill_</code> (hoặc tải mẫu Boss Titan ở mục Model 3D để thử).
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {embeddedSkills.map((emb) => {
+                        const meta = SKILL_DELIVERY_META[emb.deliveryType];
+                        const isEnabled = effectiveSkillSlots.some((sl) => sl.skillId === emb.id);
+                        return (
+                          <div
+                            key={emb.id}
+                            className={`rounded-xl border p-2.5 space-y-2 transition ${
+                              isEnabled
+                                ? 'border-cyan-400/60 bg-cyan-950/25'
+                                : 'border-stone-800 bg-stone-950/75'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[9px] font-bold text-stone-950 shrink-0"
+                                  style={{ backgroundColor: meta?.badgeColor || '#f59e0b' }}
+                                >
+                                  {meta?.name.vi || emb.deliveryType}
+                                </span>
+                                <span className="text-xs font-bold text-stone-100 truncate">
+                                  {emb.name.vi}
+                                </span>
+                                <span className="rounded bg-cyan-950/80 border border-cyan-500/35 px-1.5 py-0.5 text-[9px] font-mono text-cyan-200">
+                                  {emb.source === 'GLB_EXTRAS' ? 'Extras' : 'Clip'}
+                                  {emb.sourceClip ? ` · ${emb.sourceClip}` : ''}
+                                </span>
+                                {emb.adminEdited && (
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                                    Đã chỉnh
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <label className="inline-flex items-center gap-1.5 rounded-md border border-stone-700 bg-stone-900 px-2 py-0.5 text-[10px] font-bold text-stone-200 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={isEnabled}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        if (!effectiveSkillSlots.some((sl) => sl.skillId === emb.id)) {
+                                          updateBossSlots([...effectiveSkillSlots, slotFromEmbedded(emb)]);
+                                        }
+                                      } else {
+                                        updateBossSlots(effectiveSkillSlots.filter((sl) => sl.skillId !== emb.id));
+                                      }
+                                    }}
+                                    className="accent-cyan-400"
+                                  />
+                                  <span className={isEnabled ? 'text-cyan-300' : 'text-stone-400'}>
+                                    Bật cho Boss
+                                  </span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDemoSkillModal({
+                                      skill: emb,
+                                      animClip: emb.sourceClip || '',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 text-[10px] font-bold text-amber-200"
+                                  title="Xem Demo 3D kỹ năng từ model"
+                                >
+                                  <Play className="w-2.5 h-2.5 fill-current" />
+                                  Demo 3D
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingEmbeddedSkill(emb)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-950/40 hover:bg-cyan-900/50 px-2 py-0.5 text-[10px] font-bold text-cyan-200"
+                                  title="Chỉnh thông số riêng trên Boss này"
+                                >
+                                  <Pencil className="w-2.5 h-2.5" />
+                                  Chỉnh
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={copyingEmbeddedId === emb.id}
+                                  onClick={async () => {
+                                    setCopyingEmbeddedId(emb.id);
+                                    try {
+                                      const suffix = Date.now().toString(36).slice(-4);
+                                      const libCopy = sanitizeSkillDefinition({
+                                        ...structuredClone(emb),
+                                        id: `skill_${emb.slug}_${suffix}`,
+                                        slug: sanitizeSkillSlug(`${emb.slug}_${suffix}`),
+                                        isBuiltin: false,
+                                      });
+                                      const res = await fetch('/api/admin/skills', {
+                                        method: 'POST',
+                                        headers: {
+                                          'Content-Type': 'application/json',
+                                          Authorization: `Bearer ${getAdminToken() || ''}`,
+                                        },
+                                        body: JSON.stringify({ skill: libCopy }),
+                                      });
+                                      const data = await res.json();
+                                      if (!res.ok || !data.ok) {
+                                        pushToast('err', data.error || 'Không thể sao chép vào Kho Kỹ Năng.');
+                                      } else {
+                                        if (Array.isArray(data.skills)) {
+                                          applyLiveSkills(data.skills, data.version);
+                                        }
+                                        pushToast('ok', `Đã sao chép "${emb.name.vi}" vào Kho Kỹ Năng chung!`);
+                                      }
+                                    } catch {
+                                      pushToast('err', 'Lỗi kết nối khi sao chép vào Kho Kỹ Năng.');
+                                    } finally {
+                                      setCopyingEmbeddedId(null);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-stone-700 bg-stone-900 hover:bg-stone-800 px-2 py-0.5 text-[10px] font-semibold text-stone-300 disabled:opacity-50"
+                                  title="Sao chép kỹ năng này vào Kho Kỹ Năng chung để dùng cho Boss khác"
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Sao chép vào Kho
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-stone-400">
+                              <span>{emb.payload.damageMult}× ATK</span>
+                              <span>• CD {emb.timing.cooldownSec}s</span>
+                              <span>• Telegraph {emb.timing.telegraphSec}s</span>
+                              <span>• Gợi ý: P{emb.suggestedSlot.enabledPhases.join(',')} · W{emb.suggestedSlot.weight} · Prio {emb.suggestedSlot.priority}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {/* === DYNAMIC BOSS SKILL SLOTS === */}
                 <div className={`space-y-2 ${!isBoss ? 'opacity-45 select-none pointer-events-none' : ''}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1841,12 +2114,15 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
 
                   <div className="space-y-2">
                     {effectiveSkillSlots.map((slot, idx) => {
-                      const def = skillById[slot.skillId];
+                      const def = embeddedById[slot.skillId] || skillById[slot.skillId];
+                      const isFromModel = isEmbeddedSkillId(slot.skillId);
                       const meta = def ? SKILL_DELIVERY_META[def.deliveryType] : null;
                       return (
                         <div
                           key={`${slot.skillId}-${idx}`}
-                          className="rounded-xl border border-rose-500/30 bg-stone-950/80 p-2.5 space-y-2"
+                          className={`rounded-xl border bg-stone-950/80 p-2.5 space-y-2 ${
+                            isFromModel ? 'border-cyan-500/40' : 'border-rose-500/30'
+                          }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
@@ -1859,6 +2135,11 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                               <span className="text-xs font-bold text-stone-100 truncate">
                                 {def?.name.vi || slot.skillId}
                               </span>
+                              {isFromModel && (
+                                <span className="rounded bg-cyan-500/20 border border-cyan-400/40 px-1 py-0.5 text-[9px] font-semibold text-cyan-200 shrink-0">
+                                  Từ model
+                                </span>
+                              )}
                               {def && (
                                 <span className="text-[10px] font-mono text-stone-400">
                                   {def.payload.damageMult}× ATK • CD {def.timing.cooldownSec}s
@@ -2118,11 +2399,22 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                             className="w-full rounded-lg border border-stone-700 bg-stone-900 px-2 py-1 text-[11px] text-stone-100 disabled:opacity-50"
                           >
                             <option value="">(Không có)</option>
-                            {skillCatalog.map((sk) => (
-                              <option key={sk.id} value={sk.id}>
-                                {sk.name.vi}
-                              </option>
-                            ))}
+                            {embeddedSkills.length > 0 && (
+                              <optgroup label="Kỹ năng từ Model">
+                                {embeddedSkills.map((sk) => (
+                                  <option key={sk.id} value={sk.id}>
+                                    [Model] {sk.name.vi}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <optgroup label="Kho Kỹ Năng">
+                              {skillCatalog.map((sk) => (
+                                <option key={sk.id} value={sk.id}>
+                                  {sk.name.vi}
+                                </option>
+                              ))}
+                            </optgroup>
                           </select>
                         </div>
                       </div>
@@ -2174,6 +2466,31 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                     />
                   </div>
                 </div>
+
+                {/* Edit Embedded Model Skill Modal */}
+                {editingEmbeddedSkill && (
+                  <EditEmbeddedSkillModal
+                    skill={editingEmbeddedSkill}
+                    lockedBoss={draft}
+                    creatures={creatures}
+                    onClose={() => setEditingEmbeddedSkill(null)}
+                    onSave={(updated) => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        skills: {
+                          ...prev.skills,
+                          embeddedSkills: (prev.skills.embeddedSkills || []).map((s) =>
+                            s.id === updated.id ? updated : s
+                          ),
+                        },
+                      }));
+                      pushToast(
+                        'ok',
+                        `Đã cập nhật kỹ năng từ model "${updated.name.vi}" (nhớ bấm Lưu & Đồng bộ Live để áp dụng)!`
+                      );
+                    }}
+                  />
+                )}
 
                 {/* Quick Create Skill Modal */}
                 {quickCreateSkillOpen && (
