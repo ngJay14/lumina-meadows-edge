@@ -387,6 +387,7 @@ export interface PlayerKdaEntry {
   damageTaken?: number;
   healingDone?: number;
   deathCause?: string | null;
+  shortId?: number;
 }
 
 export interface ToxicFogState {
@@ -434,6 +435,7 @@ export interface RoomPlayerMeta {
   damageTaken?: number;
   healingDone?: number;
   deathCause?: string | null;
+  shortId?: number;
 }
 
 export interface PublicRoomInfo {

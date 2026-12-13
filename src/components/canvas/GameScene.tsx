@@ -1,6 +1,5 @@
 import { Suspense, useEffect } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Physics } from '@react-three/rapier';
 import { LightingAndSky } from './LightingAndSky';
 import { CameraRig } from './CameraRig';
 import { WorldEnvironment } from './WorldEnvironment';
@@ -81,14 +80,9 @@ function ShaderPrewarmer({ worldVersion }: { worldVersion: number }) {
 }
 
 export function GameScene() {
-  const pvpMatchEnded = useGameStore((s) => s.pvpMatchEnded);
-  const mapGenerating = useGameStore((s) => s.mapGenerating);
   const worldVersion = useGameStore((s) => s.worldVersion);
-  const mode = useGameStore((s) => s.mode);
-  const pauseOpen = useGameStore((s) => s.pauseOpen);
-  const hasPendingPerks = useGameStore((s) => s.pendingPerkChoices.length > 0);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const { isTouchDevice, mustRotateToLandscape } = useMobileEnv();
+  const { isTouchDevice } = useMobileEnv();
   const qualityConfig = getGraphicsConfig(graphicsQuality, isTouchDevice);
 
   return (
@@ -101,6 +95,16 @@ export function GameScene() {
           powerPreference: qualityConfig.powerPreference,
           antialias: qualityConfig.antialias,
         }}
+        onCreated={({ gl }) => {
+          const dom = gl.domElement;
+          dom.addEventListener(
+            'webglcontextlost',
+            (e) => {
+              e.preventDefault();
+            },
+            false
+          );
+        }}
         camera={{ fov: 42, near: 0.5, far: 160, position: [14.5, 17.5, 43.5] }}
       >
         <FrameRateDriver targetFps={qualityConfig.targetFps} />
@@ -110,18 +114,8 @@ export function GameScene() {
 
         <Suspense fallback={null}>
           <ShaderPrewarmer worldVersion={worldVersion} />
-          <Physics
-            gravity={[0, -20, 0]}
-            paused={
-              pvpMatchEnded ||
-              mapGenerating ||
-              mustRotateToLandscape ||
-              (mode === 'SOLO' && (pauseOpen || hasPendingPerks))
-            }
-          >
-            <WorldEnvironment />
-            <Player />
-          </Physics>
+          <WorldEnvironment />
+          <Player />
 
           <RemotePlayers />
           <EnemyManager />

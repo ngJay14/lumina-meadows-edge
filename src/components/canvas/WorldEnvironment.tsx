@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
-import { BallCollider, CuboidCollider, CylinderCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
+import { makeCircleCollider, makeObbCollider, type Collider2D } from '../../../shared/collision2d.mjs';
+import { clientCollisionWorld } from '../../utils/clientCollisionWorld';
 import {
   createRng,
   getActiveBossArenas,
@@ -35,8 +36,6 @@ import { sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 import { tr } from '../../i18n/translations';
 import {
   getOrBuildLazyFlowerChunk,
-  getStreamConfig,
-  getStreamFocusXZ,
   MAP_CHUNK_SIZE,
   partitionWorldIntoChunks,
   useStreamedChunkKeys,
@@ -310,8 +309,7 @@ function StarterChest() {
   });
 
   return (
-    <RigidBody type="fixed" position={START_CHEST_POS} colliders={false}>
-      <CuboidCollider args={[0.65, 0.5, 0.5]} position={[0, 0.5, 0]} />
+    <group position={START_CHEST_POS}>
       <group rotation={[0, -0.55, 0]} scale={1.18}>
         <primitive object={clonedChest} />
 
@@ -339,7 +337,7 @@ function StarterChest() {
           </Html>
         )}
       </group>
-    </RigidBody>
+    </group>
   );
 }
 
@@ -349,8 +347,7 @@ function GuideSignpost() {
   const compact = isTouchDevice || isCompactLandscape;
 
   return (
-    <RigidBody type="fixed" position={SIGNPOST_POS} colliders={false}>
-      <CylinderCollider args={[1.0, 0.2]} position={[0, 1.0, 0]} />
+    <group position={SIGNPOST_POS}>
       <group rotation={[0, 0.45, 0]}>
         <mesh position={[0, 0.95, 0]} castShadow>
           <cylinderGeometry args={[0.11, 0.14, 1.9, 6]} />
@@ -392,7 +389,7 @@ function GuideSignpost() {
           </div>
         </Html>
       </group>
-    </RigidBody>
+    </group>
   );
 }
 
@@ -520,8 +517,7 @@ function SpiritShrineArena({ arena }: { arena: BossArena }) {
       </mesh>
 
       {/* Blender Spirit Shrine GLB Altar at north focal point of the circular arena */}
-      <RigidBody type="fixed" position={[0, 0.1, -9.8]} colliders={false}>
-        <CylinderCollider args={[1.2, 1.55]} position={[0, 1.2, 0]} />
+      <group position={[0, 0.1, -9.8]}>
         <group scale={1.1}>
           <primitive object={clonedShrine} />
           {shrineLit && (
@@ -544,7 +540,7 @@ function SpiritShrineArena({ arena }: { arena: BossArena }) {
             distance={28}
           />
         </group>
-      </RigidBody>
+      </group>
 
       {/* Boss Arena One-Way Light Barrier Visual */}
       {bossActive && (
@@ -830,7 +826,6 @@ function WorldChunkRenderer({
   mudScene,
   propCastShadow,
   shadowsEnabled,
-  mountPhysics,
 }: {
   chunk: WorldChunkData;
   worldKey: string;
@@ -848,7 +843,6 @@ function WorldChunkRenderer({
   mudScene: THREE.Object3D;
   propCastShadow: boolean;
   shadowsEnabled: boolean;
-  mountPhysics: boolean;
 }) {
   const treeTransforms = useMemo<InstancedTransform[]>(
     () =>
@@ -933,92 +927,8 @@ function WorldChunkRenderer({
     [chunk.shrinePillars]
   );
 
-  const hasStaticColliders =
-    mountPhysics &&
-    (chunk.trees.length > 0 ||
-      chunk.oakTrees.length > 0 ||
-      chunk.rocks.length > 0 ||
-      chunk.ruinArches.length > 0 ||
-      chunk.lanterns.length > 0 ||
-      chunk.shrinePillars.length > 0);
-
   return (
     <group>
-      {/* Lazy-mounted Rapier static colliders ONLY inside tighter physicsRadius (saves ~65% WASM RAM on mobile!) */}
-      {hasStaticColliders && (
-        <RigidBody type="fixed" colliders={false}>
-          {chunk.trees.map((t) => (
-            <CylinderCollider
-              key={`col-${t.id}`}
-              args={[1.6 * t.scale, 0.42 * t.scale]}
-              position={[t.position[0], 1.6 * t.scale, t.position[2]]}
-            />
-          ))}
-          {chunk.oakTrees.map((oak) => (
-            <CylinderCollider
-              key={`col-${oak.id}`}
-              args={[1.5 * oak.scale, 0.52 * oak.scale]}
-              position={[oak.position[0], 1.5 * oak.scale, oak.position[2]]}
-            />
-          ))}
-          {chunk.rocks.map((r) => (
-            <BallCollider
-              key={`col-${r.id}`}
-              args={[0.85 * r.scale]}
-              position={[r.position[0], 0.55 * r.scale, r.position[2]]}
-            />
-          ))}
-          {chunk.ruinArches.map((a) => {
-            const cos = Math.cos(a.rotationY);
-            const sin = Math.sin(a.rotationY);
-            const span = 1.65 * a.scale;
-            return (
-              <group key={`col-${a.id}`}>
-                <CylinderCollider
-                  args={[1.6 * a.scale, 0.48 * a.scale]}
-                  position={[a.position[0] - cos * span, 1.6 * a.scale, a.position[2] + sin * span]}
-                />
-                <CylinderCollider
-                  args={[1.6 * a.scale, 0.48 * a.scale]}
-                  position={[a.position[0] + cos * span, 1.6 * a.scale, a.position[2] - sin * span]}
-                />
-              </group>
-            );
-          })}
-          {chunk.lanterns.map((l) => (
-            <CylinderCollider
-              key={`col-${l.id}`}
-              args={[1.2, 0.2]}
-              position={[l.position[0], 1.2, l.position[2]]}
-            />
-          ))}
-          {chunk.shrinePillars.map((p) => {
-            const yScale = p.variant === 0 ? 1.18 : p.variant === 1 ? 0.92 : 0.72;
-            const height = 3.5 * yScale;
-            return (
-              <CylinderCollider
-                key={`col-${p.id}`}
-                args={[height * 0.5, 0.58]}
-                position={[p.position[0], height * 0.5, p.position[2]]}
-              />
-            );
-          })}
-        </RigidBody>
-      )}
-
-      {mountPhysics &&
-        chunk.fences.map((f) => (
-          <RigidBody
-            key={`col-${f.id}`}
-            type="fixed"
-            position={f.position}
-            rotation={[0, f.rotationY, 0]}
-            colliders={false}
-          >
-            <CuboidCollider args={[0.2, 0.55, 1.1]} position={[0, 0.55, 0]} />
-          </RigidBody>
-        ))}
-
       {/* Instanced trees, oak trees, rocks, ruin arches, mushrooms, flower shrubs, fences & shrine pillars */}
       <InstancedChunkParts
         parts={pineParts}
@@ -1326,7 +1236,6 @@ export function WorldEnvironment() {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const { isTouchDevice } = useMobileEnv();
   const qualityConfig = getGraphicsConfig(graphicsQuality, isTouchDevice);
-  const streamCfg = getStreamConfig(graphicsQuality, isTouchDevice);
   const propCastShadow = qualityConfig.propCastShadow;
 
   const roadGeometry = useMemo(() => buildDirtRoadGeometry(), []);
@@ -1448,39 +1357,82 @@ export function WorldEnvironment() {
     return out;
   }, [activeChunkKeys, partitioned.chunkMap]);
 
+  // Register all static world bounds, landmark altars, and legacy props into the pure-JS 2D collision world
+  // (Zero Rapier WASM memory, zero React node mount/unmount spikes when crossing chunk borders!)
+  useEffect(() => {
+    clientCollisionWorld.setWorldBounds(halfSize);
+    const baseShapes: Collider2D[] = [];
+    for (let i = 0; i < forgeAltars.length; i++) {
+      baseShapes.push(makeCircleCollider(forgeAltars[i].x, forgeAltars[i].z, 1.42));
+    }
+    for (let i = 0; i < windShrines.length; i++) {
+      baseShapes.push(makeCircleCollider(windShrines[i].x, windShrines[i].z, 0.62));
+    }
+    for (let i = 0; i < bossArenas.length; i++) {
+      const a = bossArenas[i];
+      baseShapes.push(makeCircleCollider(a.center[0], a.center[1] - 9.8, 1.55));
+    }
+    if (!isPvp) {
+      baseShapes.push(makeObbCollider(START_CHEST_POS[0], START_CHEST_POS[2], 0.65, 0.5, 0));
+      baseShapes.push(makeCircleCollider(SIGNPOST_POS[0], SIGNPOST_POS[2], 0.2));
+    }
+    clientCollisionWorld.setGroup('world-base', baseShapes);
+
+    if (!useDynamicRegionAssets) {
+      const propShapes: Collider2D[] = [];
+      for (let i = 0; i < worldProps.trees.length; i++) {
+        const t = worldProps.trees[i];
+        propShapes.push(makeCircleCollider(t.position[0], t.position[2], 0.42 * t.scale));
+      }
+      for (let i = 0; i < worldProps.oakTrees.length; i++) {
+        const oak = worldProps.oakTrees[i];
+        propShapes.push(makeCircleCollider(oak.position[0], oak.position[2], 0.52 * oak.scale));
+      }
+      for (let i = 0; i < worldProps.rocks.length; i++) {
+        const r = worldProps.rocks[i];
+        propShapes.push(makeCircleCollider(r.position[0], r.position[2], 0.85 * r.scale));
+      }
+      for (let i = 0; i < worldProps.ruinArches.length; i++) {
+        const a = worldProps.ruinArches[i];
+        const cos = Math.cos(a.rotationY);
+        const sin = Math.sin(a.rotationY);
+        const span = 1.65 * a.scale;
+        propShapes.push(
+          makeCircleCollider(a.position[0] - cos * span, a.position[2] + sin * span, 0.48 * a.scale),
+          makeCircleCollider(a.position[0] + cos * span, a.position[2] - sin * span, 0.48 * a.scale)
+        );
+      }
+      for (let i = 0; i < worldProps.lanterns.length; i++) {
+        const l = worldProps.lanterns[i];
+        propShapes.push(makeCircleCollider(l.position[0], l.position[2], 0.2));
+      }
+      for (let i = 0; i < worldProps.shrinePillars.length; i++) {
+        const p = worldProps.shrinePillars[i];
+        propShapes.push(makeCircleCollider(p.position[0], p.position[2], 0.58));
+      }
+      for (let i = 0; i < worldProps.fences.length; i++) {
+        const f = worldProps.fences[i];
+        propShapes.push(makeObbCollider(f.position[0], f.position[2], 0.2, 1.1, f.rotationY));
+      }
+      clientCollisionWorld.setGroup('world-props', propShapes);
+    } else {
+      clientCollisionWorld.clearGroup('world-props');
+    }
+
+    return () => {
+      clientCollisionWorld.clearGroup('world-base');
+      clientCollisionWorld.clearGroup('world-props');
+    };
+  }, [halfSize, forgeAltars, windShrines, bossArenas, isPvp, useDynamicRegionAssets, worldProps]);
+
   return (
     <group key={`world-${worldVersion}-${mapSeed}`}>
-      {/* Lightweight Always-Mounted Base RigidBody: Ground Plane, Perimeter Walls & Landmark Altars */}
-      <RigidBody type="fixed" colliders={false}>
-        <CuboidCollider args={[halfSize + 2, 0.5, halfSize + 2]} position={[0, -0.5, 0]} />
-        <CuboidCollider args={[halfSize, 5, 1]} position={[0, 4, -halfSize + 1]} />
-        <CuboidCollider args={[halfSize, 5, 1]} position={[0, 4, halfSize - 1]} />
-        <CuboidCollider args={[1, 5, halfSize]} position={[-halfSize + 1, 4, 0]} />
-        <CuboidCollider args={[1, 5, halfSize]} position={[halfSize - 1, 4, 0]} />
-
-        {forgeAltars.map((fa) => (
-          <CylinderCollider
-            key={`col-${fa.id}`}
-            args={[0.9, 1.42]}
-            position={[fa.x, 0.9, fa.z]}
-          />
-        ))}
-
-        {windShrines.map((ws) => (
-          <CylinderCollider
-            key={`col-${ws.id}`}
-            args={[1.4, 0.62]}
-            position={[ws.x, 1.4, ws.z]}
-          />
-        ))}
-
-        {/* Pre-Baked Multi-Biome Seamless Terrain Ground Plane (Single Texture Lookup, 60 FPS) */}
-        <BiomeGroundMesh
-          halfSize={halfSize}
-          shadows={qualityConfig.shadows}
-          isPvp={isPvp}
-        />
-      </RigidBody>
+      {/* Pre-Baked Multi-Biome Seamless Terrain Ground Plane (Single Texture Lookup, 60 FPS) */}
+      <BiomeGroundMesh
+        halfSize={halfSize}
+        shadows={qualityConfig.shadows}
+        isPvp={isPvp}
+      />
 
       {/* Dynamic Rivers, Lakes, Coastal Sea Bay, Bridges & Region Waypoint Pads */}
       <WorldWaterwaysAndBridges isPvp={isPvp} />
@@ -1512,35 +1464,28 @@ export function WorldEnvironment() {
       {useDynamicRegionAssets && <DynamicMapAssetsRenderer />}
 
       {/* Lazily Streamed Spatial Map Chunks (Legacy props used in PvP / Tutorial / pre-load fallback) */}
-      {!useDynamicRegionAssets && (() => {
-        const [fx, fz] = getStreamFocusXZ();
-        const physSq = (streamCfg.physicsRadius + MAP_CHUNK_SIZE * 0.65) ** 2;
-        return activeChunks.map((chunk) => {
-          const dSq = (chunk.centerX - fx) ** 2 + (chunk.centerZ - fz) ** 2;
-          return (
-            <WorldChunkRenderer
-              key={`${worldKey}-${chunk.key}`}
-              chunk={chunk}
-              worldKey={worldKey}
-              mapSeed={mapSeed}
-              halfSize={halfSize}
-              pineParts={pineParts}
-              oakParts={oakParts}
-              rockParts={rockParts}
-              ruinArchParts={ruinArchParts}
-              mushroomParts={mushroomParts}
-              flowerBushParts={flowerBushParts}
-              fenceParts={fenceParts}
-              pillarParts={pillarParts}
-              bushScene={bushScene}
-              mudScene={mudScene}
-              propCastShadow={propCastShadow}
-              shadowsEnabled={qualityConfig.shadows}
-              mountPhysics={dSq <= physSq}
-            />
-          );
-        });
-      })()}
+      {!useDynamicRegionAssets &&
+        activeChunks.map((chunk) => (
+          <WorldChunkRenderer
+            key={`${worldKey}-${chunk.key}`}
+            chunk={chunk}
+            worldKey={worldKey}
+            mapSeed={mapSeed}
+            halfSize={halfSize}
+            pineParts={pineParts}
+            oakParts={oakParts}
+            rockParts={rockParts}
+            ruinArchParts={ruinArchParts}
+            mushroomParts={mushroomParts}
+            flowerBushParts={flowerBushParts}
+            fenceParts={fenceParts}
+            pillarParts={pillarParts}
+            bushScene={bushScene}
+            mudScene={mudScene}
+            propCastShadow={propCastShadow}
+            shadowsEnabled={qualityConfig.shadows}
+          />
+        ))}
 
       {/* Start Clearing Interactive Props (PvE modes) */}
       {!isPvp && <StarterChest />}

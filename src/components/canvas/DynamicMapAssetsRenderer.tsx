@@ -1,8 +1,9 @@
 import { Component, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
-import { BallCollider, CuboidCollider, CylinderCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
+import { makeCircleCollider, makeObbCollider, type Collider2D } from '../../../shared/collision2d.mjs';
+import { clientCollisionWorld } from '../../utils/clientCollisionWorld';
 import { clone as cloneSkinnedScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   AssetAmbientVfxConfig,
@@ -753,7 +754,7 @@ function AnimatedDynamicAssetGroup({
 }
 
 /**
- * Primitive Rapier colliders for solid dynamic map assets (never trimesh!).
+ * Pure-JS 2D XZ colliders for solid dynamic map assets (zero Rapier/WASM/React node overhead!).
  */
 function DynamicSolidColliders({
   instances,
@@ -762,57 +763,34 @@ function DynamicSolidColliders({
   instances: DynamicMapAssetInstance[];
   assetsById: Record<string, MapAssetDefinition>;
 }) {
-  const solidInstances = useMemo(
-    () => instances.filter((i) => i.isSolid),
-    [instances]
-  );
+  useEffect(() => {
+    const shapes: Collider2D[] = [];
+    for (let i = 0; i < instances.length; i++) {
+      const inst = instances[i];
+      if (!inst.isSolid) continue;
+      const asset = assetsById[inst.assetId];
+      if (!asset) continue;
+      const c = asset.collider;
+      const s = inst.scale;
+      if (c.type === 'SOLID_CYLINDER') {
+        const rad = Math.max(0.2, c.radius * s);
+        shapes.push(makeCircleCollider(inst.x, inst.z, rad));
+      } else if (c.type === 'SOLID_BOX') {
+        const hw = Math.max(0.25, c.halfWidth * s);
+        const hd = Math.max(0.25, c.halfDepth * s);
+        shapes.push(makeObbCollider(inst.x, inst.z, hw, hd, inst.rotationY));
+      } else if (c.type === 'SOLID_SPHERE') {
+        const rad = Math.max(0.25, c.radius * s);
+        shapes.push(makeCircleCollider(inst.x, inst.z, rad));
+      }
+    }
+    clientCollisionWorld.setGroup('dynamic-assets', shapes);
+    return () => {
+      clientCollisionWorld.clearGroup('dynamic-assets');
+    };
+  }, [instances, assetsById]);
 
-  if (solidInstances.length === 0) return null;
-
-  return (
-    <group>
-      {solidInstances.map((inst) => {
-        const asset = assetsById[inst.assetId];
-        if (!asset) return null;
-        const c = asset.collider;
-        const s = inst.scale;
-        if (c.type === 'SOLID_CYLINDER') {
-          const halfH = Math.max(0.3, (c.height * s) / 2);
-          const rad = Math.max(0.2, c.radius * s);
-          return (
-            <RigidBody key={inst.instanceId} type="fixed" colliders={false} position={[inst.x, halfH, inst.z]}>
-              <CylinderCollider args={[halfH, rad]} />
-            </RigidBody>
-          );
-        }
-        if (c.type === 'SOLID_BOX') {
-          const hw = Math.max(0.25, c.halfWidth * s);
-          const hh = Math.max(0.3, (c.height * s) / 2);
-          const hd = Math.max(0.25, c.halfDepth * s);
-          return (
-            <RigidBody
-              key={inst.instanceId}
-              type="fixed"
-              colliders={false}
-              position={[inst.x, hh, inst.z]}
-              rotation={[0, inst.rotationY, 0]}
-            >
-              <CuboidCollider args={[hw, hh, hd]} />
-            </RigidBody>
-          );
-        }
-        if (c.type === 'SOLID_SPHERE') {
-          const rad = Math.max(0.25, c.radius * s);
-          return (
-            <RigidBody key={inst.instanceId} type="fixed" colliders={false} position={[inst.x, rad * 0.65, inst.z]}>
-              <BallCollider args={[rad]} />
-            </RigidBody>
-          );
-        }
-        return null;
-      })}
-    </group>
-  );
+  return null;
 }
 
 /**

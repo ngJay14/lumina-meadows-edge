@@ -303,7 +303,7 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     if (!b || b.defeated) return;
 
     const arenaCenter = b.arenaCenter ?? SHRINE_CENTER;
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const now = performance.now();
     const t = state.clock.elapsedTime;
     const pos = posRef.current;

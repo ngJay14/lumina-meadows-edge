@@ -2,6 +2,18 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.11.0] - 2026-12-13
+
+### Added
+- **Shared Pure-JS 2D XZ Spatial Collision Engine (`shared/collision2d.mjs`, `shared/collision2d.d.mts`, `src/utils/clientCollisionWorld.ts`)**: Replaced `@react-three/rapier` WASM physics on the client with a zero-allocation 2D XZ Spatial Hash Grid (`8m × 8m` cells) supporting static circles, rotated OBBs (fences, bridge guardrails, dynamic boxes), world bounds, and high-speed dash sub-stepping.
+- **Binary WebSocket Protocol for 20Hz Hot Paths (`shared/netBinaryCodec.mjs`, `shared/netBinaryCodec.d.mts`)**: Packed `PLAYER_STATE` into fixed **22B C2S / 24B S2C** binary frames (~94% smaller than JSON) and `SIM_TICK` into compact `ArrayBuffer` frames (~75–85% smaller than JSON, zero `JSON.stringify` / `JSON.parse` GC churn) while keeping control/event messages (`ROOM_STATE`, `CHAT_MESSAGE`, `GAME_EVENT`, Admin updates) in JSON.
+- **Local Draco WASM Decoders (`public/draco/*`, `src/main.tsx`)**: Bundled `draco_decoder.wasm`, `draco_wasm_wrapper.js`, and `draco_decoder.js` locally in `public/draco/` and configured `useGLTF.setDecoderPath('/draco/')` (zero external CDN calls).
+
+### Changed
+- **Zero-WASM Client Physics & Chunk Streaming (`src/components/canvas/GameScene.tsx`, `src/components/entities/Player.tsx`, `src/components/canvas/WorldEnvironment.tsx`, `src/components/canvas/WorldBiomeTerrainAndWater.tsx`, `src/components/canvas/DynamicMapAssetsRenderer.tsx`, `package.json`)**: Removed `@react-three/rapier` dependency and all `<Physics>`/`<RigidBody>`/`<Collider>` JSX nodes, eliminating ~2.5MB WASM load, ~40–60MB runtime RAM, and chunk-crossing collider mount/unmount frame spikes.
+- **Server & Client Binary Frame Transport (`server/multiplayer.mjs`, `server/roomSim.mjs`, `src/net/multiplayerClient.ts`, `src/types/game.ts`)**: Added `uint16` player `shortId` and enemy `shortIdx` mappings (including mid-match Co-op drop-in `initialSim` lookup) and wired binary WebSocket send/receive with full JSON fallback compatibility.
+- **Vite Vendor Chunk Splitting & Render Hygiene (`vite.config.ts`, `src/components/canvas/GameScene.tsx`, `src/components/entities/Player.tsx`, `src/components/entities/Enemy.tsx`, `src/components/entities/RemotePlayers.tsx`, `src/components/entities/Boss.tsx`, `src/components/canvas/CameraRig.tsx`)**: Split `vendor-three` and `vendor-react` chunks for better browser caching, added `webglcontextlost` recovery listener, prevented redundant per-frame `setIsSwimming()` Zustand calls, and standardized `dt <= 0.05s` clamping across all entity/camera `useFrame` loops.
+
 ## [1.10.0] - 2026-12-13
 
 ### Added

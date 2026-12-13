@@ -7,8 +7,24 @@ export default defineConfig(({ command, mode }) => ({
     react(),
     ...(command === 'serve' && mode !== 'production' ? [modelsGalleryPlugin()] : []),
   ],
-  optimizeDeps: {
-    exclude: ['@dimforge/rapier3d-compat'],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three') || id.includes('node_modules/@react-three')) {
+            return 'vendor-three';
+          }
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/zustand/')
+          ) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     host: true,

@@ -154,7 +154,7 @@ const RemoteWarden = memo(function RemoteWarden({
       });
     }
 
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const now = performance.now();
 
     const prevX = rp.currentPos.x;

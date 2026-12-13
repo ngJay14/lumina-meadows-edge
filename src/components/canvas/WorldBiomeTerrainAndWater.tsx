@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
+import { makeObbCollider, type Collider2D } from '../../../shared/collision2d.mjs';
+import { clientCollisionWorld } from '../../utils/clientCollisionWorld';
 import {
   BRIDGE_DECK_TOP_Y,
   BRIDGE_RAMP_LENGTH,
@@ -938,32 +939,50 @@ export function WorldWaterwaysAndBridges({ isPvp }: { isPvp: boolean }) {
         </group>
       ))}
 
-      {/* Bridges over Deep Rivers (solid Rapier guardrail colliders + exact wedge ramps matching getBridgeSurfaceAt) */}
+      {/* Bridges over Deep Rivers (pure-JS 2D guardrail colliders + exact wedge ramps matching getBridgeSurfaceAt) */}
+      <BridgeGuardrailColliders bridges={bridges} />
       {bridges.map((br) => (
-        <RigidBody
+        <group
           key={`bridge-${br.id}`}
-          type="fixed"
           position={[br.x, 0, br.z]}
           rotation={[0, -br.angle, 0]}
-          colliders={false}
         >
-          {/* Solid side guardrail colliders prevent walking/dodging off bridge sides into deep river */}
-          <CuboidCollider
-            args={[br.length * 0.5 + 0.15, 0.95, 0.22]}
-            position={[0, 0.95, br.width * 0.5 - 0.16]}
-          />
-          <CuboidCollider
-            args={[br.length * 0.5 + 0.15, 0.95, 0.22]}
-            position={[0, 0.95, -br.width * 0.5 + 0.16]}
-          />
-
           {bridgeFit ? (
             <BridgeGlbModel fit={bridgeFit} length={br.length + BRIDGE_RAMP_LENGTH * 2} width={br.width} />
           ) : (
             <ProceduralBridgeVisual bridge={br} material={bridgeMaterial} />
           )}
-        </RigidBody>
+        </group>
       ))}
     </group>
   );
+}
+
+function BridgeGuardrailColliders({
+  bridges,
+}: {
+  bridges: Array<{ id: string; x: number; z: number; angle: number; length: number; width: number }>;
+}) {
+  useEffect(() => {
+    const shapes: Collider2D[] = [];
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      const rotY = -br.angle;
+      const sinR = Math.sin(rotY);
+      const cosR = Math.cos(rotY);
+      const hw = br.length * 0.5 + 0.15;
+      const hd = 0.22;
+      const zOff = br.width * 0.5 - 0.16;
+      shapes.push(
+        makeObbCollider(br.x + zOff * sinR, br.z + zOff * cosR, hw, hd, rotY),
+        makeObbCollider(br.x - zOff * sinR, br.z - zOff * cosR, hw, hd, rotY)
+      );
+    }
+    clientCollisionWorld.setGroup('bridges', shapes);
+    return () => {
+      clientCollisionWorld.clearGroup('bridges');
+    };
+  }, [bridges]);
+
+  return null;
 }

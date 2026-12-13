@@ -431,7 +431,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     const useNetSim =
       (store.mode === 'COOP' || store.mode === 'PVP') &&
       (gameRefs.serverAuthoritativeSim || !store.isHost);
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const t = state.clock.elapsedTime;
 
     if (!useNetSim) {

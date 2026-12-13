@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
-import { CapsuleCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
+import { clientCollisionWorld } from '../../utils/clientCollisionWorld';
 import { useGameStore } from '../../store/useGameStore';
 import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemAssetStore';
 import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
@@ -18,6 +18,7 @@ import {
   isPointBlockedBySolidObstacle,
   isPointInNaturalMud,
   isPointInSpecificBossArena,
+  PLAYER_BODY_RADIUS,
   PLAYER_SPAWN,
   SHRINE_RADIUS,
   SHRINE_WALL_RADIUS,
@@ -64,10 +65,12 @@ const _staminaStepInput = {
   isAttacking: false,
 };
 const _smoothedVel = new THREE.Vector2(0, 0);
+const _resolvedPos2D = { x: 0, z: 0 };
 const IS_MOBILE_TOUCH = detectTouchDevice();
 
 export function Player() {
-  const rbRef = useRef<RapierRigidBody>(null);
+  const posRef = useRef({ x: PLAYER_SPAWN[0], y: PLAYER_SPAWN[1], z: PLAYER_SPAWN[2] });
+  const lastIsSwimmingRef = useRef(false);
   const visualGroupRef = useRef<THREE.Group>(null);
 
   // Zero-re-render DOM refs for local player's overhead Level, HP & Stamina bar
@@ -146,23 +149,20 @@ export function Player() {
   const pcAimKindRef = useRef<'MELEE' | 'BOW' | 'ART' | null>(null);
   const pcAimSourceRef = useRef<'LMB' | 'RMB' | 'KEY_E' | 'KEY_R' | null>(null);
 
-  // Reset physics body, decoupled visual position & all combat timers on Retry / Co-op Respawn / PvP Launch
+  // Reset physics position, decoupled visual position & all combat timers on Retry / Co-op Respawn / PvP Launch
   useEffect(() => {
     appliedResetCounterRef.current = resetCounter;
     const spawn = gameRefs.localSpawnPosition;
-    if (rbRef.current) {
-      rbRef.current.setTranslation(
-        { x: spawn[0], y: spawn[1], z: spawn[2] },
-        true
-      );
-      rbRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    }
+    posRef.current.x = spawn[0];
+    posRef.current.y = spawn[1];
+    posRef.current.z = spawn[2];
     if (visualGroupRef.current) {
       visualGroupRef.current.visible = true;
       visualGroupRef.current.position.set(spawn[0], spawn[1] - 0.86, spawn[2]);
     }
     gameRefs.playerPosition.set(spawn[0], spawn[1], spawn[2]);
     gameRefs.playerVisualPosition.set(spawn[0], spawn[1], spawn[2]);
+    gameRefs.playerVelocity.set(0, 0, 0);
     _smoothedVel.set(0, 0);
     targetYawRef.current = Math.atan2(-spawn[0], -spawn[2]);
     gameRefs.playerYaw = targetYawRef.current;
@@ -189,6 +189,7 @@ export function Player() {
     gameRefs.inMudSlow = false;
     gameRefs.inBossMud = false;
     gameRefs.isSwimmingLocal = false;
+    lastIsSwimmingRef.current = false;
     surfaceOffsetYRef.current = 0;
     useGameStore.getState().setIsSwimming(false);
     gameRefs.lastBossMudDotAt = 0;
@@ -557,10 +558,11 @@ export function Player() {
         endZ = cz;
       }
 
-      if (rbRef.current) {
-        rbRef.current.setTranslation({ x: endX, y: p.y, z: endZ }, true);
-        rbRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
-      }
+      posRef.current.x = endX;
+      posRef.current.y = p.y;
+      posRef.current.z = endZ;
+      _smoothedVel.set(0, 0);
+      gameRefs.playerVelocity.set(0, 0, 0);
       gameRefs.playerPosition.set(endX, p.y, endZ);
 
       const vfx = {
@@ -1354,46 +1356,50 @@ export function Player() {
     }
 
     if (store.pvpMatchEnded) return;
-    const rb = rbRef.current;
-    if (!rb) return;
 
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const now = performance.now();
 
-    // If a reset/respawn just happened in Zustand before useEffect ran, teleport rb synchronously first
+    // If a reset/respawn just happened in Zustand before useEffect ran, teleport synchronously first
     // so we never evaluate boss arena distance against the pre-respawn death location for a frame.
     if (appliedResetCounterRef.current !== store.resetCounter) {
       appliedResetCounterRef.current = store.resetCounter;
       const sp = gameRefs.localSpawnPosition;
-      rb.setTranslation({ x: sp[0], y: sp[1], z: sp[2] }, true);
-      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      posRef.current.x = sp[0];
+      posRef.current.y = sp[1];
+      posRef.current.z = sp[2];
+      _smoothedVel.set(0, 0);
+      gameRefs.playerVelocity.set(0, 0, 0);
       gameRefs.playerPosition.set(sp[0], sp[1], sp[2]);
       gameRefs.playerVisualPosition.set(sp[0], sp[1], sp[2]);
       gameRefs.isLockedInBossArena = false;
       gameRefs.lockedBossArenaId = null;
     }
 
-    // Apply one-shot Teleport Portal / Save Resume warp synchronously onto Rapier RigidBody
+    // Apply one-shot Teleport Portal / Save Resume warp synchronously
     if (gameRefs.pendingTeleportPos) {
       const tp = gameRefs.pendingTeleportPos;
       gameRefs.pendingTeleportPos = null;
-      rb.setTranslation({ x: tp[0], y: tp[1], z: tp[2] }, true);
-      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      posRef.current.x = tp[0];
+      posRef.current.y = tp[1];
+      posRef.current.z = tp[2];
+      _smoothedVel.set(0, 0);
+      gameRefs.playerVelocity.set(0, 0, 0);
       gameRefs.playerPosition.set(tp[0], tp[1], tp[2]);
       gameRefs.playerVisualPosition.set(tp[0], tp[1], tp[2]);
       gameRefs.isLockedInBossArena = false;
       gameRefs.lockedBossArenaId = null;
     }
 
-    // Sync raw Rapier physics translation into mutable gameRefs
-    const tr = rb.translation();
+    // Current pure-JS 2D physics position
+    const tr = posRef.current;
     gameRefs.playerPosition.set(tr.x, tr.y, tr.z);
 
-    // Smoothly damp decoupled Visual Mesh onto RigidBody (lambda = 22 -> zero physics/render jitter!)
+    // Smoothly damp decoupled Visual Mesh onto physics position (lambda = 26 -> crisp & zero jitter!)
     const vis = gameRefs.playerVisualPosition;
-    vis.x = THREE.MathUtils.damp(vis.x, tr.x, 22, dt);
-    vis.y = THREE.MathUtils.damp(vis.y, tr.y, 22, dt);
-    vis.z = THREE.MathUtils.damp(vis.z, tr.z, 22, dt);
+    vis.x = THREE.MathUtils.damp(vis.x, tr.x, 26, dt);
+    vis.y = THREE.MathUtils.damp(vis.y, tr.y, 26, dt);
+    vis.z = THREE.MathUtils.damp(vis.z, tr.z, 26, dt);
 
     const isDowned = store.playerState === 'DOWNED';
     const curSurface =
@@ -1402,7 +1408,10 @@ export function Player() {
         : null;
     const isSwimming = Boolean(curSurface?.isSwimming) && !isDowned;
     gameRefs.isSwimmingLocal = isSwimming;
-    store.setIsSwimming(isSwimming);
+    if (lastIsSwimmingRef.current !== isSwimming) {
+      lastIsSwimmingRef.current = isSwimming;
+      store.setIsSwimming(isSwimming);
+    }
 
     if (isSwimming) {
       if (attackActiveRef.current) attackActiveRef.current = false;
@@ -1480,7 +1489,7 @@ export function Player() {
       KEYS.right = false;
       gameRefs.holdingInteractKey = false;
       _smoothedVel.set(0, 0);
-      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      gameRefs.playerVelocity.set(0, 0, 0);
       if (
         store.localInActiveBossFight &&
         (!store.started || store.gameOver || store.isSpectating || store.pvpMatchEnded)
@@ -1517,7 +1526,7 @@ export function Player() {
     }
 
     if (now < gameRefs.hitStopUntil) {
-      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      gameRefs.playerVelocity.set(0, 0, 0);
       return;
     }
 
@@ -1842,14 +1851,8 @@ export function Player() {
           _smoothedVel.set(vx, vz);
         }
         if (shrineDist > maxR) {
-          rb.setTranslation(
-            {
-              x: ac[0] + (shrineDx / (shrineDist || 1)) * maxR,
-              y: tr.y,
-              z: ac[1] + (shrineDz / (shrineDist || 1)) * maxR,
-            },
-            true
-          );
+          tr.x = ac[0] + (shrineDx / (shrineDist || 1)) * maxR;
+          tr.z = ac[1] + (shrineDz / (shrineDist || 1)) * maxR;
         }
       }
     }
@@ -1872,14 +1875,8 @@ export function Player() {
           }
           // Only push back to dry bank if NOT standing on a bridge (prevents bridge-to-shore teleporting)
           if (curSurface && curSurface.surface !== 'BRIDGE' && !curSurface.walkable) {
-            rb.setTranslation(
-              {
-                x: tr.x + curSurface.pushOutX * 0.55,
-                y: tr.y,
-                z: tr.z + curSurface.pushOutZ * 0.55,
-              },
-              true
-            );
+            tr.x += curSurface.pushOutX * 0.55;
+            tr.z += curSurface.pushOutZ * 0.55;
           }
         }
       }
@@ -1897,9 +1894,20 @@ export function Player() {
       bi.set(0, 0, 0);
     }
 
-    const curVelY = rb.linvel().y;
-    const groundedVelY = tr.y > 0.92 ? -4.5 : Math.min(0, curVelY);
-    rb.setLinvel({ x: vx, y: groundedVelY, z: vz }, true);
+    // Pure-JS 2D XZ collision resolution (zero WASM bridge, zero allocations)
+    clientCollisionWorld.resolveCircleMove(
+      tr.x,
+      tr.z,
+      vx,
+      vz,
+      dt,
+      PLAYER_BODY_RADIUS,
+      _resolvedPos2D
+    );
+    tr.x = _resolvedPos2D.x;
+    tr.y = PLAYER_SPAWN[1];
+    tr.z = _resolvedPos2D.z;
+    gameRefs.playerPosition.set(tr.x, tr.y, tr.z);
     gameRefs.playerVelocity.set(vx, 0, vz);
 
     // Melee Hitbox window (0.1s -> 0.25s) with Multi-Boss Arena isolation
@@ -2190,19 +2198,7 @@ export function Player() {
 
   return (
     <>
-      {/* Physics-only Rapier RigidBody (decoupled from visual mesh to prevent high-Hz jitter) */}
-      <RigidBody
-        ref={rbRef}
-        position={PLAYER_SPAWN}
-        enabledRotations={[false, false, false]}
-        colliders={false}
-        linearDamping={4}
-        type="dynamic"
-      >
-        <CapsuleCollider args={[0.45, 0.42]} position={[0, 0, 0]} />
-      </RigidBody>
-
-      {/* Decoupled Visual Mesh smoothly damped onto RigidBody + Articulated Procedural Joint Animation */}
+      {/* Decoupled Visual Mesh smoothly damped onto pure-JS 2D physics position + Articulated Procedural Joint Animation */}
       <group
         ref={visualGroupRef}
         position={[PLAYER_SPAWN[0], PLAYER_SPAWN[1] - 0.86, PLAYER_SPAWN[2]]}

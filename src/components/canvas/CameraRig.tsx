@@ -34,7 +34,7 @@ export function CameraRig() {
 
   useFrame((_, rawDelta) => {
     if (useGameStore.getState().pvpMatchEnded) return;
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
 
     let targetCamX: number;
     let targetCamY: number;

@@ -5,6 +5,11 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  OP_PLAYER_STATE_C2S,
+  decodePlayerStateC2S,
+  encodePlayerStateS2C,
+} from '../shared/netBinaryCodec.mjs';
+import {
   deleteItemInDb,
   getActiveItemCatalog,
   storeItemGlbBlob,
@@ -690,6 +695,25 @@ export function startMultiplayerServer(port = PORT) {
     ws.send(JSON.stringify(payload));
   }
 
+  function sendBinary(ws, binView, { droppable = true } = {}) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const limit = droppable ? DROPPABLE_MAX_BUFFERED_BYTES : RELIABLE_MAX_BUFFERED_BYTES;
+    if (ws.bufferedAmount > limit) {
+      if (ws.bufferedAmount > ZOMBIE_BUFFERED_BYTES) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    ws.send(binView, { binary: true });
+  }
+
+  // Module-level scratch object for zero-GC binary PLAYER_STATE decoding
+  const _binPlayerScratch = { position: [0, 0, 0], velocity: [0, 0] };
+
   function broadcastRaw(room, rawString, excludeId = null, { droppable = false } = {}) {
     const limit = droppable ? DROPPABLE_MAX_BUFFERED_BYTES : RELIABLE_MAX_BUFFERED_BYTES;
     for (const p of room.players.values()) {
@@ -757,6 +781,7 @@ export function startMultiplayerServer(port = PORT) {
       fogCenter: room.fogCenter,
       players: Array.from(room.players.values()).map((p) => ({
         id: p.id,
+        shortId: p.shortId ?? 0,
         name: p.name,
         cloakColor: p.cloakColor,
         level: p.level,
@@ -2149,9 +2174,96 @@ export function startMultiplayerServer(port = PORT) {
       },
     });
 
-    ws.on('message', (data) => {
+    ws.on('message', (data, isBinary) => {
       ws.isAlive = true;
       const now = Date.now();
+
+      // Ultra-fast binary hot-path for 20Hz PLAYER_STATE (22B C2S -> 24B S2C, zero JSON parse/stringify!)
+      if (isBinary) {
+        const buf = Buffer.isBuffer(data)
+          ? data
+          : data instanceof ArrayBuffer
+          ? Buffer.from(data)
+          : Array.isArray(data)
+          ? Buffer.concat(data)
+          : null;
+        if (!buf || buf.byteLength < 1) return;
+        if (buf[0] === OP_PLAYER_STATE_C2S) {
+          if (!client.roomCode) return;
+          if (!allowRate(client.rate, 'pstate', 25, 1000, now)) return;
+          const room = rooms.get(client.roomCode);
+          if (!room) return;
+          const member = room.players.get(client.id);
+          if (!member) return;
+          const decoded = decodePlayerStateC2S(
+            buf.buffer,
+            buf.byteOffset,
+            buf.byteLength,
+            _binPlayerScratch
+          );
+          if (!decoded) return;
+
+          room.lastActivityAt = now;
+          member.lastStateAt = now;
+          member.x = decoded.position[0];
+          member.z = decoded.position[2];
+          member.vx = decoded.velocity[0];
+          member.vz = decoded.velocity[1];
+          member.yaw = decoded.yaw;
+
+          const prevState = member.playerState;
+          const prevHp = member.hp;
+          const prevDowned = member.isDowned;
+          const prevLv = member.level;
+
+          member.playerState = decoded.playerState;
+          member.isDowned = decoded.isDowned;
+          member.inForge = decoded.inForge;
+          member.inStealth = decoded.inStealth;
+          member.hp = decoded.hp;
+          member.maxHp = decoded.maxHp;
+          member.level = decoded.level;
+          if (member.level !== prevLv && room.sim) {
+            room.sim.syncEnemiesToTotalPlayerLevel();
+          }
+
+          decoded.alive = member.alive;
+          const outBin = encodePlayerStateS2C(member.shortId ?? 0, decoded);
+          const isImportantChange =
+            member.hp !== prevHp ||
+            member.playerState !== prevState ||
+            member.isDowned !== prevDowned ||
+            member.level !== prevLv;
+          if (!member.lastSentToPeerAt) member.lastSentToPeerAt = new Map();
+
+          for (const peer of room.players.values()) {
+            if (peer.id === client.id) continue;
+            const sock = peer.ws;
+            if (!sock || sock.readyState !== WebSocket.OPEN) continue;
+            if (sock.bufferedAmount > DROPPABLE_MAX_BUFFERED_BYTES) {
+              if (sock.bufferedAmount > ZOMBIE_BUFFERED_BYTES) {
+                try {
+                  sock.terminate();
+                } catch {
+                  // ignore
+                }
+              }
+              continue;
+            }
+            const dx = (peer.x || 0) - (member.x || 0);
+            const dz = (peer.z || 0) - (member.z || 0);
+            const isNear = dx * dx + dz * dz <= PLAYER_AOI_DIST_SQ;
+            if (!isNear && !isImportantChange) {
+              const lastSent = member.lastSentToPeerAt.get(peer.id) || 0;
+              if (now - lastSent < FAR_PLAYER_STATE_INTERVAL_MS) continue;
+            }
+            member.lastSentToPeerAt.set(peer.id, now);
+            sock.send(outBin, { binary: true });
+          }
+        }
+        return;
+      }
+
       const rawStr = typeof data === 'string' ? data : data.toString('utf8');
 
       // Ultra-fast zero-copy hot-path for WORLD_SNAPSHOT: avoid re-serializing multi-KB JSON!
@@ -2285,11 +2397,13 @@ export function startMultiplayerServer(port = PORT) {
             fogCenter: [0, 0],
             createdAt: now,
             lastActivityAt: now,
+            nextShortId: 1,
             players: new Map(),
           };
           const initBaseHp = getActiveGameConfig().player.baseMaxHp;
           room.players.set(client.id, {
             id: client.id,
+            shortId: room.nextShortId++,
             profileId,
             name,
             cloakColor,
@@ -2389,8 +2503,10 @@ export function startMultiplayerServer(port = PORT) {
           client.profileId = profileId;
 
           const joinBaseHp = getActiveGameConfig().player.baseMaxHp;
+          room.nextShortId = (room.nextShortId || 1) + 1;
           room.players.set(client.id, {
             id: client.id,
+            shortId: room.nextShortId - 1,
             profileId,
             name,
             cloakColor,
@@ -2706,6 +2822,10 @@ export function startMultiplayerServer(port = PORT) {
             sendToPlayer: (rm, pid, payload, opts) => {
               const target = rm.players.get(pid);
               if (target) sendJson(target.ws, payload, opts);
+            },
+            sendBinaryToPlayer: (rm, pid, binView, opts) => {
+              const target = rm.players.get(pid);
+              if (target) sendBinary(target.ws, binView, opts);
             },
             broadcastStatsUpdate: (rm) => {
               broadcastRoom(rm, {

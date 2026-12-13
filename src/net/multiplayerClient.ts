@@ -36,6 +36,14 @@ import { MapAssetDefinition } from '../../shared/mapAssetTypes.mjs';
 import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
 import { AssetOverrideEntry } from '../data/assetCatalog';
 import { soundEngine } from '../utils/audio';
+import {
+  OP_PLAYER_STATE_S2C,
+  OP_SIM_TICK_S2C,
+  decodePlayerStateS2C,
+  decodeSimTickS2C,
+  encodePlayerStateC2S,
+  type BinaryPlayerStateDecoded,
+} from '../../shared/netBinaryCodec.mjs';
 
 export const CLOAK_PRESETS = [
   { name: 'Crimson', hex: '#b83227' },
@@ -106,6 +114,13 @@ class MultiplayerClient {
   private ws: WebSocket | null = null;
   private pendingQueue: string[] = [];
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private playerIdByShortId = new Map<number, string>();
+  private enemyIdByShortIdx = new Map<number, string>();
+  private bossIdByIdx: string[] = [];
+  private binPlayerScratch: Partial<BinaryPlayerStateDecoded> = {
+    position: [0, 0, 0],
+    velocity: [0, 0],
+  };
 
   private stopPingLoop(): void {
     if (this.pingTimer) {
@@ -147,6 +162,7 @@ class MultiplayerClient {
 
     const url = this.getWsUrl();
     const ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
     ws.onopen = () => {
@@ -164,6 +180,10 @@ class MultiplayerClient {
     };
 
     ws.onmessage = (evt) => {
+      if (evt.data instanceof ArrayBuffer) {
+        this.handleBinaryMessage(evt.data);
+        return;
+      }
       try {
         const data = JSON.parse(String(evt.data));
         this.handleMessage(data);
@@ -187,6 +207,9 @@ class MultiplayerClient {
       }
       if ((s.mode === 'COOP' || s.mode === 'PVP') && s.roomCode) {
         gameRefs.remotePlayers.clear();
+    this.playerIdByShortId.clear();
+    this.enemyIdByShortIdx.clear();
+    this.bossIdByIdx = [];
         const lang = s.language;
         const disconnectMsg =
           lang === 'en'
@@ -226,6 +249,9 @@ class MultiplayerClient {
       ref.close();
     }
     gameRefs.remotePlayers.clear();
+    this.playerIdByShortId.clear();
+    this.enemyIdByShortIdx.clear();
+    this.bossIdByIdx = [];
     useGameStore.getState().setMultiplayerPatch({
       connectionStatus: 'DISCONNECTED',
       roomCode: null,
@@ -298,6 +324,9 @@ class MultiplayerClient {
       this.ws.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
     }
     gameRefs.remotePlayers.clear();
+    this.playerIdByShortId.clear();
+    this.enemyIdByShortIdx.clear();
+    this.bossIdByIdx = [];
     useGameStore.getState().leaveCoopRoom();
   }
 
@@ -338,6 +367,25 @@ class MultiplayerClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     // Tight 16KB client backpressure guard: never let queued movement frames delay PING or combat GAME_EVENTs!
     if (!urgent && this.ws.bufferedAmount > 16 * 1024) return;
+    const hasExtraMeta =
+      pkt.meleeColor !== undefined ||
+      pkt.meleeType !== undefined ||
+      pkt.meleeRarity !== undefined ||
+      pkt.meleeItemDefId !== undefined ||
+      pkt.meleeModelUrl !== undefined ||
+      pkt.bowColor !== undefined ||
+      pkt.bowItemDefId !== undefined ||
+      pkt.bowModelUrl !== undefined ||
+      pkt.damageDealt !== undefined ||
+      pkt.damageTaken !== undefined ||
+      pkt.healingDone !== undefined ||
+      pkt.deaths !== undefined ||
+      pkt.deathCause !== undefined;
+    if (!hasExtraMeta) {
+      // Ultra-compact 22-byte binary WebSocket frame (~95% smaller than JSON, zero GC)
+      this.ws.send(encodePlayerStateC2S(pkt as unknown as Record<string, unknown>));
+      return;
+    }
     this.ws.send(JSON.stringify({ type: 'PLAYER_STATE', ...pkt }));
   }
 
@@ -377,6 +425,13 @@ class MultiplayerClient {
 
   private syncRoomPlayers(room: RoomSnapshot, myId: string | null): void {
     const activeIds = new Set(room.players.map((p) => p.id));
+    this.playerIdByShortId.clear();
+    for (let i = 0; i < room.players.length; i++) {
+      const rpMeta = room.players[i];
+      if (typeof rpMeta.shortId === 'number' && rpMeta.shortId > 0) {
+        this.playerIdByShortId.set(rpMeta.shortId, rpMeta.id);
+      }
+    }
 
     for (const id of Array.from(gameRefs.remotePlayers.keys())) {
       if (!activeIds.has(id)) {
@@ -601,6 +656,9 @@ class MultiplayerClient {
         );
         clearLocalAuthSession();
         gameRefs.remotePlayers.clear();
+    this.playerIdByShortId.clear();
+    this.enemyIdByShortIdx.clear();
+    this.bossIdByIdx = [];
         store.leaveCoopRoom();
         store.setMultiplayerPatch({
           roomError: reason,
@@ -651,6 +709,7 @@ class MultiplayerClient {
         // Co-op drop-in join if already started
         if (room.started && roomMode === 'COOP' && !store.started) {
           const initialSim = (msg.initialSim as Record<string, unknown> | undefined) ?? null;
+          this.indexInitialSimLookup(initialSim);
           const resumedPlayer = (msg.resumedPlayer as SavedPlayerProgress | null | undefined) ?? null;
           const resumedWorld =
             (msg.resumedWorld as {
@@ -870,6 +929,7 @@ class MultiplayerClient {
         const mySpawn = store.myPlayerId ? room.spawns?.[store.myPlayerId] : undefined;
         const allSpawns = room.spawns ? Object.values(room.spawns) : [];
         const initialSim = (msg.initialSim as Record<string, unknown> | undefined) ?? null;
+        this.indexInitialSimLookup(initialSim);
         const resumedPlayersMap =
           (msg.resumedPlayers as Record<string, SavedPlayerProgress> | null | undefined) ?? null;
         const resumedWorld =
@@ -959,6 +1019,17 @@ class MultiplayerClient {
       }
 
       case 'SIM_TICK': {
+        if (Array.isArray(msg.roster)) {
+          for (let i = 0; i < msg.roster.length; i++) {
+            const row = msg.roster[i] as { id?: string; shortIdx?: number };
+            if (row && typeof row.id === 'string' && typeof row.shortIdx === 'number') {
+              this.enemyIdByShortIdx.set(row.shortIdx, row.id);
+            }
+          }
+        }
+        if (Array.isArray(msg.bossIds)) {
+          this.bossIdByIdx = (msg.bossIds as unknown[]).map((v) => String(v));
+        }
         store.applyServerSimTick(msg);
         break;
       }
@@ -1552,6 +1623,113 @@ class MultiplayerClient {
 
       default:
         break;
+    }
+  }
+
+  private indexInitialSimLookup(initialSim: Record<string, unknown> | null): void {
+    if (!initialSim) return;
+    if (Array.isArray(initialSim.enemies)) {
+      this.enemyIdByShortIdx.clear();
+      for (let i = 0; i < initialSim.enemies.length; i++) {
+        const row = initialSim.enemies[i] as { id?: string; shortIdx?: number };
+        if (row && typeof row.id === 'string' && typeof row.shortIdx === 'number') {
+          this.enemyIdByShortIdx.set(row.shortIdx, row.id);
+        }
+      }
+    }
+    if (Array.isArray(initialSim.bossIds)) {
+      this.bossIdByIdx = (initialSim.bossIds as unknown[]).map((v) => String(v));
+    } else if (Array.isArray(initialSim.bosses)) {
+      this.bossIdByIdx = (initialSim.bosses as Array<{ id?: string }>).map((b) =>
+        String(b?.id ?? '')
+      );
+    }
+  }
+
+  private handleBinaryMessage(buf: ArrayBuffer): void {
+    if (buf.byteLength < 1) return;
+    const op = new Uint8Array(buf, 0, 1)[0];
+    const store = useGameStore.getState();
+
+    if (op === OP_PLAYER_STATE_S2C) {
+      const decoded = decodePlayerStateS2C(buf, 0, buf.byteLength, this.binPlayerScratch);
+      if (!decoded || typeof decoded.shortId !== 'number') return;
+      const pid = this.playerIdByShortId.get(decoded.shortId);
+      if (!pid || pid === store.myPlayerId) return;
+      const rp = gameRefs.remotePlayers.get(pid);
+      if (!rp) return;
+
+      const nowRecv = performance.now();
+      const pos = decoded.position;
+      const vel = decoded.velocity;
+      rp.targetPos.set(pos[0], pos[1], pos[2]);
+      rp.velX = vel[0];
+      rp.velZ = vel[1];
+      rp.receivedAt = nowRecv;
+      rp.targetYaw = decoded.yaw;
+
+      const nextHead = (rp.snapHead + 1) % rp.snapshots.length;
+      const snapSlot = rp.snapshots[nextHead];
+      snapSlot.x = pos[0];
+      snapSlot.y = pos[1];
+      snapSlot.z = pos[2];
+      snapSlot.yaw = decoded.yaw;
+      snapSlot.t = nowRecv;
+      rp.snapHead = nextHead;
+      if (rp.snapCount < rp.snapshots.length) rp.snapCount += 1;
+
+      rp.playerState = decoded.playerState as PlayerState;
+      if (
+        !rp.optimisticHpUntil ||
+        nowRecv >= rp.optimisticHpUntil ||
+        decoded.hp <= rp.hp ||
+        !decoded.alive
+      ) {
+        rp.hp = decoded.hp;
+      }
+      rp.maxHp = decoded.maxHp;
+      const prevLevel = rp.level;
+      rp.level = decoded.level;
+      if (rp.level !== prevLevel && store.isHost && store.started) {
+        store.syncEnemiesToTotalPlayerLevel();
+      }
+      rp.alive = decoded.alive;
+      if (rp.hp > 0 && rp.alive && rp.playerState === 'DEAD') {
+        rp.playerState = 'IDLE';
+      }
+      rp.isAttacking = decoded.isAttacking;
+      rp.usingBow = decoded.usingBow;
+      rp.isDodging = decoded.isDodging;
+      rp.comboStep = decoded.comboStep;
+      rp.hurtFlash = decoded.hurtFlash;
+      rp.stealthBroken = decoded.stealthBroken;
+      rp.inStealth = decoded.inStealth;
+      rp.isSpawnProtected = decoded.isSpawnProtected;
+      rp.isDowned = decoded.isDowned;
+      rp.downedRemainingSec = decoded.downedRemainingSec;
+      rp.isRooted = decoded.isRooted;
+      rp.hasWindBuff = decoded.hasWindBuff;
+      rp.torchActive = decoded.torchActive;
+      rp.inForge = decoded.inForge;
+      rp.lastUpdated = nowRecv;
+      return;
+    }
+
+    if (op === OP_SIM_TICK_S2C) {
+      // Fallback: populate bossIdByIdx from store.bosses if binary tick arrived before roster
+      if (this.bossIdByIdx.length === 0 && store.bosses.length > 0) {
+        this.bossIdByIdx = store.bosses.map((b) => b.id);
+      }
+      const pkt = decodeSimTickS2C(
+        buf,
+        this.enemyIdByShortIdx,
+        this.bossIdByIdx,
+        0,
+        buf.byteLength
+      );
+      if (pkt) {
+        store.applyServerSimTick(pkt);
+      }
     }
   }
 }
