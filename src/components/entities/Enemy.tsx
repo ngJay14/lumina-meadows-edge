@@ -408,8 +408,14 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
       (store.mode === 'COOP' || store.mode === 'PVP') &&
       (gameRefs.serverAuthoritativeSim || !store.isHost);
     if (useNetSim) {
-      guestPosRef.current.set(...enemy.position);
-      netVelRef.current.set(0, 0);
+      const net = gameRefs.enemyNetTargets.get(enemy.id);
+      if (net) {
+        guestPosRef.current.copy(net.pos);
+        netVelRef.current.set(net.vx, net.vz);
+      } else {
+        guestPosRef.current.set(...enemy.position);
+        netVelRef.current.set(0, 0);
+      }
       gameRefs.enemyPositions.set(enemy.id, guestPosRef.current);
     } else {
       const rt = getOrCreateEnemyRuntime(enemy);
@@ -493,25 +499,24 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
       if (net) {
         const prevX = pos.x;
         const prevZ = pos.z;
-        // Velocity Dead-Reckoning + Smooth Spring Interpolation (silky 60-120 FPS between 20Hz server ticks!)
-        pos.x += netVel.x * dt;
-        pos.z += netVel.y * dt;
-
-        const ageSec = Math.min(0.14, Math.max(0, (now - net.receivedAt) / 1000));
-        const targetX = net.pos.x + net.vx * ageSec;
-        const targetZ = net.pos.z + net.vz * ageSec;
+        // Smooth Velocity-Blended Interpolation (eliminates Guest double-extrapolation overshoot/snapback!)
+        const rawAgeSec = Math.max(0, (now - net.receivedAt) / 1000);
+        const ageSec = Math.min(0.08, rawAgeSec);
+        const staleDecay = rawAgeSec > 0.12 ? Math.exp(-(rawAgeSec - 0.12) * 10) : 1;
+        const targetX = net.pos.x + net.vx * ageSec * staleDecay;
+        const targetZ = net.pos.z + net.vz * ageSec * staleDecay;
         const dx = targetX - pos.x;
         const dz = targetZ - pos.z;
 
-        if (dx * dx + dz * dz > 20.25) {
+        if (dx * dx + dz * dz > 36) {
           pos.set(targetX, net.pos.y, targetZ);
           netVel.set(net.vx, net.vz);
         } else {
-          pos.x = THREE.MathUtils.damp(pos.x, targetX, 13, dt);
-          pos.y = THREE.MathUtils.damp(pos.y, net.pos.y, 13, dt);
-          pos.z = THREE.MathUtils.damp(pos.z, targetZ, 13, dt);
-          netVel.x = THREE.MathUtils.damp(netVel.x, net.vx, 18, dt);
-          netVel.y = THREE.MathUtils.damp(netVel.y, net.vz, 18, dt);
+          pos.x = THREE.MathUtils.damp(pos.x, targetX, 14, dt);
+          pos.y = THREE.MathUtils.damp(pos.y, net.pos.y, 14, dt);
+          pos.z = THREE.MathUtils.damp(pos.z, targetZ, 14, dt);
+          netVel.x = THREE.MathUtils.damp(netVel.x, net.vx * staleDecay, 15, dt);
+          netVel.y = THREE.MathUtils.damp(netVel.y, net.vz * staleDecay, 15, dt);
         }
 
         yawRef.current = net.yaw;

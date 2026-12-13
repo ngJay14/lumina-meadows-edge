@@ -267,17 +267,28 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
   }, [bossDefeated, hasEmbeddedBossClips, clonedScene, embeddedBossClips, bossCreatureDef?.animation]);
 
   useEffect(() => {
-    const currentBoss = useGameStore.getState().bosses.find((b) => b.id === bossId);
+    const store = useGameStore.getState();
+    const currentBoss = store.bosses.find((b) => b.id === bossId);
     const center = currentBoss?.arenaCenter ?? SHRINE_CENTER;
-    posRef.current.set(center[0], 0, center[1] - 2.5);
-    velRef.current.set(0, 0);
+    const isMultiplayer = store.mode === 'COOP' || store.mode === 'PVP';
+    const useNetSim = isMultiplayer && (gameRefs.serverAuthoritativeSim || !store.isHost);
+    const bNet = useNetSim ? gameRefs.bossNetTargets.get(bossId) : undefined;
+    if (bNet) {
+      posRef.current.copy(bNet.pos);
+      velRef.current.set(bNet.vx, bNet.vz);
+      yawRef.current = bNet.yaw;
+    } else {
+      posRef.current.set(center[0], 0, center[1] - 2.5);
+      velRef.current.set(0, 0);
+      yawRef.current = 0;
+    }
     const existingPos = gameRefs.bossPositions.get(bossId);
     if (existingPos) existingPos.copy(posRef.current);
     else gameRefs.bossPositions.set(bossId, posRef.current.clone());
-    gameRefs.bossYaws.set(bossId, 0);
+    gameRefs.bossYaws.set(bossId, yawRef.current);
     if (bossId === 'boss-1') {
       gameRefs.bossPosition.copy(posRef.current);
-      gameRefs.bossYaw = 0;
+      gameRefs.bossYaw = yawRef.current;
     }
     aiPhaseRef.current = 'CHASE';
     timerRef.current = 0;
@@ -324,6 +335,15 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     };
 
     if (!b.active) {
+      // Keep idle Boss synced to its authoritative arenaCenter / server net target (fixes stale mount position!)
+      const isMultiplayerIdle = store.mode === 'COOP' || store.mode === 'PVP';
+      const bNetIdle = isMultiplayerIdle ? gameRefs.bossNetTargets.get(bossId) : undefined;
+      if (bNetIdle) {
+        pos.set(bNetIdle.pos.x, 0, bNetIdle.pos.z);
+      } else {
+        pos.set(arenaCenter[0], 0, arenaCenter[1] - 2.5);
+      }
+      velRef.current.set(0, 0);
       if (groupRef.current) {
         groupRef.current.position.set(pos.x, 0, pos.z);
         slerpYaw(groupRef.current.quaternion, Math.sin(t * 0.4) * 0.25, 6, dt);
@@ -366,24 +386,23 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       const prevZ = pos.z;
       const bNet = gameRefs.bossNetTargets.get(bossId);
       if (bNet) {
-        // Velocity Dead-Reckoning + Smooth Spring Interpolation (silky 60-120 FPS for BOTH Host and Guest!)
-        pos.x += velRef.current.x * dt;
-        pos.z += velRef.current.y * dt;
-
-        const ageSec = Math.min(0.14, Math.max(0, (now - bNet.receivedAt) / 1000));
-        const targetX = bNet.pos.x + bNet.vx * ageSec;
-        const targetZ = bNet.pos.z + bNet.vz * ageSec;
+        // Smooth Velocity-Blended Interpolation (eliminates Guest overshoot/snapback!)
+        const rawAgeSec = Math.max(0, (now - bNet.receivedAt) / 1000);
+        const ageSec = Math.min(0.08, rawAgeSec);
+        const staleDecay = rawAgeSec > 0.12 ? Math.exp(-(rawAgeSec - 0.12) * 10) : 1;
+        const targetX = bNet.pos.x + bNet.vx * ageSec * staleDecay;
+        const targetZ = bNet.pos.z + bNet.vz * ageSec * staleDecay;
         const dx = targetX - pos.x;
         const dz = targetZ - pos.z;
-        if (dx * dx + dz * dz > 25) {
+        if (dx * dx + dz * dz > 36) {
           pos.set(targetX, bNet.pos.y, targetZ);
           velRef.current.set(bNet.vx, bNet.vz);
         } else {
-          pos.x = THREE.MathUtils.damp(pos.x, targetX, 12, dt);
-          pos.y = THREE.MathUtils.damp(pos.y, bNet.pos.y, 12, dt);
-          pos.z = THREE.MathUtils.damp(pos.z, targetZ, 12, dt);
-          velRef.current.x = THREE.MathUtils.damp(velRef.current.x, bNet.vx, 16, dt);
-          velRef.current.y = THREE.MathUtils.damp(velRef.current.y, bNet.vz, 16, dt);
+          pos.x = THREE.MathUtils.damp(pos.x, targetX, 13, dt);
+          pos.y = THREE.MathUtils.damp(pos.y, bNet.pos.y, 13, dt);
+          pos.z = THREE.MathUtils.damp(pos.z, targetZ, 13, dt);
+          velRef.current.x = THREE.MathUtils.damp(velRef.current.x, bNet.vx * staleDecay, 14, dt);
+          velRef.current.y = THREE.MathUtils.damp(velRef.current.y, bNet.vz * staleDecay, 14, dt);
         }
         yawRef.current = bNet.yaw;
         syncBossPos();
@@ -755,7 +774,8 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       const sdx = pos.x - arenaCenter[0];
       const sdz = pos.z - arenaCenter[1];
       const sDist = Math.hypot(sdx, sdz);
-      const maxR = SHRINE_RADIUS - 2.2;
+      const matchedArena = store.bossArenas.find((a) => a.arenaId === bossId);
+      const maxR = (matchedArena?.radius ?? SHRINE_RADIUS) - 2.2;
       if (sDist > maxR && sDist > 0.01) {
         pos.x = arenaCenter[0] + (sdx / sDist) * maxR;
         pos.z = arenaCenter[1] + (sdz / sDist) * maxR;

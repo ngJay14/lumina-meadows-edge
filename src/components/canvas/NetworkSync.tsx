@@ -259,10 +259,10 @@ export function NetworkSync() {
       }
     }
 
-    // Adaptive Player State Sync: ~13.3Hz (75ms) when moving/fighting, ~2.5Hz (400ms) when idle
+    // Adaptive Player State Sync: 20Hz (50ms) when moving/fighting (22B binary = 440 B/s!), ~2.5Hz (400ms) when idle
     // + Stop Redundancy: guarantees 2 consecutive zero-velocity packets on sudden stop!
     const elapsedPlayer = now - lastPlayerSyncRef.current;
-    if (elapsedPlayer >= 75) {
+    if (elapsedPlayer >= 50) {
       const pkt = buildLocalPlayerPacket(now);
       const speedSq = pkt.velocity[0] * pkt.velocity[0] + pkt.velocity[1] * pkt.velocity[1];
       const isMovingNow = speedSq > 0.01;

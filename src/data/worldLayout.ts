@@ -14,7 +14,7 @@ import {
   getLiveWorldRegions,
   sampleLiveBiomeAt,
 } from './worldRegionsStore';
-import { distanceToRoadNetwork } from '../../shared/worldRegions.mjs';
+import { computeBossArenaSpecs, distanceToRoadNetwork } from '../../shared/worldRegions.mjs';
 
 /** Legacy default constant; use getActiveWorldHalfSize() for dynamic player-scaled map width */
 export const WORLD_HALF_SIZE = 40;
@@ -105,7 +105,6 @@ function passesBiomePropWeight(
   return rng() <= w / 1.45;
 }
 
-const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V'] as const;
 
 export interface OpenWorldBossMeta {
   arenaId: string;
@@ -177,107 +176,29 @@ export function computeBossArenasForWorld(
   halfSize: number,
   tutorialMode = false
 ): BossArena[] {
-  const count = getBossArenaCountForMode(mode, playerCount, tutorialMode);
-  const maxEdge = Math.max(20, halfSize - 18.5);
-
   const worldRegions = getLiveWorldRegions();
-
-  // Data-driven Boss Spawns from Region Boss Rules (Open World SOLO/COOP)
-  if (!tutorialMode && mode !== 'PVP') {
-    const explicitArenas: BossArena[] = [];
-    for (const r of worldRegions.regions) {
-      if (!r.enabled) continue;
-      if (Array.isArray(r.bossSpawns) && r.bossSpawns.length > 0) {
-        for (const bs of r.bossSpawns) {
-          if (!bs.enabled) continue;
-          const idx = explicitArenas.length;
-          const bx = Math.max(-maxEdge, Math.min(maxEdge, Number(bs.arenaX.toFixed(1))));
-          const bz = Math.max(-maxEdge, Math.min(maxEdge, Number(bs.arenaZ.toFixed(1))));
-          const rad = Math.max(10, Math.min(34, bs.arenaRadius || SHRINE_RADIUS));
-          explicitArenas.push({
-            arenaId: `boss-${idx + 1}`,
-            index: idx,
-            romanNumeral: ROMAN_NUMERALS[idx] ?? String(idx + 1),
-            center: [bx, bz],
-            radius: rad,
-            wallRadius: Math.max(rad - 1.0, 9.0),
-            isAwakened: false,
-            isCleared: false,
-            regionId: r.id,
-            creatureId: bs.creatureId,
-            customName: bs.customNameOverride?.vi || bs.customNameOverride?.en || undefined,
-            hpMult: bs.hpMult,
-            atkMult: bs.atkMult,
-            respawnSec: bs.respawnSec,
-          });
-        }
-      }
-    }
-    if (explicitArenas.length > 0) {
-      return explicitArenas.slice(0, 12);
-    }
-  }
-
-  let centers: [number, number][];
-  const bossRegions =
-    !tutorialMode && mode !== 'PVP'
-      ? worldRegions.regions.filter((r) => r.enabled && r.hasBossArena)
-      : [];
-
-  if (bossRegions.length > 0 && count > 1) {
-    centers = bossRegions.slice(0, Math.min(5, count)).map((r) => {
-      // Offset boss arena slightly away from region waypoint so they don't overlap
-      const bx = Math.max(-maxEdge, Math.min(maxEdge, Math.round(r.centerX + 26)));
-      const bz = Math.max(-maxEdge, Math.min(maxEdge, Math.round(r.centerZ - 22)));
-      return [bx, bz] as [number, number];
-    });
-  } else if (count === 1) {
-    const northZ = tutorialMode
-      ? -27.5
-      : -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.56)));
-    centers = [[0, Number(northZ.toFixed(1))]];
-  } else if (count === 2) {
-    const cx = Math.min(maxEdge - 2, Math.max(21, Math.round(halfSize * 0.44)));
-    const cz = -Math.min(maxEdge - 1, Math.max(22, Math.round(halfSize * 0.46)));
-    centers = [
-      [-cx, cz],
-      [cx, cz],
-    ];
-  } else if (count === 3) {
-    const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
-    const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
-    const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
-    centers = [
-      [0, northZ],
-      [-sideX, southZ],
-      [sideX, southZ],
-    ];
-  } else {
-    // 4 or 5 Open World Boss Sanctums (North, West, East, South-West, South-East)
-    const northZ = -Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.48)));
-    const sideX = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.62)));
-    const sideZ = -Math.round(halfSize * 0.16);
-    const southX = Math.min(maxEdge - 4, Math.max(26, Math.round(halfSize * 0.54)));
-    const southZ = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.54)));
-    const allFive: [number, number][] = [
-      [0, northZ],
-      [-sideX, sideZ],
-      [sideX, sideZ],
-      [-southX, southZ],
-      [southX, southZ],
-    ];
-    centers = allFive.slice(0, Math.min(5, count));
-  }
-
-  return centers.map((center, index) => ({
-    arenaId: `boss-${index + 1}`,
-    index,
-    romanNumeral: ROMAN_NUMERALS[index] ?? String(index + 1),
-    center,
-    radius: SHRINE_RADIUS,
-    wallRadius: SHRINE_WALL_RADIUS,
+  const specs = computeBossArenaSpecs(worldRegions, {
+    mode,
+    playerCount,
+    halfSize,
+    tutorialMode,
+    coopBossCount: getBossArenaCountForMode(mode, playerCount, tutorialMode),
+  });
+  return specs.map((spec) => ({
+    arenaId: spec.arenaId,
+    index: spec.index,
+    romanNumeral: spec.romanNumeral,
+    center: [spec.center[0], spec.center[1]],
+    radius: spec.radius,
+    wallRadius: spec.wallRadius,
     isAwakened: false,
     isCleared: false,
+    regionId: spec.regionId,
+    creatureId: spec.creatureId,
+    customName: spec.customName,
+    hpMult: spec.hpMult,
+    atkMult: spec.atkMult,
+    respawnSec: spec.respawnSec,
   }));
 }
 
@@ -286,6 +207,12 @@ let activeBossArenas: BossArena[] = computeBossArenasForWorld('SOLO', 1, 108, fa
 
 export function getActiveBossArenas(): BossArena[] {
   return activeBossArenas;
+}
+
+export function setActiveBossArenas(arenas: BossArena[]): void {
+  if (Array.isArray(arenas) && arenas.length > 0) {
+    activeBossArenas = arenas;
+  }
 }
 
 export function getBossArenaAtPoint(x: number, z: number, extraMargin = 0): BossArena | null {

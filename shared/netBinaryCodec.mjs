@@ -61,12 +61,15 @@ function packPlayerFlags(pkt) {
   return f;
 }
 
+// XZ world coordinates use 1/50m (2cm) fixed-point so Int16 covers ±655.34m (full 600m halfSize Open World!)
+const POS_XZ_SCALE = 50;
+
 function writePlayerBody(dv, offset, pkt) {
   const pos = pkt.position || [0, 0, 0];
   const vel = pkt.velocity || [0, 0];
-  dv.setInt16(offset + 0, clampI16((pos[0] || 0) * 100), true);
+  dv.setInt16(offset + 0, clampI16((pos[0] || 0) * POS_XZ_SCALE), true);
   dv.setInt16(offset + 2, clampI16((pos[1] || 0) * 100), true);
-  dv.setInt16(offset + 4, clampI16((pos[2] || 0) * 100), true);
+  dv.setInt16(offset + 4, clampI16((pos[2] || 0) * POS_XZ_SCALE), true);
   dv.setInt16(offset + 6, clampI16((vel[0] || 0) * 100), true);
   dv.setInt16(offset + 8, clampI16((vel[1] || 0) * 100), true);
   dv.setInt16(offset + 10, clampI16((pkt.yaw || 0) * 1000), true);
@@ -81,9 +84,9 @@ function writePlayerBody(dv, offset, pkt) {
 }
 
 function readPlayerBody(dv, offset, out) {
-  const x = dv.getInt16(offset + 0, true) / 100;
+  const x = dv.getInt16(offset + 0, true) / POS_XZ_SCALE;
   const y = dv.getInt16(offset + 2, true) / 100;
-  const z = dv.getInt16(offset + 4, true) / 100;
+  const z = dv.getInt16(offset + 4, true) / POS_XZ_SCALE;
   const vx = dv.getInt16(offset + 6, true) / 100;
   const vz = dv.getInt16(offset + 8, true) / 100;
   const yaw = dv.getInt16(offset + 10, true) / 1000;
@@ -243,8 +246,8 @@ export function encodeSimTickS2C({ t, kf, e, b, dn, fog }) {
   for (let i = 0; i < eLen; i++) {
     const row = e[i];
     dv.setUint16(off + 0, clampU16(row[0]), true);
-    dv.setInt16(off + 2, clampI16(row[1] * 100), true);
-    dv.setInt16(off + 4, clampI16(row[2] * 100), true);
+    dv.setInt16(off + 2, clampI16(row[1] * POS_XZ_SCALE), true);
+    dv.setInt16(off + 4, clampI16(row[2] * POS_XZ_SCALE), true);
     dv.setInt16(off + 6, clampI16(row[3] * 100), true);
     dv.setInt16(off + 8, clampI16(row[4] * 100), true);
     dv.setInt16(off + 10, clampI16(row[5] * 1000), true);
@@ -258,8 +261,8 @@ export function encodeSimTickS2C({ t, kf, e, b, dn, fog }) {
   for (let i = 0; i < bLen; i++) {
     const row = b[i];
     dv.setUint8(off + 0, clampU8(row[0]));
-    dv.setInt16(off + 1, clampI16(row[1] * 100), true);
-    dv.setInt16(off + 3, clampI16(row[2] * 100), true);
+    dv.setInt16(off + 1, clampI16(row[1] * POS_XZ_SCALE), true);
+    dv.setInt16(off + 3, clampI16(row[2] * POS_XZ_SCALE), true);
     dv.setInt16(off + 5, clampI16(row[3] * 100), true);
     dv.setInt16(off + 7, clampI16(row[4] * 100), true);
     dv.setInt16(off + 9, clampI16(row[5] * 1000), true);
@@ -272,8 +275,8 @@ export function encodeSimTickS2C({ t, kf, e, b, dn, fog }) {
       ((clampU8(row[10]) & 0x0f) << 4);
     dv.setUint8(off + 15, bFlags);
     dv.setUint8(off + 16, clampU8(row[11]));
-    dv.setInt16(off + 17, clampI16(row[12] * 100), true);
-    dv.setInt16(off + 19, clampI16(row[13] * 100), true);
+    dv.setInt16(off + 17, clampI16(row[12] * POS_XZ_SCALE), true);
+    dv.setInt16(off + 19, clampI16(row[13] * POS_XZ_SCALE), true);
     dv.setUint16(off + 21, clampU16(row[14] * 100), true);
     const mt = Array.isArray(row[16]) ? row[16] : null;
     const mc = mt ? Math.min(32, mt.length) : 0;
@@ -281,8 +284,9 @@ export function encodeSimTickS2C({ t, kf, e, b, dn, fog }) {
     off += 24;
     for (let m = 0; m < mc; m++) {
       const pt = mt[m];
-      dv.setInt16(off + 0, clampI16((pt[0] || 0) * 100), true);
-      dv.setInt16(off + 2, clampI16((pt[1] || 0) * 100), true);
+      const mz = pt.length >= 3 ? pt[2] : pt[1];
+      dv.setInt16(off + 0, clampI16((pt[0] || 0) * POS_XZ_SCALE), true);
+      dv.setInt16(off + 2, clampI16((mz || 0) * POS_XZ_SCALE), true);
       off += 4;
     }
   }
@@ -336,8 +340,8 @@ export function decodeSimTickS2C(
     if (off + 18 > byteLength) break;
     const shortIdx = dv.getUint16(off + 0, true);
     const id = enemyIdByShortIdx ? enemyIdByShortIdx.get(shortIdx) : undefined;
-    const x = dv.getInt16(off + 2, true) / 100;
-    const z = dv.getInt16(off + 4, true) / 100;
+    const x = dv.getInt16(off + 2, true) / POS_XZ_SCALE;
+    const z = dv.getInt16(off + 4, true) / POS_XZ_SCALE;
     const vx = dv.getInt16(off + 6, true) / 100;
     const vz = dv.getInt16(off + 8, true) / 100;
     const yaw = dv.getInt16(off + 10, true) / 1000;
@@ -358,8 +362,8 @@ export function decodeSimTickS2C(
     if (off + 24 > byteLength) break;
     const bossIdx = dv.getUint8(off + 0);
     const id = bossIdByIdx ? bossIdByIdx[bossIdx] : undefined;
-    const x = dv.getInt16(off + 1, true) / 100;
-    const z = dv.getInt16(off + 3, true) / 100;
+    const x = dv.getInt16(off + 1, true) / POS_XZ_SCALE;
+    const z = dv.getInt16(off + 3, true) / POS_XZ_SCALE;
     const vx = dv.getInt16(off + 5, true) / 100;
     const vz = dv.getInt16(off + 7, true) / 100;
     const yaw = dv.getInt16(off + 9, true) / 1000;
@@ -371,8 +375,8 @@ export function decodeSimTickS2C(
     const hurt = (bFlags & 4) !== 0 ? 1 : 0;
     const phase = (bFlags >> 4) & 0x0f;
     const skillIdx = dv.getUint8(off + 16);
-    const slamX = dv.getInt16(off + 17, true) / 100;
-    const slamZ = dv.getInt16(off + 19, true) / 100;
+    const slamX = dv.getInt16(off + 17, true) / POS_XZ_SCALE;
+    const slamZ = dv.getInt16(off + 19, true) / POS_XZ_SCALE;
     const rad = dv.getUint16(off + 21, true) / 100;
     const mc = dv.getUint8(off + 23);
     off += 24;
@@ -382,8 +386,9 @@ export function decodeSimTickS2C(
       for (let m = 0; m < mc; m++) {
         if (off + 4 > byteLength) break;
         mireTargets.push([
-          dv.getInt16(off + 0, true) / 100,
-          dv.getInt16(off + 2, true) / 100,
+          dv.getInt16(off + 0, true) / POS_XZ_SCALE,
+          0.14,
+          dv.getInt16(off + 2, true) / POS_XZ_SCALE,
         ]);
         off += 4;
       }

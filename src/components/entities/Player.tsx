@@ -1688,9 +1688,12 @@ export function Player() {
     for (let i = 0; i < store.bosses.length; i++) {
       const b = store.bosses[i];
       if (b.defeated) continue;
+      const arenaSpec = store.bossArenas.find((a) => a.arenaId === b.id);
+      const arenaR = arenaSpec?.radius ?? SHRINE_RADIUS;
+      const wallR = Math.max(arenaR, arenaSpec?.wallRadius ?? SHRINE_WALL_RADIUS);
       const distToArena = Math.hypot(tr.x - b.arenaCenter[0], tr.z - b.arenaCenter[1]);
       if (!b.active) {
-        if (distToArena < SHRINE_RADIUS - 0.8) {
+        if (distToArena < arenaR - 0.8) {
           store.activateBoss(b.id);
           gameRefs.isLockedInBossArena = true;
           gameRefs.lockedBossArenaId = b.id;
@@ -1698,10 +1701,10 @@ export function Player() {
           break;
         }
       } else {
-        if (distToArena <= SHRINE_WALL_RADIUS + 0.5) {
+        if (distToArena <= wallR + 0.5) {
           inActiveBossArenaNow = true;
         }
-        if (!gameRefs.isLockedInBossArena && distToArena <= SHRINE_WALL_RADIUS - 0.9) {
+        if (!gameRefs.isLockedInBossArena && distToArena <= wallR - 0.9) {
           gameRefs.isLockedInBossArena = true;
           gameRefs.lockedBossArenaId = b.id;
         }

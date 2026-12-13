@@ -2,6 +2,13 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.11.1] - 2026-12-13
+
+### Fixed
+- **Data-Driven Boss Room Alignment (`shared/worldRegions.mjs`, `server/roomSim.mjs`, `server/multiplayer.mjs`, `src/data/worldLayout.ts`, `src/components/entities/Boss.tsx`, `src/components/entities/Player.tsx`, `src/store/useGameStore.ts`)**: Unified client and server Boss Arena resolution via `computeBossArenaSpecs()` so Co-op/PvP servers spawn all configured `worldRegions.regions[].bossSpawns` at their exact coordinates and `arenaRadius` (e.g., 16m arenas), synced idle `Boss.tsx` positions after `applyInitialServerSim`, and expanded binary XZ coordinate range in `shared/netBinaryCodec.mjs` from `±327.67m` to `±655.34m` (`2cm` precision, covering full `600m` halfSize maps) while fixing `mireTargets` Z encoding.
+- **Co-op Post-Death Boss/Mob Freeze & Unkillable 1 HP State (`server/roomSim.mjs`, `server/multiplayer.mjs`, `src/store/useGameStore.ts`, `src/components/entities/Boss.tsx`, `src/components/entities/Enemy.tsx`)**: Added per-tick and per-entity error isolation in `RoomSimulation`, clean boss AI/telegraph/dash state reset when all in-arena players fall, dynamic `arenaRadius + 2.8m` isolation checks, boss auto-activation on hit (`HIT_BOSS`), immediate mob unhibernation on hit (`HIT_ENEMY`), Co-op `member.alive` recovery on respawn, and death bypass for optimistic HP grace windows so follow-up players always fight active bosses/mobs that die cleanly at 0 HP.
+- **Guest-Side Multiplayer Teleporting & Jitter (`server/multiplayer.mjs`, `server/roomSim.mjs`, `src/components/canvas/NetworkSync.tsx`, `src/components/entities/RemotePlayers.tsx`, `src/components/entities/Enemy.tsx`, `src/components/entities/Boss.tsx`)**: Copied immutable binary send buffers (`Buffer.from`) per player to prevent shared scratch-buffer overwrites across multi-player loops, added per-player AOI entry detection (and 3s binary keyframes) so mobs entering a Guest's AOI sync immediately, upgraded active binary `PLAYER_STATE` cadence to 20Hz (`50ms`, 22B = 440 B/s), fixed the 210ms past-to-future discontinuity in `RemotePlayers.tsx` ring-buffer interpolation, and removed double-extrapolation overshoot in `Enemy.tsx` & `Boss.tsx`.
+
 ## [1.11.0] - 2026-12-13
 
 ### Added

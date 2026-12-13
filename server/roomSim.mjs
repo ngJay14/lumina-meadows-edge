@@ -16,7 +16,7 @@ import {
   getActiveWorldRegions,
 } from './db.mjs';
 import { getActiveItemById, getActiveItemCatalog } from './itemAssets.mjs';
-import { computeWorldBridges, sampleRiverPolyline } from '../shared/worldRegions.mjs';
+import { computeBossArenaSpecs, computeWorldBridges, sampleRiverPolyline } from '../shared/worldRegions.mjs';
 import {
   constrainCreatureToHabitat,
   resolveDryShoreLootPosition,
@@ -391,12 +391,15 @@ export class RoomSimulation {
 
     const resumeBossCount =
       resume && Number.isFinite(Number(resume.bossCount)) ? Number(resume.bossCount) : null;
-    this.arenaCenters = getBossArenaCenters(
-      room.players.size,
-      this.halfSize,
-      this.mode,
-      resumeBossCount
-    );
+    this.arenaSpecs = computeBossArenaSpecs(this.worldRegions, {
+      mode: this.mode,
+      playerCount: room.players.size,
+      halfSize: this.halfSize,
+      tutorialMode: false,
+      coopBossCount: getActiveGameConfig().map.coopBossCount,
+      bossCountOverride: resumeBossCount,
+    });
+    this.arenaCenters = this.arenaSpecs.map((a) => a.center);
     this.bosses = this.createInitialBosses();
     if (resume && Array.isArray(resume.defeatedBossIds) && resume.defeatedBossIds.length > 0) {
       const defeatedSet = new Set(resume.defeatedBossIds.map(String));
@@ -414,6 +417,7 @@ export class RoomSimulation {
     this.droppedItems = new Map();
     this.lastSyncedEnemyState = new Map();
     this.lastSyncedBossState = new Map();
+    this.playerAoiEnemies = new Map();
     this.rosterDirty = true;
     this._creatureAssetCache = new Map();
     this._creatureAssetListRef = null;
@@ -444,18 +448,31 @@ export class RoomSimulation {
   }
 
   createInitialBosses() {
-    const count = this.arenaCenters.length;
+    const count = this.arenaSpecs.length;
     const stats = computeScaledBossStats(this.room.players.size, this.diff, Math.min(3, count));
-    return this.arenaCenters.map((center, idx) => {
-      const hpTier = this.mode === 'PVP' ? 1.0 : BOSS_HP_TIER_MULTS[idx] ?? 1.0;
-      const atkTier = this.mode === 'PVP' ? 1.0 : BOSS_ATK_TIER_MULTS[idx] ?? 1.0;
+    return this.arenaSpecs.map((spec, idx) => {
+      const center = spec.center;
+      const hpTier =
+        this.mode === 'PVP'
+          ? 1.0
+          : spec.hpMult ?? BOSS_HP_TIER_MULTS[idx] ?? 1.0;
+      const atkTier =
+        this.mode === 'PVP'
+          ? 1.0
+          : spec.atkMult ?? BOSS_ATK_TIER_MULTS[idx] ?? 1.0;
       const tierMaxHp = Math.max(250, Math.round(stats.maxHp * hpTier));
+      const arenaRadius = Math.max(10, Math.min(34, Number(spec.radius) || SHRINE_RADIUS));
+      const wallRadius = Math.max(arenaRadius, Number(spec.wallRadius) || SHRINE_WALL_RADIUS);
       return {
-        id: `boss-${idx + 1}`,
-        arenaId: `boss-${idx + 1}`,
+        id: spec.arenaId || `boss-${idx + 1}`,
+        arenaId: spec.arenaId || `boss-${idx + 1}`,
         arenaIndex: idx,
         arenaCenter: [center[0], center[1]],
-        name: BOSS_NAMES[idx % BOSS_NAMES.length],
+        arenaRadius,
+        wallRadius,
+        regionId: spec.regionId || undefined,
+        creatureId: spec.creatureId || undefined,
+        name: spec.customName || BOSS_NAMES[idx % BOSS_NAMES.length],
         active: false,
         defeated: false,
         phase: 1,
@@ -476,22 +493,22 @@ export class RoomSimulation {
         skill: 'NONE',
         skillIndex: 0,
         slamTargetX: center[0],
-      slamTargetZ: center[1],
-      mireTargets: [],
-      mireSpitReadyAt: 0,
-      telegraphRadius: 3.6,
-      hurtUntil: 0,
-      burnUntil: 0,
-      burnDps: 6,
-      lastBurnTickAt: 0,
-      summonedMinions: false,
-      cooldownReadyAt: {},
-      activeSkillDef: null,
-      activeSkillSlot: null,
-      activeTelegraphPlan: null,
-      dashState: null,
-      enteredPhases: new Set([1]),
-      recoveryDur: 1.05,
+        slamTargetZ: center[1],
+        mireTargets: [],
+        mireSpitReadyAt: 0,
+        telegraphRadius: 3.6,
+        hurtUntil: 0,
+        burnUntil: 0,
+        burnDps: 6,
+        lastBurnTickAt: 0,
+        summonedMinions: false,
+        cooldownReadyAt: {},
+        activeSkillDef: null,
+        activeSkillSlot: null,
+        activeTelegraphPlan: null,
+        dashState: null,
+        enteredPhases: new Set([1]),
+        recoveryDur: 1.05,
       };
     });
   }
@@ -508,7 +525,9 @@ export class RoomSimulation {
     const minSpacing = Math.max(7.2, Math.min(cellW, cellH) * 0.56);
 
     const isClearOfBosses = (x, z) =>
-      !this.arenaCenters.some(([bx, bz]) => Math.hypot(x - bx, z - bz) < SHRINE_WALL_RADIUS + 4.0);
+      !this.arenaSpecs.some(
+        (a) => Math.hypot(x - a.center[0], z - a.center[1]) < (a.wallRadius || SHRINE_WALL_RADIUS) + 4.0
+      );
 
     const isClearOfSafeZone = (x, z) => {
       if (this.mode === 'PVP') return true;
@@ -646,6 +665,9 @@ export class RoomSimulation {
         arenaId: b.arenaId,
         arenaIndex: b.arenaIndex,
         arenaCenter: b.arenaCenter,
+        arenaRadius: b.arenaRadius,
+        wallRadius: b.wallRadius,
+        creatureId: b.creatureId || undefined,
         name: b.name,
         active: b.active,
         defeated: b.defeated,
@@ -670,7 +692,11 @@ export class RoomSimulation {
     if (this.intervalId) return;
     this.lastTickAt = Date.now();
     this.intervalId = setInterval(() => {
-      this.step();
+      try {
+        this.step();
+      } catch (err) {
+        console.error('[roomSim] tick error:', err);
+      }
     }, SIM_TICK_MS);
     this.intervalId.unref?.();
   }
@@ -748,7 +774,13 @@ export class RoomSimulation {
   findNearestLivingPlayer(
     originX,
     originZ,
-    { enforceArenaIsolation = false, observerInBossArena = false, arenaCenter = null, respectBushStealth = false } = {}
+    {
+      enforceArenaIsolation = false,
+      observerInBossArena = false,
+      arenaCenter = null,
+      arenaRadius = null,
+      respectBushStealth = false,
+    } = {}
   ) {
     let best = null;
     let bestDist = Infinity;
@@ -769,11 +801,16 @@ export class RoomSimulation {
 
       if (enforceArenaIsolation) {
         if (arenaCenter) {
-          const inArena = Math.hypot(px - arenaCenter[0], pz - arenaCenter[1]) <= 14.8;
+          const isoR = arenaRadius ? arenaRadius + 2.8 : SHRINE_WALL_RADIUS;
+          const inArena = Math.hypot(px - arenaCenter[0], pz - arenaCenter[1]) <= isoR;
           if (inArena !== observerInBossArena) continue;
         } else {
           const inAnyActiveArena = this.bosses.some(
-            (b) => b.active && !b.defeated && Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) <= 14.8
+            (b) =>
+              b.active &&
+              !b.defeated &&
+              Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) <=
+                (b.arenaRadius || SHRINE_RADIUS) + 2.8
           );
           if (inAnyActiveArena !== observerInBossArena) continue;
         }
@@ -782,7 +819,7 @@ export class RoomSimulation {
       const d = Math.hypot(px - originX, pz - originZ);
       if (d < bestDist) {
         bestDist = d;
-        best = { id: p.id, x: px, z: pz, dist: d };
+        best = { id: p.id, x: px, z: pz, vx: p.vx || 0, vz: p.vz || 0, dist: d };
       }
     }
     return best;
@@ -909,13 +946,21 @@ export class RoomSimulation {
     const anyBossActive = this.bosses.some((b) => b.active && !b.defeated);
     const tSec = now / 1000;
     for (let i = 0; i < this.enemies.length; i++) {
-      this.stepEnemy(this.enemies[i], dt, now, tSec, anyBossActive);
+      try {
+        this.stepEnemy(this.enemies[i], dt, now, tSec, anyBossActive);
+      } catch (err) {
+        console.error('[roomSim] stepEnemy error:', this.enemies[i]?.id, err);
+      }
     }
     this.resolveEnemySeparation();
 
     // 4. Step All Bosses (20Hz authoritative)
     for (let i = 0; i < this.bosses.length; i++) {
-      this.stepBoss(this.bosses[i], dt, now);
+      try {
+        this.stepBoss(this.bosses[i], dt, now);
+      } catch (err) {
+        console.error('[roomSim] stepBoss error:', this.bosses[i]?.id, err);
+      }
     }
 
     // 5. Broadcast ultra-compact 20Hz SIM_TICK packet!
@@ -1067,14 +1112,16 @@ export class RoomSimulation {
     }
 
     const tpl = ENEMY_TEMPLATES[e.kind] || ENEMY_TEMPLATES.SLIME;
-    const minionArenaCenter = e.isMinion
-      ? (this.bosses.find((b) => b.id === e.arenaId) || this.bosses[0])?.arenaCenter
+    const minionBoss = e.isMinion
+      ? this.bosses.find((b) => b.id === e.arenaId) || this.bosses[0]
       : null;
+    const minionArenaCenter = minionBoss?.arenaCenter || null;
 
     const nearest = this.findNearestLivingPlayer(e.x, e.z, {
       enforceArenaIsolation: e.isMinion ? true : anyBossActive,
       observerInBossArena: Boolean(e.isMinion),
       arenaCenter: minionArenaCenter,
+      arenaRadius: minionBoss?.arenaRadius || null,
       respectBushStealth: true,
     });
 
@@ -1315,23 +1362,25 @@ export class RoomSimulation {
     }
 
     if (e.isMinion && minionArenaCenter) {
+      const mWallR = (minionBoss?.wallRadius || SHRINE_WALL_RADIUS) - 1.1;
       const adx = e.x - minionArenaCenter[0];
       const adz = e.z - minionArenaCenter[1];
       const aDist = Math.hypot(adx, adz);
-      if (aDist > SHRINE_WALL_RADIUS - 1.1 && aDist > 0.001) {
-        e.x = minionArenaCenter[0] + (adx / aDist) * (SHRINE_WALL_RADIUS - 1.1);
-        e.z = minionArenaCenter[1] + (adz / aDist) * (SHRINE_WALL_RADIUS - 1.1);
+      if (aDist > mWallR && aDist > 0.001) {
+        e.x = minionArenaCenter[0] + (adx / aDist) * mWallR;
+        e.z = minionArenaCenter[1] + (adz / aDist) * mWallR;
       }
     } else {
       for (let i = 0; i < this.bosses.length; i++) {
         const b = this.bosses[i];
         if (!b.active || b.defeated) continue;
+        const bWallR = (b.wallRadius || SHRINE_WALL_RADIUS) + 0.6;
         const adx = e.x - b.arenaCenter[0];
         const adz = e.z - b.arenaCenter[1];
         const aDist = Math.hypot(adx, adz);
-        if (aDist < SHRINE_WALL_RADIUS + 0.6 && aDist > 0.001) {
-          e.x = b.arenaCenter[0] + (adx / aDist) * (SHRINE_WALL_RADIUS + 0.6);
-          e.z = b.arenaCenter[1] + (adz / aDist) * (SHRINE_WALL_RADIUS + 0.6);
+        if (aDist < bWallR && aDist > 0.001) {
+          e.x = b.arenaCenter[0] + (adx / aDist) * bWallR;
+          e.z = b.arenaCenter[1] + (adz / aDist) * bWallR;
         }
       }
     }
@@ -1374,14 +1423,16 @@ export class RoomSimulation {
 
   stepBoss(b, dt, now) {
     if (b.defeated) return;
+    const bossArenaRadius = b.arenaRadius || SHRINE_RADIUS;
+    const bossWallRadius = Math.max(bossArenaRadius, b.wallRadius || SHRINE_WALL_RADIUS);
 
     // Auto-activate Boss when ANY living player steps inside its Spirit Shrine!
     if (!b.active) {
       for (const p of this.room.players.values()) {
-        if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD') continue;
+        if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD' || p.isDowned || p.playerState === 'DOWNED') continue;
         const px = typeof p.x === 'number' ? p.x : 0;
         const pz = typeof p.z === 'number' ? p.z : 29;
-        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) < SHRINE_RADIUS - 0.8) {
+        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) < bossArenaRadius - 0.8) {
           this.activateBoss(b.id);
           break;
         }
@@ -1407,6 +1458,7 @@ export class RoomSimulation {
       enforceArenaIsolation: true,
       observerInBossArena: true,
       arenaCenter: b.arenaCenter,
+      arenaRadius: bossArenaRadius,
       respectBushStealth: true,
     });
 
@@ -1415,6 +1467,19 @@ export class RoomSimulation {
       b.vz = damp(b.vz, 0, 8, dt);
       b.state = 'IDLE';
       b.skill = 'NONE';
+      b.aiPhase = 'CHASE';
+      b.timer = 0;
+      b.dashState = null;
+      b.mireTargets = [];
+      if (b.activeTelegraphPlan) {
+        b.activeTelegraphPlan = null;
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'BOSS_TELEGRAPH_CLEAR',
+          payload: { bossId: b.id },
+        });
+      }
       return;
     }
 
@@ -1478,7 +1543,7 @@ export class RoomSimulation {
         if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD' || ds.hitPlayers.has(p.id)) continue;
         const px = typeof p.x === 'number' ? p.x : 0;
         const pz = typeof p.z === 'number' ? p.z : 0;
-        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) > SHRINE_WALL_RADIUS) continue;
+        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) > bossWallRadius + 1.5) continue;
         if (isPointInDashLane(px, pz, ds.startX, ds.startZ, b.x, b.z, ds.halfWidth)) {
           ds.hitPlayers.add(p.id);
           this.cb.broadcastRoom(this.room, {
@@ -1564,7 +1629,7 @@ export class RoomSimulation {
           targetPos: [nearest.x, nearest.z],
           targetVel: [nearest.vx || 0, nearest.vz || 0],
           arenaCenter: b.arenaCenter,
-          arenaRadius: bossAsset?.skills?.defaultArenaRadius || SHRINE_RADIUS,
+          arenaRadius: bossAsset?.skills?.defaultArenaRadius || bossArenaRadius,
           phase: b.phase,
         });
 
@@ -1634,7 +1699,7 @@ export class RoomSimulation {
     const sdx = b.x - b.arenaCenter[0];
     const sdz = b.z - b.arenaCenter[1];
     const sDist = Math.hypot(sdx, sdz);
-    const maxR = SHRINE_RADIUS - 1.5;
+    const maxR = bossArenaRadius - 1.5;
     if (sDist > maxR && sDist > 0.001) {
       b.x = b.arenaCenter[0] + (sdx / sDist) * maxR;
       b.z = b.arenaCenter[1] + (sdz / sDist) * maxR;
@@ -1646,6 +1711,8 @@ export class RoomSimulation {
     const plan = b.activeTelegraphPlan;
     if (!skillDef || !plan) return;
 
+    const bossArenaRadius = b.arenaRadius || SHRINE_RADIUS;
+    const bossWallRadius = Math.max(bossArenaRadius, b.wallRadius || SHRINE_WALL_RADIUS);
     const baseBossAtk = Math.round(24 * (b.atkMult || 1.0) * (phaseAtkMult || 1.0));
     const exec = resolveSkillExecution({
       skillDef,
@@ -1656,7 +1723,7 @@ export class RoomSimulation {
       phase: b.phase,
       speedFactor,
       arenaCenter: b.arenaCenter,
-      arenaRadius: SHRINE_RADIUS,
+      arenaRadius: bossArenaRadius,
       bossName: b.name || 'Boss',
     });
 
@@ -1697,7 +1764,7 @@ export class RoomSimulation {
         if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD') continue;
         const px = typeof p.x === 'number' ? p.x : 0;
         const pz = typeof p.z === 'number' ? p.z : 0;
-        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) > SHRINE_WALL_RADIUS) continue;
+        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) > bossWallRadius + 1.5) continue;
         if (isPointInCone(px, pz, cone.originX, cone.originZ, cone.yaw, cone.radius, cone.angleDeg)) {
           this.cb.broadcastRoom(this.room, {
             type: 'GAME_EVENT',
@@ -1855,6 +1922,8 @@ export class RoomSimulation {
     if (!e || e.state === 'DEAD') return;
     const dmg = Math.max(1, Math.round(Number(damage || 10)));
     const now = Date.now();
+    e._hibernated = false;
+    this.lastSyncedEnemyState.delete(e.id);
     e.hp = Math.max(0, e.hp - dmg);
     e.hurtUntil = now + 160;
     if (e.hp > 0) {
@@ -1950,7 +2019,12 @@ export class RoomSimulation {
 
   applyBossDamage(bossId, damage, isCrit, knockbackDir, attackerId) {
     const b = this.bosses.find((entry) => entry.id === bossId) || this.bosses[0];
-    if (!b || !b.active || b.defeated) return;
+    if (!b || b.defeated) return;
+    // Auto-activate Boss if hit before auto-activation triggered (prevents client optimistic 1 HP softlock!)
+    if (!b.active) {
+      this.activateBoss(b.id);
+    }
+    this.lastSyncedBossState.delete(b.id);
     const dmg = Math.max(1, Math.round(Number(damage || 10)));
     const now = Date.now();
     b.hp = Math.max(0, b.hp - dmg);
@@ -2304,37 +2378,41 @@ export class RoomSimulation {
   }
 
   broadcastSimTick(now, forceKeyframe = false) {
-    const isKeyframe = forceKeyframe || this.tickCount === 1 || this.tickCount % 120 === 0; // Full keyframe every 6s (eliminates 2s GC stutter!)
+    const isKeyframe = forceKeyframe || this.tickCount === 1 || this.tickCount % 60 === 0; // Full keyframe every 3s (binary frames are tiny!)
     const includeRoster = this.tickCount === 1 || this.rosterDirty;
     if (includeRoster) this.rosterDirty = false;
 
     // Ultra-compact enemy tuples: [id, x, z, vx, vz, yaw, stateIdx, hp, maxHp, level, isHurt]
     const useBinary = !includeRoster && typeof this.cb.sendBinaryToPlayer === 'function';
     const eTuples = [];
+    const eAllById = new Map();
     const allowPatrolSync = isKeyframe || (this.tickCount & 1) === 0; // Patrol mobs stream at 10Hz; combat mobs at 20Hz
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (!isKeyframe && e._hibernated && e.state !== 'DEAD') {
-        continue;
-      }
-      const hurt = now < e.hurtUntil ? 1 : 0;
-      if (!allowPatrolSync && e.state === 'PATROL' && !hurt) {
-        continue;
-      }
       const stIdx = ENEMY_STATES.indexOf(e.state);
       const x = r2(e.x);
       const z = r2(e.z);
       const vx = r2(e.vx);
       const vz = r2(e.vz);
       const yaw = r2(e.yaw);
+      const hurt = now < e.hurtUntil ? 1 : 0;
+      const idOrShort = useBinary ? this._ensureEnemyShortIdx(e) : e.id;
+      const tuple = [idOrShort, x, z, vx, vz, yaw, stIdx >= 0 ? stIdx : 1, e.hp, e.maxHp, e.level, hurt];
+      eAllById.set(e.id, tuple);
+
+      if (!isKeyframe && e._hibernated && e.state !== 'DEAD') {
+        continue;
+      }
+      if (!allowPatrolSync && e.state === 'PATROL' && !hurt) {
+        continue;
+      }
 
       const sig = `${x},${z},${vx},${vz},${stIdx},${e.hp},${e.level},${hurt}`;
       if (!isKeyframe && this.lastSyncedEnemyState.get(e.id) === sig) {
         continue;
       }
       this.lastSyncedEnemyState.set(e.id, sig);
-      const idOrShort = useBinary ? this._ensureEnemyShortIdx(e) : e.id;
-      eTuples.push([idOrShort, x, z, vx, vz, yaw, stIdx >= 0 ? stIdx : 1, e.hp, e.maxHp, e.level, hurt]);
+      eTuples.push(tuple);
     }
 
     // Delta-compressed boss tuples: only stream bosses whose state/pos/HP/skill actually changed!
@@ -2414,23 +2492,48 @@ export class RoomSimulation {
       return;
     }
 
-    // Area of Interest (AOI): stream ONLY monsters within 46m (56m on keyframes) of each player!
-    // Combined with Binary ArrayBuffer encoding, cuts 20Hz WebSocket bandwidth by ~85-92%!
+    // Area of Interest (AOI): stream ONLY monsters within 46m (56m on keyframes) of each player,
+    // PLUS immediately include any monster that just entered this player's AOI so Guests never wait 3-6s!
     const AOI_RADIUS_SQ = isKeyframe ? 56 * 56 : 46 * 46;
     for (const p of this.room.players.values()) {
       const px = typeof p.x === 'number' ? p.x : 0;
       const pz = typeof p.z === 'number' ? p.z : 29;
+      let prevAoi = this.playerAoiEnemies.get(p.id);
+      if (!prevAoi) {
+        prevAoi = new Set();
+        this.playerAoiEnemies.set(p.id, prevAoi);
+      }
+      const nextAoi = new Set();
       let filteredEnemies = eTuples;
-      if (p.alive !== false && eTuples.length > 0) {
+      if (p.alive !== false) {
         filteredEnemies = [];
+        const included = new Set();
         for (let i = 0; i < eTuples.length; i++) {
           const row = eTuples[i];
           const dx = row[1] - px;
           const dz = row[2] - pz;
           if (dx * dx + dz * dz <= AOI_RADIUS_SQ) {
             filteredEnemies.push(row);
+            included.add(row[0]);
           }
         }
+        // Per-player AOI entry check: push fresh position immediately when an enemy enters this player's AOI
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
+          const dx = e.x - px;
+          const dz = e.z - pz;
+          if (dx * dx + dz * dz <= AOI_RADIUS_SQ) {
+            nextAoi.add(e.id);
+            if (!prevAoi.has(e.id)) {
+              const row = eAllById.get(e.id);
+              if (row && !included.has(row[0])) {
+                filteredEnemies.push(row);
+                included.add(row[0]);
+              }
+            }
+          }
+        }
+        this.playerAoiEnemies.set(p.id, nextAoi);
       }
       // Skip sending empty non-keyframe packet if nothing in AOI/boss/clock/fog changed
       if (!isKeyframe && filteredEnemies.length === 0 && bTuples.length === 0 && !pkt.dn && !pkt.fog) {

@@ -228,3 +228,30 @@ export function sampleWaterBodyAt(
   cachedPolylines?: [number, number][][]
 ): WaterBodySampleResult;
 export function validateWorldRegionsConfig(config: unknown): { valid: boolean; errors: string[] };
+
+export interface ComputedBossArenaSpec {
+  arenaId: string;
+  index: number;
+  romanNumeral: string;
+  center: [number, number];
+  radius: number;
+  wallRadius: number;
+  regionId?: string;
+  creatureId?: string;
+  customName?: string;
+  hpMult?: number;
+  atkMult?: number;
+  respawnSec?: number;
+}
+
+export function computeBossArenaSpecs(
+  worldRegions: WorldRegionsConfig | null | undefined,
+  options?: {
+    mode?: string;
+    playerCount?: number;
+    halfSize?: number;
+    tutorialMode?: boolean;
+    coopBossCount?: number;
+    bossCountOverride?: number | null;
+  }
+): ComputedBossArenaSpec[];

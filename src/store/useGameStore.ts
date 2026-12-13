@@ -98,6 +98,7 @@ import {
   OPEN_WORLD_BOSS_META,
   PLAYER_SPAWN,
   getActiveWorldHalfSize,
+  setActiveBossArenas,
   setActiveSmokeCloudsForStealth,
   SHRINE_CENTER,
   STEALTH_BREAK_DURATION_MS,
@@ -1985,6 +1986,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
               arenaId: String(nb.arenaId ?? bid),
               arenaIndex: typeof nb.arenaIndex === 'number' ? nb.arenaIndex : idx,
               arenaCenter: [centerArr[0], centerArr[1]],
+              creatureId: typeof nb.creatureId === 'string' ? nb.creatureId : prev.creatureId,
               name: String(nb.name ?? prev.name),
               active: Boolean(nb.active),
               defeated: Boolean(nb.defeated),
@@ -2004,10 +2006,26 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           })
         : current.bosses;
 
+    const rawBossById = new Map(rawBosses.map((nb, idx) => [String(nb.id ?? `boss-${idx + 1}`), nb]));
     const nextArenas = current.bossArenas.map((a) => {
       const matched = nextBosses.find((b) => b.id === a.arenaId);
-      return matched ? { ...a, isAwakened: matched.active, isCleared: matched.defeated } : a;
+      const rawMatched = rawBossById.get(a.arenaId);
+      if (!matched) return a;
+      const srvRad = Number(rawMatched?.arenaRadius);
+      const srvWall = Number(rawMatched?.wallRadius);
+      return {
+        ...a,
+        center: [matched.arenaCenter[0], matched.arenaCenter[1]] as [number, number],
+        radius: Number.isFinite(srvRad) && srvRad >= 10 ? srvRad : a.radius,
+        wallRadius: Number.isFinite(srvWall) && srvWall >= 9 ? srvWall : a.wallRadius,
+        isAwakened: matched.active,
+        isCleared: matched.defeated,
+      };
     });
+
+    if (nextArenas.length > 0) {
+      setActiveBossArenas(nextArenas);
+    }
 
     const normalizedLoot = rawLoot.map((item) => ({ ...item, createdAt: now }));
 
@@ -2139,7 +2157,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const hurt = Number(row[10]) === 1;
         const optHitAt = gameRefs.optimisticEnemyHitAt.get(id);
         const withinOptimisticGrace = optHitAt !== undefined && now - optHitAt < 450;
-        if (withinOptimisticGrace && hp > ce.hp) continue;
+        if (withinOptimisticGrace && hp > 0 && st !== 'DEAD' && hp > ce.hp) continue;
         const ceHurt = now < ce.hurtFlashUntil;
         if (
           ce.hp !== hp ||
@@ -2180,7 +2198,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
         const optBossAt = gameRefs.optimisticBossHitAt.get(bid);
         const withinBossGrace = optBossAt !== undefined && now - optBossAt < 450;
-        const effectiveHp = cb && withinBossGrace && hp > cb.hp ? cb.hp : hp;
+        const effectiveHp =
+          cb && withinBossGrace && hp > 0 && !defeated && hp > cb.hp ? cb.hp : hp;
         const cbHurt = cb ? now < cb.hurtFlashUntil : false;
 
         if (
@@ -2293,7 +2312,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const lv = Number(row[9]);
         const hurt = Number(row[10]) === 1;
         const optHitAt = gameRefs.optimisticEnemyHitAt.get(prev.id);
-        if (optHitAt !== undefined && now - optHitAt < 450 && hp > prev.hp) {
+        if (optHitAt !== undefined && now - optHitAt < 450 && hp > 0 && st !== 'DEAD' && hp > prev.hp) {
           return prev;
         }
         const nextHurtUntil = hurt
@@ -2343,7 +2362,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
         const optBossAt = gameRefs.optimisticBossHitAt.get(bid);
         const finalHp =
-          optBossAt !== undefined && now - optBossAt < 450 && hp > prev.hp ? prev.hp : hp;
+          optBossAt !== undefined && now - optBossAt < 450 && hp > 0 && !defeated && hp > prev.hp
+            ? prev.hp
+            : hp;
         const nextBossHurtUntil = hurt
           ? Math.max(prev.hurtFlashUntil, now + 150)
           : now < prev.hurtFlashUntil

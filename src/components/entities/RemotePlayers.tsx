@@ -161,8 +161,9 @@ const RemoteWarden = memo(function RemoteWarden({
     const prevZ = rp.currentPos.z;
     const netVel = netVelRef.current;
 
-    // Entity Interpolation Ring Buffer (100ms delay absorbs Render ping jitter cleanly without rubber-banding!)
-    const INTERP_DELAY_MS = 100;
+    // Entity Interpolation Ring Buffer (120ms delay = 70ms jitter cushion above 50ms 20Hz packets,
+    // with continuous forward extrapolation from newest snapshot so renderTime never snaps past<->future!)
+    const INTERP_DELAY_MS = 120;
     const renderTime = now - INTERP_DELAY_MS;
     let targetX = rp.targetPos.x;
     let targetY = rp.targetPos.y;
@@ -175,25 +176,39 @@ const RemoteWarden = memo(function RemoteWarden({
     if (count >= 2) {
       const cap = buf.length;
       const oldestIdx = (rp.snapHead - count + 1 + cap) % cap;
-      for (let i = 0; i < count - 1; i++) {
-        const a = buf[(oldestIdx + i) % cap];
-        const b = buf[(oldestIdx + i + 1) % cap];
-        if (renderTime >= a.t && renderTime <= b.t) {
-          const span = Math.max(1, b.t - a.t);
-          const alpha = Math.max(0, Math.min(1, (renderTime - a.t) / span));
-          targetX = a.x + (b.x - a.x) * alpha;
-          targetY = a.y + (b.y - a.y) * alpha;
-          targetZ = a.z + (b.z - a.z) * alpha;
-          interpYaw = a.yaw + shortestAngleDelta(a.yaw, b.yaw) * alpha;
-          usedBuffer = true;
-          break;
+      const newest = buf[rp.snapHead];
+      const oldest = buf[oldestIdx];
+      if (renderTime <= oldest.t) {
+        targetX = oldest.x;
+        targetY = oldest.y;
+        targetZ = oldest.z;
+        interpYaw = oldest.yaw;
+        usedBuffer = true;
+      } else if (renderTime >= newest.t) {
+        // Continuous extrapolation from newest snapshot (zero backward/forward discontinuity!)
+        const extraSec = Math.min(0.1, Math.max(0, (renderTime - newest.t) / 1000));
+        targetX = newest.x + rp.velX * extraSec;
+        targetY = newest.y;
+        targetZ = newest.z + rp.velZ * extraSec;
+        interpYaw = newest.yaw;
+      } else {
+        for (let i = 0; i < count - 1; i++) {
+          const a = buf[(oldestIdx + i) % cap];
+          const b = buf[(oldestIdx + i + 1) % cap];
+          if (renderTime >= a.t && renderTime <= b.t) {
+            const span = Math.max(1, b.t - a.t);
+            const alpha = Math.max(0, Math.min(1, (renderTime - a.t) / span));
+            targetX = a.x + (b.x - a.x) * alpha;
+            targetY = a.y + (b.y - a.y) * alpha;
+            targetZ = a.z + (b.z - a.z) * alpha;
+            interpYaw = a.yaw + shortestAngleDelta(a.yaw, b.yaw) * alpha;
+            usedBuffer = true;
+            break;
+          }
         }
       }
-    }
-
-    if (!usedBuffer) {
-      // Latest snapshot is older than renderTime -> gentle velocity extrapolation (capped at 90ms)
-      const ageSec = Math.min(0.09, Math.max(0, (now - rp.receivedAt) / 1000));
+    } else {
+      const ageSec = Math.min(0.08, Math.max(0, (now - rp.receivedAt) / 1000));
       targetX = rp.targetPos.x + rp.velX * ageSec;
       targetY = rp.targetPos.y;
       targetZ = rp.targetPos.z + rp.velZ * ageSec;
@@ -201,16 +216,16 @@ const RemoteWarden = memo(function RemoteWarden({
 
     const errDx = targetX - rp.currentPos.x;
     const errDz = targetZ - rp.currentPos.z;
-    if (errDx * errDx + errDz * errDz > 30.25) {
+    if (errDx * errDx + errDz * errDz > 64) {
       rp.currentPos.set(targetX, targetY, targetZ);
       netVel.set(rp.velX, rp.velZ);
     } else {
-      const dampLambda = usedBuffer ? 20 : 15;
+      const dampLambda = usedBuffer ? 16 : 13;
       rp.currentPos.x = THREE.MathUtils.damp(rp.currentPos.x, targetX, dampLambda, dt);
-      rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, targetY, 18, dt);
+      rp.currentPos.y = THREE.MathUtils.damp(rp.currentPos.y, targetY, 16, dt);
       rp.currentPos.z = THREE.MathUtils.damp(rp.currentPos.z, targetZ, dampLambda, dt);
-      netVel.x = THREE.MathUtils.damp(netVel.x, rp.velX, 18, dt);
-      netVel.y = THREE.MathUtils.damp(netVel.y, rp.velZ, 18, dt);
+      netVel.x = THREE.MathUtils.damp(netVel.x, rp.velX, 15, dt);
+      netVel.y = THREE.MathUtils.damp(netVel.y, rp.velZ, 15, dt);
     }
 
     // Smoothly track currentYaw so Spectator POV camera glides smoothly behind the player

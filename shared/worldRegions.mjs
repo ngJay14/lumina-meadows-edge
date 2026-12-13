@@ -1716,3 +1716,139 @@ export function validateWorldRegionsConfig(config) {
   }
   return { valid: errors.length === 0, errors };
 }
+
+const BOSS_ARENA_ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+const DEFAULT_SHRINE_RADIUS = 12.0;
+const DEFAULT_SHRINE_WALL_RADIUS = 15.2;
+
+/**
+ * Shared deterministic Boss Arena placement resolver used identically by
+ * Client (`src/data/worldLayout.ts`) and Server (`server/roomSim.mjs`, `server/multiplayer.mjs`).
+ *
+ * Priority order (Open World SOLO / COOP):
+ * 1. Explicit data-driven `worldRegions.regions[].bossSpawns` (up to 12)
+ * 2. Regions with `hasBossArena: true` (offset `[centerX + 26, centerZ - 22]`)
+ * 3. Legacy geometric 1-5 arena layout (also used for PvP & Tutorial)
+ */
+export function computeBossArenaSpecs(
+  worldRegions,
+  {
+    mode = 'COOP',
+    playerCount = 1,
+    halfSize = 108,
+    tutorialMode = false,
+    coopBossCount = 5,
+    bossCountOverride = null,
+  } = {}
+) {
+  const clampedPlayers = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
+  const count = tutorialMode
+    ? 1
+    : mode === 'PVP'
+    ? clampedPlayers >= 5
+      ? 3
+      : clampedPlayers >= 3
+      ? 2
+      : 1
+    : Math.max(1, Math.min(5, Math.round(bossCountOverride || coopBossCount || 5)));
+
+  const maxEdge = Math.max(20, halfSize - 18.5);
+  const regions = Array.isArray(worldRegions?.regions) ? worldRegions.regions : [];
+
+  // 1. Data-driven Boss Spawns from Region Boss Rules (Open World SOLO/COOP)
+  if (!tutorialMode && mode !== 'PVP') {
+    const explicitArenas = [];
+    for (let ri = 0; ri < regions.length; ri++) {
+      const r = regions[ri];
+      if (!r || !r.enabled) continue;
+      if (Array.isArray(r.bossSpawns) && r.bossSpawns.length > 0) {
+        for (let bi = 0; bi < r.bossSpawns.length; bi++) {
+          const bs = r.bossSpawns[bi];
+          if (!bs || !bs.enabled) continue;
+          const idx = explicitArenas.length;
+          const rawX = Number(bs.arenaX);
+          const rawZ = Number(bs.arenaZ);
+          const bx = Math.max(-maxEdge, Math.min(maxEdge, Number((Number.isFinite(rawX) ? rawX : 0).toFixed(1))));
+          const bz = Math.max(-maxEdge, Math.min(maxEdge, Number((Number.isFinite(rawZ) ? rawZ : 0).toFixed(1))));
+          const rad = Math.max(10, Math.min(34, Number(bs.arenaRadius) || DEFAULT_SHRINE_RADIUS));
+          explicitArenas.push({
+            arenaId: `boss-${idx + 1}`,
+            index: idx,
+            romanNumeral: BOSS_ARENA_ROMAN_NUMERALS[idx] ?? String(idx + 1),
+            center: [bx, bz],
+            radius: rad,
+            wallRadius: Math.max(rad - 1.0, 9.0),
+            regionId: r.id,
+            creatureId: bs.creatureId || undefined,
+            customName: bs.customNameOverride?.vi || bs.customNameOverride?.en || undefined,
+            hpMult: Number.isFinite(Number(bs.hpMult)) ? Number(bs.hpMult) : undefined,
+            atkMult: Number.isFinite(Number(bs.atkMult)) ? Number(bs.atkMult) : undefined,
+            respawnSec: Number.isFinite(Number(bs.respawnSec)) ? Number(bs.respawnSec) : undefined,
+          });
+        }
+      }
+    }
+    if (explicitArenas.length > 0) {
+      return explicitArenas.slice(0, 12);
+    }
+  }
+
+  // 2. Legacy region-level `hasBossArena` or geometric 1-5 layout
+  let centers;
+  const bossRegions =
+    !tutorialMode && mode !== 'PVP'
+      ? regions.filter((r) => r && r.enabled && r.hasBossArena)
+      : [];
+
+  if (bossRegions.length > 0 && count > 1) {
+    centers = bossRegions.slice(0, Math.min(5, count)).map((r) => {
+      const bx = Math.max(-maxEdge, Math.min(maxEdge, Math.round((r.centerX || 0) + 26)));
+      const bz = Math.max(-maxEdge, Math.min(maxEdge, Math.round((r.centerZ || 0) - 22)));
+      return [bx, bz];
+    });
+  } else if (count === 1) {
+    const northZ = tutorialMode
+      ? -27.5
+      : -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.56)));
+    centers = [[0, Number(northZ.toFixed(1))]];
+  } else if (count === 2) {
+    const cx = Math.min(maxEdge - 2, Math.max(21, Math.round(halfSize * 0.44)));
+    const cz = -Math.min(maxEdge - 1, Math.max(22, Math.round(halfSize * 0.46)));
+    centers = [
+      [-cx, cz],
+      [cx, cz],
+    ];
+  } else if (count === 3) {
+    const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
+    const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
+    const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
+    centers = [
+      [0, northZ],
+      [-sideX, southZ],
+      [sideX, southZ],
+    ];
+  } else {
+    const northZ = -Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.48)));
+    const sideX = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.62)));
+    const sideZ = -Math.round(halfSize * 0.16);
+    const southX = Math.min(maxEdge - 4, Math.max(26, Math.round(halfSize * 0.54)));
+    const southZ = Math.min(maxEdge - 2, Math.max(28, Math.round(halfSize * 0.54)));
+    const allFive = [
+      [0, northZ],
+      [-sideX, sideZ],
+      [sideX, sideZ],
+      [-southX, southZ],
+      [southX, southZ],
+    ];
+    centers = allFive.slice(0, Math.min(5, count));
+  }
+
+  return centers.map((center, index) => ({
+    arenaId: `boss-${index + 1}`,
+    index,
+    romanNumeral: BOSS_ARENA_ROMAN_NUMERALS[index] ?? String(index + 1),
+    center,
+    radius: DEFAULT_SHRINE_RADIUS,
+    wallRadius: DEFAULT_SHRINE_WALL_RADIUS,
+  }));
+}

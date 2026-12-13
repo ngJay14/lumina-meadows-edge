@@ -9,6 +9,7 @@ import {
   decodePlayerStateC2S,
   encodePlayerStateS2C,
 } from '../shared/netBinaryCodec.mjs';
+import { computeBossArenaSpecs } from '../shared/worldRegions.mjs';
 import {
   deleteItemInDb,
   getActiveItemCatalog,
@@ -238,30 +239,15 @@ function sanitizeDifficultyConfig(raw) {
   };
 }
 
-function getBossArenaCentersForPlayers(playerCount, halfSize) {
-  const clamped = Math.max(1, Math.min(5, Math.round(playerCount || 1)));
-  const arenaCount = clamped >= 5 ? 3 : clamped >= 3 ? 2 : 1;
-  const maxEdge = Math.max(20, halfSize - 16.5);
-  if (arenaCount === 1) {
-    const northZ = -Math.min(maxEdge - 2, Math.max(27.5, Math.round(halfSize * 0.6)));
-    return [[0, Number(northZ.toFixed(1))]];
-  }
-  if (arenaCount === 2) {
-    const cx = Math.min(maxEdge - 2, Math.max(21, Math.round(halfSize * 0.44)));
-    const cz = -Math.min(maxEdge - 1, Math.max(22, Math.round(halfSize * 0.46)));
-    return [
-      [-cx, cz],
-      [cx, cz],
-    ];
-  }
-  const northZ = -Math.min(maxEdge - 2, Math.round(halfSize * 0.58));
-  const sideX = Math.min(maxEdge - 2, Math.round(halfSize * 0.56));
-  const southZ = Math.min(maxEdge - 4, Math.round(halfSize * 0.3));
-  return [
-    [0, northZ],
-    [-sideX, southZ],
-    [sideX, southZ],
-  ];
+function getBossArenaCentersForPlayers(playerCount, halfSize, roomMode = 'PVP') {
+  const specs = computeBossArenaSpecs(getActiveWorldRegions(), {
+    mode: roomMode,
+    playerCount,
+    halfSize,
+    tutorialMode: false,
+    coopBossCount: getActiveGameConfig().map.coopBossCount,
+  });
+  return specs.map((a) => a.center);
 }
 
 function generateFarPvpSpawns(playerIds, halfSize) {
@@ -708,7 +694,8 @@ export function startMultiplayerServer(port = PORT) {
       }
       return;
     }
-    ws.send(binView, { binary: true });
+    // Copy slice out of shared scratch buffer so subsequent player iterations never mutate queued frames!
+    ws.send(Buffer.from(binView), { binary: true });
   }
 
   // Module-level scratch object for zero-GC binary PLAYER_STATE decoding
@@ -2223,12 +2210,15 @@ export function startMultiplayerServer(port = PORT) {
           member.hp = decoded.hp;
           member.maxHp = decoded.maxHp;
           member.level = decoded.level;
+          if (room.roomMode === 'COOP' && member.hp > 0 && member.playerState !== 'DEAD') {
+            member.alive = true;
+          }
           if (member.level !== prevLv && room.sim) {
             room.sim.syncEnemiesToTotalPlayerLevel();
           }
 
           decoded.alive = member.alive;
-          const outBin = encodePlayerStateS2C(member.shortId ?? 0, decoded);
+          const outBin = Buffer.from(encodePlayerStateS2C(member.shortId ?? 0, decoded));
           const isImportantChange =
             member.hp !== prevHp ||
             member.playerState !== prevState ||
@@ -3233,6 +3223,9 @@ export function startMultiplayerServer(port = PORT) {
           if (typeof msg.hp === 'number') member.hp = msg.hp;
           if (typeof msg.maxHp === 'number') member.maxHp = msg.maxHp;
           if (typeof msg.level === 'number') member.level = msg.level;
+          if (room.roomMode === 'COOP' && member.hp > 0 && member.playerState !== 'DEAD') {
+            member.alive = true;
+          }
           if (member.level !== prevLv && room.sim) {
             room.sim.syncEnemiesToTotalPlayerLevel();
           }
