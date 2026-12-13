@@ -5,7 +5,16 @@ import * as THREE from 'three';
 import { Rarity, WeaponType } from '../../types/game';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { useGameStore } from '../../store/useGameStore';
-import type { PlayerEffectBodyAnim, PlayerEffectPreset } from '../../../shared/mapAssetTypes.mjs';
+import type {
+  AssetAmbientVfxConfig,
+  PlayerEffectBodyAnim,
+  PlayerEffectPreset,
+} from '../../../shared/mapAssetTypes.mjs';
+import {
+  cloneWeaponSceneWithMaterials,
+  disposeClonedWeaponMaterials,
+  loadCachedWeaponGlb,
+} from '../../utils/weaponGlbCache';
 
 const PLAYER_GLB_PATH = '/models/player.glb';
 const BOW_GLB_PATH = '/models/weapon_bow.glb';
@@ -30,7 +39,197 @@ const SHARED_EFFECT_GROUND_RING_GEO = new THREE.RingGeometry(0.62, 0.84, 24);
 const SHARED_EFFECT_HALO_RING_GEO = new THREE.RingGeometry(0.56, 0.68, 24);
 const SHARED_EFFECT_PILLAR_GEO = new THREE.CylinderGeometry(0.52, 0.66, 1.85, 12, 1, true);
 const SHARED_EFFECT_ORB_GEO = new THREE.OctahedronGeometry(0.085, 0);
+const SHARED_WEAPON_VFX_ORB_GEO = new THREE.OctahedronGeometry(0.048, 0);
+const SHARED_WEAPON_VFX_RING_GEO = new THREE.RingGeometry(0.11, 0.165, 18);
+const SHARED_NOCKED_ARROW_SHAFT_GEO = new THREE.CylinderGeometry(0.011, 0.011, 0.72, 6);
+const SHARED_NOCKED_ARROW_TIP_GEO = new THREE.ConeGeometry(0.028, 0.12, 6);
+const SHARED_NOCKED_ARROW_FLETCH_GEO = new THREE.BoxGeometry(0.055, 0.008, 0.11);
 const PLAYER_EFFECT_ORB_SLOTS = [0, 1, 2, 3, 4, 5];
+const WEAPON_VFX_ORB_COUNT = 6;
+
+interface PooledWeaponVfxRig {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  orbs: THREE.Mesh[];
+  orbMats: THREE.MeshBasicMaterial[];
+  ownedMats: THREE.Material[];
+}
+
+function createPooledWeaponVfxRig(name: string): PooledWeaponVfxRig {
+  const group = new THREE.Group();
+  group.name = name;
+  group.visible = false;
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: '#facc15',
+    transparent: true,
+    opacity: 0.45,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const ring = new THREE.Mesh(SHARED_WEAPON_VFX_RING_GEO, ringMat);
+  ring.rotation.set(-Math.PI / 2, 0, 0);
+  ring.position.set(0, 0.45, 0);
+  ring.renderOrder = 6;
+  group.add(ring);
+
+  const orbs: THREE.Mesh[] = [];
+  const orbMats: THREE.MeshBasicMaterial[] = [];
+  const ownedMats: THREE.Material[] = [ringMat];
+
+  for (let i = 0; i < WEAPON_VFX_ORB_COUNT; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#facc15',
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const orb = new THREE.Mesh(SHARED_WEAPON_VFX_ORB_GEO, mat);
+    orb.renderOrder = 7;
+    group.add(orb);
+    orbs.push(orb);
+    orbMats.push(mat);
+    ownedMats.push(mat);
+  }
+
+  return { group, ring, ringMat, orbs, orbMats, ownedMats };
+}
+
+function animateHeldWeaponVfx(
+  rig: PooledWeaponVfxRig,
+  vfx: AssetAmbientVfxConfig | null | undefined,
+  visible: boolean,
+  elapsedTime: number,
+  bladeSpanY: number
+): void {
+  const preset = vfx?.preset ?? 'NONE';
+  if (!visible || preset === 'NONE') {
+    rig.group.visible = false;
+    return;
+  }
+  rig.group.visible = true;
+
+  const intensity = Math.max(0.25, Math.min(2.5, Number(vfx?.intensity) || 1));
+  const speed = Math.max(0.25, Math.min(3.0, Number(vfx?.speed) || 1));
+  const baseRadius = Math.max(0.11, Math.min(0.32, (Number(vfx?.radius) || 0.9) * 0.19));
+  const vt = elapsedTime * speed;
+  const alpha = Math.min(1, 0.78 * intensity);
+  const startY = 0.16;
+
+  if (preset === 'FIRE_EMBERS') {
+    rig.ring.visible = false;
+    for (let i = 0; i < rig.orbs.length; i++) {
+      const orb = rig.orbs[i];
+      const oMat = rig.orbMats[i];
+      const phase = (vt * 1.15 + i * 0.167) % 1;
+      const ang = i * 1.18 + Math.sin(vt * 3.1 + i) * 0.65;
+      const r = baseRadius * (0.45 + phase * 0.55);
+      orb.position.set(Math.cos(ang) * r, startY + phase * bladeSpanY, Math.sin(ang) * r);
+      const os = (1 - phase * 0.5) * 0.88 * Math.min(1.35, intensity);
+      orb.scale.set(os, os * 1.45, os);
+      orb.rotation.set(vt * 2.2, vt * 3.0, 0);
+      oMat.opacity = (1 - phase) * alpha * 0.95;
+    }
+  } else if (preset === 'ARCANE_ORBS') {
+    rig.ring.visible = true;
+    rig.ring.position.set(0, startY + bladeSpanY * 0.45, 0);
+    rig.ring.rotation.set(-Math.PI / 2 + 0.45, vt * 1.6, vt * 2.4);
+    const rs = 0.85 + Math.sin(vt * 2.8) * 0.12;
+    rig.ring.scale.set(rs, rs, 1);
+    rig.ringMat.opacity = alpha * 0.52;
+    for (let i = 0; i < rig.orbs.length; i++) {
+      const orb = rig.orbs[i];
+      const oMat = rig.orbMats[i];
+      const ang = vt * 2.6 + i * ((Math.PI * 2) / WEAPON_VFX_ORB_COUNT);
+      const yNorm = 0.12 + ((i + 0.5) / WEAPON_VFX_ORB_COUNT) * 0.85;
+      const r = baseRadius * 0.95;
+      orb.position.set(
+        Math.cos(ang) * r,
+        startY + yNorm * bladeSpanY + Math.sin(vt * 3.2 + i) * 0.06,
+        Math.sin(ang) * r
+      );
+      const os = 0.86 * Math.min(1.35, intensity);
+      orb.scale.set(os, os, os);
+      orb.rotation.set(vt * 2.4, vt * 3.4, 0);
+      oMat.opacity = alpha * 0.9;
+    }
+  } else if (preset === 'WIND_SWIRL') {
+    rig.ring.visible = true;
+    rig.ring.position.set(0, startY + bladeSpanY * (0.35 + 0.25 * Math.sin(vt * 3.5)), 0);
+    rig.ring.rotation.set(-Math.PI / 2 + 0.3, 0.18, vt * 5.2);
+    rig.ring.scale.set(0.95, 0.95, 1);
+    rig.ringMat.opacity = alpha * 0.55;
+    for (let i = 0; i < rig.orbs.length; i++) {
+      const orb = rig.orbs[i];
+      const oMat = rig.orbMats[i];
+      const phase = (vt * 0.95 + i / WEAPON_VFX_ORB_COUNT) % 1;
+      const ang = vt * 5.0 + i * ((Math.PI * 2) / WEAPON_VFX_ORB_COUNT);
+      const r = baseRadius * (0.75 + Math.sin(vt * 2.4 + i) * 0.2);
+      orb.position.set(Math.cos(ang) * r, startY + phase * bladeSpanY, Math.sin(ang) * r);
+      const os = 0.78 * Math.min(1.3, intensity);
+      orb.scale.set(os * 0.65, os * 0.65, os * 1.7);
+      orb.rotation.set(0, -ang, 0);
+      oMat.opacity = Math.sin(phase * Math.PI) * alpha * 0.88;
+    }
+  } else if (preset === 'HEAL_MOTES') {
+    rig.ring.visible = true;
+    const rise = (vt * 0.7) % 1;
+    rig.ring.position.set(0, startY + rise * bladeSpanY, 0);
+    rig.ring.rotation.set(-Math.PI / 2, 0, vt * 1.8);
+    const rs = 0.9 - rise * 0.25;
+    rig.ring.scale.set(rs, rs, 1);
+    rig.ringMat.opacity = Math.sin(rise * Math.PI) * alpha * 0.58;
+    for (let i = 0; i < rig.orbs.length; i++) {
+      const orb = rig.orbs[i];
+      const oMat = rig.orbMats[i];
+      const phase = (vt * 0.62 + i / WEAPON_VFX_ORB_COUNT) % 1;
+      const ang = vt * 1.5 + i * ((Math.PI * 2) / WEAPON_VFX_ORB_COUNT);
+      const r = baseRadius * (0.8 - phase * 0.25);
+      orb.position.set(Math.cos(ang) * r, startY + phase * bladeSpanY, Math.sin(ang) * r);
+      const os = (0.7 + Math.sin(phase * Math.PI) * 0.45) * Math.min(1.3, intensity);
+      orb.scale.set(os, os, os);
+      orb.rotation.set(vt * 2, vt * 2.6, 0);
+      oMat.opacity = Math.sin(phase * Math.PI) * alpha * 0.9;
+    }
+  } else if (preset === 'TOXIC_SPORES') {
+    rig.ring.visible = false;
+    for (let i = 0; i < rig.orbs.length; i++) {
+      const orb = rig.orbs[i];
+      const oMat = rig.orbMats[i];
+      const phase = (vt * 0.68 + i / WEAPON_VFX_ORB_COUNT) % 1;
+      const ang = vt * 0.85 + i * 1.1;
+      const r = baseRadius * (0.55 + (i % 3) * 0.22);
+      orb.position.set(Math.cos(ang) * r, startY + phase * bladeSpanY, Math.sin(ang) * r);
+      const os = Math.sin(phase * Math.PI) * 0.9 * Math.min(1.3, intensity);
+      orb.scale.set(os, os, os);
+      oMat.opacity = Math.sin(phase * Math.PI) * alpha * 0.82;
+    }
+  } else {
+    // GOLDEN_SPARKLE
+    rig.ring.visible = true;
+    rig.ring.position.set(0, startY + bladeSpanY * 0.3, 0);
+    rig.ring.rotation.set(-Math.PI / 2, 0, vt * 1.5);
+    const rs = 0.82 + Math.sin(vt * 3.5) * 0.1;
+    rig.ring.scale.set(rs, rs, 1);
+    rig.ringMat.opacity = alpha * 0.36;
+    for (let i = 0; i < rig.orbs.length; i++) {
+      const orb = rig.orbs[i];
+      const oMat = rig.orbMats[i];
+      const phase = (vt * 0.82 + i / WEAPON_VFX_ORB_COUNT) % 1;
+      const ang = vt * 1.5 + i * ((Math.PI * 2) / WEAPON_VFX_ORB_COUNT);
+      const r = baseRadius * (0.65 + Math.sin(i * 1.9) * 0.25);
+      const twinkle = 0.5 + 0.5 * Math.sin(vt * 9.0 + i * 2.1);
+      orb.position.set(Math.cos(ang) * r, startY + phase * bladeSpanY, Math.sin(ang) * r);
+      const os = (0.58 + twinkle * 0.6) * Math.min(1.3, intensity);
+      orb.scale.set(os, os, os);
+      orb.rotation.set(vt * 3, vt * 4, 0);
+      oMat.opacity = Math.sin(phase * Math.PI) * (0.55 + twinkle * 0.45) * alpha;
+    }
+  }
+}
 
 export type ProceduralAnimState = 'IDLE' | 'RUN' | 'ATTACK' | 'DODGE' | 'DEAD';
 
@@ -46,10 +245,15 @@ export interface WardenAnimInput {
   attackProgress: number;
   comboStep: number;
   usingBow: boolean;
+  /** 0..1 smooth bow-draw tension while aiming/holding bow */
+  bowDrawProgress?: number;
+  /** 0..1 post-release bow recoil progress */
+  bowReleaseProgress?: number;
   /** 0..1 progress across active Dodge Roll (0 -> 2π) */
   dodgeProgress: number;
   hurtFlash: boolean;
   isStealthed: boolean;
+  isSprinting?: boolean;
   isSwimming?: boolean;
   isSpawnProtected?: boolean;
   isDowned?: boolean;
@@ -69,8 +273,16 @@ export interface WardenModelProps {
   meleeColor: string;
   meleeType: WeaponType;
   meleeRarity: Rarity;
+  meleeUnarmed?: boolean;
+  meleeModelUrl?: string | null;
+  meleeScale?: number;
+  meleeAmbientVfx?: AssetAmbientVfxConfig | null;
   bowColor: string;
   bowRarity?: Rarity;
+  bowUnarmed?: boolean;
+  bowModelUrl?: string | null;
+  bowScale?: number;
+  bowAmbientVfx?: AssetAmbientVfxConfig | null;
   castShadows?: boolean;
   animInputRef: React.MutableRefObject<WardenAnimInput>;
 }
@@ -114,8 +326,16 @@ export function WardenModel({
   meleeColor,
   meleeType,
   meleeRarity,
+  meleeUnarmed = false,
+  meleeModelUrl = null,
+  meleeScale = 1.0,
+  meleeAmbientVfx = null,
   bowColor,
   bowRarity = 'COMMON',
+  bowUnarmed: _bowUnarmed = false,
+  bowModelUrl = null,
+  bowScale = 1.0,
+  bowAmbientVfx = null,
   castShadows = true,
   animInputRef,
 }: WardenModelProps) {
@@ -152,6 +372,18 @@ export function WardenModel({
   const effectOrbRefs = useRef<(THREE.Mesh | null)[]>([]);
   const effectOrbMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
   const lastEffectColorHexRef = useRef('#34d399');
+
+  // Dynamic custom held weapon state (refs so useFrame never allocates or triggers React re-renders)
+  const hasCustomMeleeRef = useRef(false);
+  const customMeleeStdMatsRef = useRef<THREE.MeshStandardMaterial[]>([]);
+  const customMeleeMeshesRef = useRef<THREE.Mesh[]>([]);
+  const hasCustomBowRef = useRef(false);
+  const customBowStdMatsRef = useRef<THREE.MeshStandardMaterial[]>([]);
+  const customBowMeshesRef = useRef<THREE.Mesh[]>([]);
+  const meleeVfxRef = useRef<AssetAmbientVfxConfig | null>(meleeAmbientVfx ?? null);
+  const bowVfxRef = useRef<AssetAmbientVfxConfig | null>(bowAmbientVfx ?? null);
+  meleeVfxRef.current = meleeAmbientVfx ?? null;
+  bowVfxRef.current = bowAmbientVfx ?? null;
 
   // Clone articulated player.glb + bow + torch, locate exact joint nodes:
   // PlayerRoot -> Body (Head, Arm_L -> Torch, Arm_R -> Weapon/Bow), Leg_L, Leg_R
@@ -215,18 +447,74 @@ export function WardenModel({
       if (legR && legR.parent !== body) body.attach(legR);
     }
 
-    // Attach optional bow mesh directly to Arm_R at Weapon's palm grip position so it follows arm aim
+    // Attach custom melee weapon holder at Weapon's palm grip position (standalone weapon GLBs are Y-up -> rotate X +90° to match player.glb's +Z blade axis)
+    const customMeleeHolder = new THREE.Group();
+    customMeleeHolder.name = 'CustomMeleeHolder';
+    if (weapon) {
+      customMeleeHolder.position.copy(weapon.position);
+    } else {
+      customMeleeHolder.position.set(-0.04, -0.46, 0.02);
+    }
+    customMeleeHolder.rotation.set(Math.PI / 2, 0, 0);
+    customMeleeHolder.visible = false;
+
+    const customMeleeModelRoot = new THREE.Group();
+    customMeleeModelRoot.name = 'CustomMeleeModelRoot';
+    customMeleeHolder.add(customMeleeModelRoot);
+
+    const meleeVfxRig = createPooledWeaponVfxRig('MeleeAmbientVfxRig');
+    customMeleeHolder.add(meleeVfxRig.group);
+
+    if (armR) {
+      armR.add(customMeleeHolder);
+    }
+
+    // Attach bow holder to left arm (Arm_L) for authentic right-handed archer stance:
+    // Arm_L extends forward holding bow upright; Arm_R draws bowstring + nocked arrow back to cheek!
     const bowHolder = new THREE.Group();
     bowHolder.name = 'BowHolder';
-    if (weapon) {
-      bowHolder.position.copy(weapon.position);
-    } else {
-      bowHolder.position.set(-0.04, -0.46, 0.02);
-    }
+    bowHolder.position.set(0.04, -0.46, 0.04);
     bowHolder.rotation.set(Math.PI / 2, 0, 0);
     bowHolder.visible = false;
     bowHolder.add(b.clone);
-    if (armR) {
+
+    const customBowModelRoot = new THREE.Group();
+    customBowModelRoot.name = 'CustomBowModelRoot';
+    customBowModelRoot.visible = false;
+    bowHolder.add(customBowModelRoot);
+
+    // Pooled nocked arrow visible during bow draw (zero per-frame allocations!)
+    const nockedArrowGroup = new THREE.Group();
+    nockedArrowGroup.name = 'NockedArrowGroup';
+    nockedArrowGroup.visible = false;
+    const arrowShaftMat = new THREE.MeshStandardMaterial({ color: '#d6b48c', roughness: 0.7 });
+    const arrowShaft = new THREE.Mesh(SHARED_NOCKED_ARROW_SHAFT_GEO, arrowShaftMat);
+    arrowShaft.rotation.x = Math.PI / 2;
+    arrowShaft.position.set(0, 0, 0.08);
+    nockedArrowGroup.add(arrowShaft);
+    const arrowTipMat = new THREE.MeshStandardMaterial({
+      color: '#e0f2fe',
+      emissive: '#a855f7',
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+      metalness: 0.5,
+    });
+    const arrowTip = new THREE.Mesh(SHARED_NOCKED_ARROW_TIP_GEO, arrowTipMat);
+    arrowTip.rotation.x = Math.PI / 2;
+    arrowTip.position.set(0, 0, 0.48);
+    nockedArrowGroup.add(arrowTip);
+    const arrowFletchMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 });
+    const arrowFletch = new THREE.Mesh(SHARED_NOCKED_ARROW_FLETCH_GEO, arrowFletchMat);
+    arrowFletch.position.set(0, 0, -0.22);
+    nockedArrowGroup.add(arrowFletch);
+    bowHolder.add(nockedArrowGroup);
+
+    const bowVfxRig = createPooledWeaponVfxRig('BowAmbientVfxRig');
+    bowHolder.add(bowVfxRig.group);
+
+    if (armL) {
+      armL.add(bowHolder);
+    } else if (armR) {
       armR.add(bowHolder);
     }
 
@@ -260,9 +548,17 @@ export function WardenModel({
       armL,
       armR,
       weapon,
+      customMeleeHolder,
+      customMeleeModelRoot,
+      meleeVfxRig,
       legL,
       legR,
       bowHolder,
+      defaultBowMesh: b.clone,
+      customBowModelRoot,
+      nockedArrowGroup,
+      arrowTipMat,
+      bowVfxRig,
       torchHolder,
       torchFlame,
       bodyBaseY,
@@ -271,7 +567,16 @@ export function WardenModel({
       bowWoodMats,
       allStdMats,
       allMeshes,
-      ownedMats: [...p.materials, ...b.materials, ...tc.materials],
+      ownedMats: [
+        ...p.materials,
+        ...b.materials,
+        ...tc.materials,
+        arrowShaftMat,
+        arrowTipMat,
+        arrowFletchMat,
+        ...meleeVfxRig.ownedMats,
+        ...bowVfxRig.ownedMats,
+      ],
     };
   }, [playerScene, bowScene, torchScene, castShadows]);
 
@@ -282,7 +587,7 @@ export function WardenModel({
     }
   }, [cloakColor, rig.cloakMats]);
 
-  // Apply equipped melee weapon color, glow & Greatsword size directly onto GLB's "Weapon" node
+  // Apply equipped melee weapon color, glow & Greatsword size directly onto fallback GLB's "Weapon" node
   useEffect(() => {
     const isLegendary = meleeRarity === 'LEGENDARY';
     for (const m of rig.swordBladeMats) {
@@ -299,6 +604,135 @@ export function WardenModel({
     }
   }, [meleeColor, meleeType, meleeRarity, rig.swordBladeMats, rig.weapon]);
 
+  // Load & mount data-driven 3D melee weapon GLB (replaces legacy embedded player.glb sword while preserving fallback)
+  useEffect(() => {
+    const root = rig.customMeleeModelRoot;
+    let alive = true;
+    let ownedMats: THREE.Material[] = [];
+
+    const clearCurrent = () => {
+      while (root.children.length > 0) {
+        root.remove(root.children[0]);
+      }
+      disposeClonedWeaponMaterials(ownedMats);
+      ownedMats = [];
+      hasCustomMeleeRef.current = false;
+      customMeleeStdMatsRef.current = [];
+      customMeleeMeshesRef.current = [];
+    };
+
+    clearCurrent();
+
+    const trimmedUrl = meleeModelUrl?.trim() || '';
+    if (!trimmedUrl) {
+      return () => {
+        alive = false;
+        clearCurrent();
+      };
+    }
+
+    const safeScale = Math.max(0.35, Math.min(2.5, Number(meleeScale) || 1.0));
+    loadCachedWeaponGlb(trimmedUrl)
+      .then((srcScene) => {
+        if (!alive) return;
+        const cloned = cloneWeaponSceneWithMaterials(srcScene, {
+          castShadows,
+          transparent: true,
+        });
+        cloned.clone.scale.setScalar(safeScale);
+        ownedMats = cloned.materials;
+        customMeleeStdMatsRef.current = cloned.stdMaterials;
+        customMeleeMeshesRef.current = cloned.meshes;
+        root.add(cloned.clone);
+        hasCustomMeleeRef.current = true;
+      })
+      .catch(() => {
+        if (!alive) return;
+        hasCustomMeleeRef.current = false;
+      });
+
+    return () => {
+      alive = false;
+      clearCurrent();
+    };
+  }, [meleeModelUrl, meleeScale, castShadows, rig.customMeleeModelRoot]);
+
+  // Load & mount data-driven 3D bow GLB inside BowHolder (falls back to weapon_bow.glb)
+  useEffect(() => {
+    const root = rig.customBowModelRoot;
+    let alive = true;
+    let ownedMats: THREE.Material[] = [];
+
+    const clearCurrent = () => {
+      while (root.children.length > 0) {
+        root.remove(root.children[0]);
+      }
+      disposeClonedWeaponMaterials(ownedMats);
+      ownedMats = [];
+      hasCustomBowRef.current = false;
+      customBowStdMatsRef.current = [];
+      customBowMeshesRef.current = [];
+      root.visible = false;
+      rig.defaultBowMesh.visible = true;
+    };
+
+    clearCurrent();
+
+    const trimmedUrl = bowModelUrl?.trim() || '';
+    if (!trimmedUrl || trimmedUrl === BOW_GLB_PATH) {
+      return () => {
+        alive = false;
+        clearCurrent();
+      };
+    }
+
+    const safeScale = Math.max(0.35, Math.min(2.5, Number(bowScale) || 1.0));
+    loadCachedWeaponGlb(trimmedUrl)
+      .then((srcScene) => {
+        if (!alive) return;
+        const cloned = cloneWeaponSceneWithMaterials(srcScene, {
+          castShadows,
+          transparent: true,
+        });
+        cloned.clone.scale.setScalar(safeScale);
+        ownedMats = cloned.materials;
+        customBowStdMatsRef.current = cloned.stdMaterials;
+        customBowMeshesRef.current = cloned.meshes;
+        root.add(cloned.clone);
+        root.visible = true;
+        rig.defaultBowMesh.visible = false;
+        hasCustomBowRef.current = true;
+      })
+      .catch(() => {
+        if (!alive) return;
+        hasCustomBowRef.current = false;
+        root.visible = false;
+        rig.defaultBowMesh.visible = true;
+      });
+
+    return () => {
+      alive = false;
+      clearCurrent();
+    };
+  }, [bowModelUrl, bowScale, castShadows, rig.customBowModelRoot, rig.defaultBowMesh]);
+
+  // Sync innate weapon ambient VFX colors whenever equipped weapon VFX config changes
+  useEffect(() => {
+    const c = meleeAmbientVfx?.color || meleeColor || '#facc15';
+    rig.meleeVfxRig.ringMat.color.set(c);
+    for (let i = 0; i < rig.meleeVfxRig.orbMats.length; i++) {
+      rig.meleeVfxRig.orbMats[i].color.set(c);
+    }
+  }, [meleeAmbientVfx?.color, meleeColor, rig.meleeVfxRig]);
+
+  useEffect(() => {
+    const c = bowAmbientVfx?.color || bowColor || '#a855f7';
+    rig.bowVfxRig.ringMat.color.set(c);
+    for (let i = 0; i < rig.bowVfxRig.orbMats.length; i++) {
+      rig.bowVfxRig.orbMats[i].color.set(c);
+    }
+  }, [bowAmbientVfx?.color, bowColor, rig.bowVfxRig]);
+
   // Apply equipped bow tint & Epic glow
   useEffect(() => {
     const isEpic = bowRarity === 'EPIC';
@@ -307,7 +741,8 @@ export function WardenModel({
       m.emissive.set(isEpic ? '#a855f7' : '#000000');
       m.emissiveIntensity = isEpic ? 0.85 : 0;
     }
-  }, [bowColor, bowRarity, rig.bowWoodMats]);
+    rig.arrowTipMat.emissive.set(isEpic ? '#c084fc' : bowColor || '#38bdf8');
+  }, [bowColor, bowRarity, rig.bowWoodMats, rig.arrowTipMat]);
 
   // Cleanup owned materials on unmount
   useEffect(() => {
@@ -323,16 +758,37 @@ export function WardenModel({
     const t = state.clock.elapsedTime;
     const input = animInputRef.current;
 
-    const { body, head, armL, armR, weapon, legL, legR, bowHolder, bodyBaseY } = rig;
+    const { body, head, armL, armR, weapon, customMeleeHolder, legL, legR, bowHolder, bodyBaseY } = rig;
 
     const isSwimming = Boolean(input.isSwimming) && input.state !== 'DEAD';
 
-    // Toggle sword vs bow visibility on Arm_R (completely hidden while swimming!)
-    if (weapon) weapon.visible = !input.usingBow && !isSwimming;
+    // Toggle sword (custom GLB or legacy fallback) vs bow visibility on Arm_R (completely hidden while swimming!)
+    const showMelee = !meleeUnarmed && !input.usingBow && !isSwimming;
+    const useCustomMelee = hasCustomMeleeRef.current;
+    if (weapon) weapon.visible = showMelee && !useCustomMelee;
+    customMeleeHolder.visible = showMelee;
+    rig.customMeleeModelRoot.visible = showMelee && useCustomMelee;
     bowHolder.visible = input.usingBow && !isSwimming;
     if (shadowDiscRef.current) {
       shadowDiscRef.current.visible = !isSwimming;
     }
+
+    // Animate innate blade/bow ambient VFX (zero allocations; hidden while stealthed, swimming, or dead!)
+    const canShowWeaponVfx = input.state !== 'DEAD' && !isSwimming && !Boolean(input.isStealthed);
+    animateHeldWeaponVfx(
+      rig.meleeVfxRig,
+      meleeVfxRef.current,
+      showMelee && canShowWeaponVfx,
+      t,
+      meleeType === 'GREATSWORD' ? 1.2 : 0.95
+    );
+    animateHeldWeaponVfx(
+      rig.bowVfxRig,
+      bowVfxRef.current,
+      bowHolder.visible && canShowWeaponVfx,
+      t,
+      0.85
+    );
 
     // Normalize Body.rotation.x right when exiting Dodge Roll so it settles cleanly back to 0 without unwinding
     if (wasDodgingRef.current && input.state !== 'DODGE' && body) {
@@ -404,10 +860,12 @@ export function WardenModel({
       if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -0.18, 10, dt);
       if (armL) {
         armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, 0, 10, dt);
+        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0, 10, dt);
         armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.35, 10, dt);
       }
       if (armR) {
         armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, 0, 10, dt);
+        armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, 0, 10, dt);
         armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.35, 10, dt);
       }
     } else if (isSwimming) {
@@ -433,10 +891,12 @@ export function WardenModel({
         }
         if (armL) {
           armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.25 + Math.sin(st) * 0.85, 14, dt);
+          armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0, 12, dt);
           armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.58 + Math.cos(st) * 0.34, 14, dt);
         }
         if (armR) {
           armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -1.25 - Math.sin(st) * 0.85, 14, dt);
+          armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, 0, 12, dt);
           armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.58 + Math.cos(st) * 0.34, 14, dt);
         }
         if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, 0.35 + Math.sin(st * 1.8) * 0.42, 14, dt);
@@ -461,10 +921,12 @@ export function WardenModel({
         }
         if (armL) {
           armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -0.32 + Math.sin(st) * 0.25, 10, dt);
+          armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0, 10, dt);
           armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.65 + Math.cos(st) * 0.22, 10, dt);
         }
         if (armR) {
           armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -0.32 - Math.sin(st) * 0.25, 10, dt);
+          armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, 0, 10, dt);
           armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.65 - Math.cos(st) * 0.22, 10, dt);
         }
         if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(st) * 0.24, 10, dt);
@@ -486,98 +948,278 @@ export function WardenModel({
       }
       if (armL) {
         armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -0.65, 20, dt);
+        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0, 18, dt);
         armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.2, 20, dt);
       }
       if (armR) {
         armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -0.65, 20, dt);
+        armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, 0, 18, dt);
         armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.2, 20, dt);
       }
       if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, -0.58, 22, dt);
       if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -0.42, 22, dt);
-      if (head) head.rotation.x = THREE.MathUtils.damp(head.rotation.x, 0.35, 20, dt);
+      if (head) {
+        head.rotation.x = THREE.MathUtils.damp(head.rotation.x, 0.35, 20, dt);
+        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0, 18, dt);
+      }
     } else if (input.state === 'ATTACK') {
-      // 3. Attack: fast smooth Arm_R swing (-1.5 -> +1.2 rad) + Body.rotation.y slash twist
+      // 3. Attack: authentic archer bow-draw/release OR 3-phase weighted melee combo choreography
       if (input.usingBow) {
-        if (armR) {
-          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -1.48, 22, dt);
-          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, 0.08, 18, dt);
-        }
-        if (armL) {
-          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.25, 20, dt);
-          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, -0.18, 18, dt);
-        }
+        const draw = Math.max(0, Math.min(1, input.bowDrawProgress ?? 0));
+        const rel = Math.max(0, Math.min(1, input.bowReleaseProgress ?? 0));
+        const isReleasing = draw <= 0.001 && rel > 0.001;
+        const drawEase = 1 - Math.pow(1 - draw, 2.2);
+        const relEnv = isReleasing ? Math.sin(Math.min(1, rel * 1.4) * Math.PI) : 0;
+        const tensionJitter = draw > 0.85 ? Math.sin(t * 28) * 0.012 : 0;
+
+        // Sideways archer torso twist + head locked forward on target
         if (body) {
-          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.25, 16, dt);
-          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.06, 14, dt);
-          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, 0, 14, dt);
-          body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY, 14, dt);
+          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.62 - relEnv * 0.14, 18, dt);
+          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.05 - drawEase * 0.04, 16, dt);
+          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, -0.04 * drawEase, 16, dt);
+          body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY - 0.03 * drawEase, 16, dt);
+        }
+        if (head) {
+          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, -0.58 + relEnv * 0.1, 22, dt);
+          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.04, 16, dt);
+        }
+        // Arm_L: extended straight forward holding bow upright
+        if (armL) {
+          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.52 + tensionJitter - relEnv * 0.16, 24, dt);
+          armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, -0.54, 22, dt);
+          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, -0.1 + relEnv * 0.08, 20, dt);
+        }
+        // Arm_R: starts near bow riser -> draws smoothly back to cheek -> recoils cleanly on release
+        if (armR) {
+          const targetRX = isReleasing
+            ? -0.95 + relEnv * 0.42
+            : THREE.MathUtils.lerp(-1.46, -1.16, drawEase) + tensionJitter;
+          const targetRY = isReleasing
+            ? -0.68 - relEnv * 0.28
+            : THREE.MathUtils.lerp(0.32, -0.56, drawEase);
+          const targetRZ = isReleasing
+            ? -1.08 - relEnv * 0.25
+            : THREE.MathUtils.lerp(-0.42, -1.12, drawEase);
+          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetRX, 24, dt);
+          armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, targetRY, 22, dt);
+          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, targetRZ, 22, dt);
         }
       } else {
         const p = Math.max(0, Math.min(1, input.attackProgress));
-        // Smooth ease-out curve for crisp sword arc (-1.5 rad -> +1.2 rad)
-        const eased = 1 - Math.pow(1 - p, 2.2);
-        const dir = input.comboStep % 2 === 0 ? -1 : 1;
-        const targetArmRX = THREE.MathUtils.lerp(-1.5, 1.2, eased);
-        const targetArmRZ = dir > 0 ? THREE.MathUtils.lerp(-0.45, 0.35, eased) : THREE.MathUtils.lerp(0.45, -0.35, eased);
-        const targetBodyY = THREE.MathUtils.lerp(0.42 * dir, -0.38 * dir, eased);
+        const isHeavy = !meleeUnarmed && meleeType === 'GREATSWORD';
+        const step = input.comboStep === 2 ? 2 : input.comboStep === 3 ? 3 : 1;
+
+        // 3-phase easing: Wind-up (0..0.22) -> Explosive Strike (0.22..0.58) -> Cushioned Follow-through (0.58..1.0)
+        const windUpT = p < 0.22 ? p / 0.22 : 1;
+        const strikeRaw = p <= 0.22 ? 0 : p < 0.58 ? (p - 0.22) / 0.36 : 1;
+        const strikeT = 1 - Math.pow(1 - strikeRaw, 3.0);
+        const recoverT = p <= 0.58 ? 0 : (p - 0.58) / 0.42;
+        const recoverEase = recoverT * recoverT * (3 - 2 * recoverT);
+
+        let targetArmRX = -0.3;
+        let targetArmRY = 0;
+        let targetArmRZ = -0.15;
+        let targetArmLX = 0.25;
+        let targetArmLY = 0;
+        let targetArmLZ = 0.18;
+        let targetBodyY = 0;
+        let targetBodyX = 0.12;
+        let targetBodyZ = 0;
+        let targetBodyPosY = bodyBaseY;
+
+        if (meleeUnarmed) {
+          // Crisp unarmed boxing combo (left jab / right cross / heavy uppercut)
+          if (step === 1) {
+            targetArmRX = THREE.MathUtils.lerp(0.35, -1.48, strikeT) + recoverEase * 0.55;
+            targetArmRZ = THREE.MathUtils.lerp(-0.28, 0.12, strikeT);
+            targetArmLX = -0.55;
+            targetArmLZ = 0.32;
+            targetBodyY = THREE.MathUtils.lerp(0.38, -0.44, strikeT) * (1 - recoverEase * 0.4);
+            targetBodyX = 0.12 + strikeT * 0.1;
+          } else if (step === 2) {
+            targetArmLX = THREE.MathUtils.lerp(0.35, -1.52, strikeT) + recoverEase * 0.55;
+            targetArmLZ = THREE.MathUtils.lerp(0.28, -0.12, strikeT);
+            targetArmRX = -0.52;
+            targetArmRZ = -0.3;
+            targetBodyY = THREE.MathUtils.lerp(-0.4, 0.46, strikeT) * (1 - recoverEase * 0.4);
+            targetBodyX = 0.14 + strikeT * 0.1;
+          } else {
+            targetArmRX = THREE.MathUtils.lerp(0.65, -2.1, strikeT) + recoverEase * 0.8;
+            targetArmRZ = THREE.MathUtils.lerp(-0.35, 0.22, strikeT);
+            targetArmLX = 0.45;
+            targetBodyY = THREE.MathUtils.lerp(0.5, -0.52, strikeT);
+            targetBodyX = THREE.MathUtils.lerp(0.22, -0.06, strikeT);
+            targetBodyPosY = bodyBaseY + Math.sin(strikeT * Math.PI) * 0.08;
+          }
+        } else if (step === 1) {
+          // Combo 1: Right-to-Left Diagonal Forehand Slash
+          const w = isHeavy ? 1.18 : 1.0;
+          const windRX = -1.32 * w;
+          const windRY = 0.42;
+          const windRZ = -0.96 * w;
+          const endRX = -0.32;
+          const endRY = -0.82;
+          const endRZ = 0.72;
+          targetArmRX =
+            p < 0.22
+              ? THREE.MathUtils.lerp(-0.35, windRX, windUpT)
+              : THREE.MathUtils.lerp(windRX, endRX, strikeT) + recoverEase * 0.18;
+          targetArmRY =
+            p < 0.22
+              ? THREE.MathUtils.lerp(0, windRY, windUpT)
+              : THREE.MathUtils.lerp(windRY, endRY, strikeT) * (1 - recoverEase * 0.35);
+          targetArmRZ =
+            p < 0.22
+              ? THREE.MathUtils.lerp(-0.18, windRZ, windUpT)
+              : THREE.MathUtils.lerp(windRZ, endRZ, strikeT) * (1 - recoverEase * 0.25);
+
+          targetBodyY =
+            p < 0.22
+              ? THREE.MathUtils.lerp(0, 0.52 * w, windUpT)
+              : THREE.MathUtils.lerp(0.52 * w, -0.50 * w, strikeT) * (1 - recoverEase * 0.35);
+          targetBodyX = THREE.MathUtils.lerp(0.06, 0.22, strikeT) * (1 - recoverEase * 0.4);
+          targetBodyZ = THREE.MathUtils.lerp(-0.08, 0.09, strikeT);
+          targetBodyPosY = bodyBaseY - 0.04 * strikeT;
+          // Left arm counter-balance (or two-handed hilt support for Greatsword)
+          targetArmLX = isHeavy ? THREE.MathUtils.lerp(-0.95, -0.55, strikeT) : THREE.MathUtils.lerp(-0.25, 0.58, strikeT);
+          targetArmLY = isHeavy ? -0.45 : 0;
+          targetArmLZ = isHeavy ? -0.48 : 0.34;
+        } else if (step === 2) {
+          // Combo 2: Left-to-Right Reverse Backhand Sweep (flows directly out of Combo 1!)
+          const w = isHeavy ? 1.15 : 1.0;
+          const windRX = -0.55;
+          const windRY = -0.85;
+          const windRZ = 0.82 * w;
+          const endRX = -1.18;
+          const endRY = 0.65;
+          const endRZ = -0.94 * w;
+          targetArmRX =
+            p < 0.22
+              ? THREE.MathUtils.lerp(-0.32, windRX, windUpT)
+              : THREE.MathUtils.lerp(windRX, endRX, strikeT) + recoverEase * 0.32;
+          targetArmRY =
+            p < 0.22
+              ? THREE.MathUtils.lerp(-0.65, windRY, windUpT)
+              : THREE.MathUtils.lerp(windRY, endRY, strikeT) * (1 - recoverEase * 0.35);
+          targetArmRZ =
+            p < 0.22
+              ? THREE.MathUtils.lerp(0.55, windRZ, windUpT)
+              : THREE.MathUtils.lerp(windRZ, endRZ, strikeT) * (1 - recoverEase * 0.25);
+
+          targetBodyY =
+            p < 0.22
+              ? THREE.MathUtils.lerp(-0.42, -0.54 * w, windUpT)
+              : THREE.MathUtils.lerp(-0.54 * w, 0.54 * w, strikeT) * (1 - recoverEase * 0.35);
+          targetBodyX = THREE.MathUtils.lerp(0.18, 0.10, strikeT);
+          targetBodyZ = THREE.MathUtils.lerp(0.08, -0.09, strikeT);
+          targetBodyPosY = bodyBaseY - 0.03 * Math.sin(strikeT * Math.PI);
+          targetArmLX = isHeavy ? THREE.MathUtils.lerp(-0.6, -1.02, strikeT) : THREE.MathUtils.lerp(0.45, -0.35, strikeT);
+          targetArmLY = isHeavy ? -0.35 : 0;
+          targetArmLZ = isHeavy ? -0.38 : 0.42;
+        } else {
+          // Combo 3: Heavy Overhead Cleave Finisher with Full Torso Commitment
+          const w = isHeavy ? 1.12 : 1.0;
+          const windRX = -2.42;
+          const endRX = 0.88;
+          targetArmRX =
+            p < 0.26
+              ? THREE.MathUtils.lerp(-0.85, windRX, Math.min(1, p / 0.26))
+              : THREE.MathUtils.lerp(windRX, endRX, strikeT) - recoverEase * 0.35;
+          targetArmRY = THREE.MathUtils.lerp(0.22, -0.26, strikeT);
+          targetArmRZ = THREE.MathUtils.lerp(-0.24, 0.16, strikeT);
+          targetBodyY = THREE.MathUtils.lerp(0.28 * w, -0.34 * w, strikeT) * (1 - recoverEase * 0.45);
+          targetBodyX =
+            p < 0.26
+              ? THREE.MathUtils.lerp(0.08, -0.16, Math.min(1, p / 0.26))
+              : THREE.MathUtils.lerp(-0.16, 0.34 * w, strikeT) * (1 - recoverEase * 0.35);
+          targetBodyPosY =
+            p < 0.26
+              ? bodyBaseY + 0.07 * Math.min(1, p / 0.26)
+              : bodyBaseY + 0.07 * (1 - strikeT) - 0.07 * strikeT + recoverEase * 0.04;
+          targetArmLX = isHeavy
+            ? THREE.MathUtils.lerp(-2.2, 0.55, strikeT)
+            : THREE.MathUtils.lerp(-1.15, 0.72, strikeT);
+          targetArmLY = isHeavy ? -0.32 : 0;
+          targetArmLZ = isHeavy ? -0.32 : 0.38;
+        }
 
         if (armR) {
-          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetArmRX, 28, dt);
-          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, targetArmRZ, 24, dt);
+          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetArmRX, 32, dt);
+          armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, targetArmRY, 28, dt);
+          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, targetArmRZ, 28, dt);
         }
         if (armL) {
-          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, 0.45, 18, dt);
-          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.22, 18, dt);
+          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, targetArmLX, 24, dt);
+          armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, targetArmLY, 22, dt);
+          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, targetArmLZ, 22, dt);
         }
         if (body) {
-          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, targetBodyY, 22, dt);
-          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.16, 18, dt);
-          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, 0, 14, dt);
-          body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY - 0.02, 16, dt);
+          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, targetBodyY, 26, dt);
+          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, targetBodyX, 24, dt);
+          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, targetBodyZ, 20, dt);
+          body.position.y = THREE.MathUtils.damp(body.position.y, targetBodyPosY, 22, dt);
         }
         if (head) {
-          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, -targetBodyY * 0.65, 20, dt);
-          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.06, 16, dt);
+          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, -targetBodyY * 0.72, 24, dt);
+          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -targetBodyX * 0.45, 20, dt);
         }
       }
 
-      // Legs still stride softly if player nudges during attack, otherwise athletic combat stance
+      // Legs stride smoothly if player nudges/strafes during attack, otherwise planted combat stance
       if (input.speedRatio > 0.1) {
         runPhaseRef.current += dt * Math.max(6, input.speedRatio * 12);
         const rt = runPhaseRef.current;
-        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(rt) * 0.45, 14, dt);
-        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -Math.sin(rt) * 0.45, 14, dt);
+        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(rt) * 0.42, 14, dt);
+        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -Math.sin(rt) * 0.42, 14, dt);
+      } else if (input.usingBow) {
+        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, -0.32, 14, dt);
+        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, 0.34, 14, dt);
       } else {
-        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, -0.24, 14, dt);
-        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, 0.26, 14, dt);
+        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, -0.28, 14, dt);
+        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, 0.3, 14, dt);
       }
     } else if (input.state === 'RUN') {
-      // 2. Run: frequency proportional to movement speed (t = elapsedTime * 12 at full run) + smooth stealth crouch
-      const speedMult = Math.max(0.55, Math.min(1.4, input.speedRatio));
+      // 2. Run / Sprint: weapon-aware carry posture (trailing blade / heavy greatsword / natural unarmed)
+      const sprinting = Boolean(input.isSprinting);
+      const speedMult = Math.max(0.55, Math.min(sprinting ? 1.85 : 1.4, input.speedRatio * (sprinting ? 1.25 : 1.0)));
       runPhaseRef.current += dt * (12 * speedMult);
       const rt = runPhaseRef.current;
-      const strideAmp = 0.72 * (1 - 0.16 * sb);
+      const strideAmp = (sprinting ? 0.94 : 0.72) * (1 - 0.16 * sb);
+      const hasSword = !meleeUnarmed;
+      const isHeavy = hasSword && meleeType === 'GREATSWORD';
 
       if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(rt) * strideAmp + effLegLX, 18, dt);
       if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -Math.sin(rt) * strideAmp + effLegRX, 18, dt);
       if (armL) {
         const torchLift = input.torchActive ? -0.58 : -0.16 * sb;
+        const leftSwing = input.torchActive ? 0.22 : (isHeavy ? 0.42 : 0.62) * (1 - 0.2 * sb);
         armL.rotation.x = THREE.MathUtils.damp(
           armL.rotation.x,
-          torchLift - Math.sin(rt) * (input.torchActive ? 0.22 : 0.6 * (1 - 0.2 * sb)) + effArmLX,
+          torchLift - Math.sin(rt) * leftSwing + effArmLX,
           18,
           dt
         );
-        armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.04 - 0.06 * sb + effArmLZ, 12, dt);
+        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0, 14, dt);
+        armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.08 - 0.06 * sb + effArmLZ, 14, dt);
       }
       if (armR) {
+        // When carrying a blade, trail it naturally back-and-outward instead of poking into the ground!
+        const carryBaseX = hasSword
+          ? (isHeavy ? 0.46 : sprinting ? 0.44 : 0.26)
+          : -0.16 * sb;
+        const carrySwing = hasSword
+          ? (isHeavy ? 0.16 : 0.24) * (1 - 0.2 * sb)
+          : 0.6 * (1 - 0.2 * sb);
+        const carryZ = hasSword ? (isHeavy ? -0.34 : -0.24) : -0.04 + 0.06 * sb;
+        const carryY = hasSword ? (isHeavy ? -0.22 : -0.16) : 0;
         armR.rotation.x = THREE.MathUtils.damp(
           armR.rotation.x,
-          -0.16 * sb + Math.sin(rt) * 0.6 * (1 - 0.2 * sb) + effArmRX,
+          carryBaseX + Math.sin(rt) * carrySwing + effArmRX,
           18,
           dt
         );
-        armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.04 + 0.06 * sb + effArmRZ, 12, dt);
+        armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, carryY, 14, dt);
+        armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, carryZ + effArmRZ, 14, dt);
       }
       if (body) {
         body.position.y = THREE.MathUtils.damp(
@@ -586,47 +1228,70 @@ export function WardenModel({
           18,
           dt
         );
-        body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.12 + 0.08 * sb + effBodyRotX, 12, dt);
-        body.rotation.y = THREE.MathUtils.damp(body.rotation.y, Math.sin(rt) * 0.06 + effBodyRotY, 12, dt);
+        body.rotation.x = THREE.MathUtils.damp(body.rotation.x, (sprinting ? 0.18 : 0.12) + 0.08 * sb + effBodyRotX, 12, dt);
+        body.rotation.y = THREE.MathUtils.damp(body.rotation.y, Math.sin(rt) * 0.07 + (hasSword ? 0.08 : 0) + effBodyRotY, 12, dt);
         body.rotation.z = THREE.MathUtils.damp(body.rotation.z, effBodyRotZ, 12, dt);
       }
       if (head) {
         head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.08 - 0.06 * sb, 12, dt);
-        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0, 12, dt);
+        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, hasSword ? -0.06 : 0, 12, dt);
       }
     } else {
-      // 1. Idle: gentle breathing + stable non-accumulating stealth crouch stance
+      // 1. Idle: gentle breathing + weapon-aware combat-ready stance
+      const hasSword = !meleeUnarmed;
+      const isHeavy = hasSword && meleeType === 'GREATSWORD';
       if (body) {
         body.position.y = THREE.MathUtils.damp(
           body.position.y,
-          bodyBaseY - 0.08 * sb + Math.sin(t * 3) * 0.028 + effBodyY,
+          bodyBaseY - 0.08 * sb + Math.sin(t * 2.8) * 0.026 + effBodyY,
           10,
           dt
         );
         body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.16 * sb + effBodyRotX, 12, dt);
-        body.rotation.y = THREE.MathUtils.damp(body.rotation.y, effBodyRotY, 12, dt);
+        body.rotation.y = THREE.MathUtils.damp(body.rotation.y, (hasSword ? 0.12 : 0) + effBodyRotY, 10, dt);
         body.rotation.z = THREE.MathUtils.damp(body.rotation.z, effBodyRotZ, 12, dt);
       }
-      const idleSway = Math.sin(t * 2.4) * 0.05;
+      const idleSway = Math.sin(t * 2.4) * 0.04;
       if (armL) {
-        armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, (input.torchActive ? -0.62 : -0.18 * sb) + effArmLX, 12, dt);
-        armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.05 - 0.06 * sb + idleSway + effArmLZ, 10, dt);
+        armL.rotation.x = THREE.MathUtils.damp(
+          armL.rotation.x,
+          (input.torchActive ? -0.62 : isHeavy ? -0.28 : -0.18 * sb) + effArmLX,
+          12,
+          dt
+        );
+        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, isHeavy && !input.torchActive ? -0.18 : 0, 10, dt);
+        armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.08 - 0.06 * sb + idleSway + effArmLZ, 10, dt);
       }
       if (armR) {
-        armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -0.18 * sb + effArmRX, 12, dt);
-        armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.05 + 0.06 * sb - idleSway + effArmRZ, 10, dt);
+        const idleSwordX = hasSword ? (isHeavy ? 0.14 : -0.24) : -0.18 * sb;
+        const idleSwordZ = hasSword ? (isHeavy ? -0.28 : -0.16) : -0.05 + 0.06 * sb;
+        armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, idleSwordX + Math.sin(t * 2.8) * 0.03 + effArmRX, 12, dt);
+        armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, hasSword ? -0.12 : 0, 10, dt);
+        armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, idleSwordZ - idleSway + effArmRZ, 10, dt);
       }
-      if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, -0.22 * sb + effLegLX, 12, dt);
-      if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, 0.16 * sb + effLegRX, 12, dt);
+      if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, (hasSword ? -0.12 : 0) - 0.22 * sb + effLegLX, 12, dt);
+      if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, (hasSword ? 0.1 : 0) + 0.16 * sb + effLegRX, 12, dt);
       if (head) {
         head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.1 * sb + Math.sin(t * 1.5) * 0.025, 10, dt);
-        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0, 12, dt);
+        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, hasSword ? -0.1 : 0, 12, dt);
       }
     }
 
-    // Torch attachment visibility & Flame flicker animation (zero allocations!)
+    // Nocked arrow pull-back & bow tension flex during bow draw (zero allocations!)
+    const drawProg = Math.max(0, Math.min(1, input.bowDrawProgress ?? 0));
+    const showNockedArrow = bowHolder.visible && drawProg > 0.01;
+    rig.nockedArrowGroup.visible = showNockedArrow;
+    if (showNockedArrow) {
+      const drawEase = 1 - Math.pow(1 - drawProg, 2.0);
+      rig.nockedArrowGroup.position.set(0, 0.02, THREE.MathUtils.lerp(0.06, -0.28, drawEase));
+      bowHolder.scale.set(1 + drawEase * 0.03, 1 - drawEase * 0.04, 1 + drawEase * 0.08);
+    } else if (bowHolder.scale.x !== 1 || bowHolder.scale.y !== 1 || bowHolder.scale.z !== 1) {
+      bowHolder.scale.set(1, 1, 1);
+    }
+
+    // Torch attachment visibility & Flame flicker animation (temporarily tucked while drawing bow!)
     const torchStrength = input.torchActive ? Math.max(0, Math.min(1, input.torchStrength ?? 1)) : 0;
-    rig.torchHolder.visible = torchStrength > 0.01 && input.state !== 'DEAD' && !isSwimming;
+    rig.torchHolder.visible = torchStrength > 0.01 && input.state !== 'DEAD' && !isSwimming && !input.usingBow;
     if (rig.torchHolder.visible && rig.torchFlame) {
       const flickY = 1 + Math.sin(t * 16.5) * 0.16 + Math.cos(t * 25.0) * 0.08;
       const flickXZ = 1 + Math.cos(t * 14.0) * 0.1;
@@ -656,11 +1321,27 @@ export function WardenModel({
     for (let i = 0; i < rig.allStdMats.length; i++) {
       rig.allStdMats[i].opacity = blinkOpacity;
     }
+    const customMeleeMats = customMeleeStdMatsRef.current;
+    for (let i = 0; i < customMeleeMats.length; i++) {
+      customMeleeMats[i].opacity = blinkOpacity;
+    }
+    const customBowMats = customBowStdMatsRef.current;
+    for (let i = 0; i < customBowMats.length; i++) {
+      customBowMats[i].opacity = blinkOpacity;
+    }
 
     // Elevate renderOrder while stealthed so the translucent local character always renders cleanly over faded bushes
     const desiredRenderOrder = sb > 0.05 ? 12 : 0;
     for (let i = 0; i < rig.allMeshes.length; i++) {
       rig.allMeshes[i].renderOrder = desiredRenderOrder;
+    }
+    const customMeleeMeshes = customMeleeMeshesRef.current;
+    for (let i = 0; i < customMeleeMeshes.length; i++) {
+      customMeleeMeshes[i].renderOrder = desiredRenderOrder;
+    }
+    const customBowMeshes = customBowMeshesRef.current;
+    for (let i = 0; i < customBowMeshes.length; i++) {
+      customBowMeshes[i].renderOrder = desiredRenderOrder;
     }
 
     if (stealthRingRef.current && stealthRingMatRef.current) {

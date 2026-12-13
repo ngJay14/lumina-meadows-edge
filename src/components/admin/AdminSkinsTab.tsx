@@ -43,6 +43,7 @@ import {
 } from '../../../shared/mapAssetTypes.mjs';
 import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
 import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
+import { FieldHelpLabel } from './FieldHelpLabel';
 import { getProceduralAnimationsForSkin } from './skinPreviewAnimations';
 
 function formatBytes(bytes: number): string {
@@ -665,10 +666,12 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
             <div className="space-y-3">
               {/* Live Scale / OffsetY / RotationY Controls */}
               <div className="space-y-2.5 bg-stone-950/60 border border-stone-800 rounded-xl p-3">
-                <label className="space-y-1 block">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-stone-300">Tỉ lệ (Scale)</span>
-                    <span className="font-mono font-bold text-amber-300">{scaleInput.toFixed(2)}×</span>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <FieldHelpLabel label="Tỉ lệ (Scale)" helpKey="skinScale" />
+                    </div>
+                    <span className="font-mono text-[11px] font-bold text-amber-300">{scaleInput.toFixed(2)}×</span>
                   </div>
                   <input
                     type="range"
@@ -679,12 +682,14 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
                     onChange={(e) => setScaleInput(Number(e.target.value))}
                     className="w-full accent-amber-400"
                   />
-                </label>
+                </div>
 
-                <label className="space-y-1 block">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-stone-300">Độ cao Y</span>
-                    <span className="font-mono font-bold text-amber-300">{offsetYInput.toFixed(2)}m</span>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <FieldHelpLabel label="Độ cao Y" helpKey="skinOffsetY" />
+                    </div>
+                    <span className="font-mono text-[11px] font-bold text-amber-300">{offsetYInput.toFixed(2)}m</span>
                   </div>
                   <input
                     type="range"
@@ -695,12 +700,14 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
                     onChange={(e) => setOffsetYInput(Number(e.target.value))}
                     className="w-full accent-amber-400"
                   />
-                </label>
+                </div>
 
-                <label className="space-y-1 block">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-stone-300">Xoay hướng Y</span>
-                    <span className="font-mono font-bold text-amber-300">{rotYInput}°</span>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <FieldHelpLabel label="Xoay hướng Y" helpKey="skinRotationY" />
+                    </div>
+                    <span className="font-mono text-[11px] font-bold text-amber-300">{rotYInput}°</span>
                   </div>
                   <input
                     type="range"
@@ -711,7 +718,7 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
                     onChange={(e) => setRotYInput(Number(e.target.value))}
                     className="w-full accent-amber-400"
                   />
-                </label>
+                </div>
 
                 {previewTarget.version && (
                   <div className="flex justify-end pt-2 border-t border-stone-800/80">
@@ -830,6 +837,7 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
               </div>
 
               <div className="space-y-2.5">
+                <FieldHelpLabel label="File model 3D (.glb)" helpKey="skinGlbFile" />
                 <label className="flex items-center justify-center gap-2 px-3 py-3 rounded-xl border border-dashed border-amber-500/50 hover:border-amber-400 bg-stone-900/70 cursor-pointer text-xs font-semibold text-amber-100 transition">
                   <Upload className="w-4 h-4 text-amber-400 shrink-0" />
                   <span className="truncate">
@@ -845,24 +853,30 @@ export function AdminSkinsTab({ pushToast }: AdminSkinsTabProps) {
                   />
                 </label>
 
-                <input
-                  type="text"
-                  value={uploadLabel}
-                  onChange={(e) => setUploadLabel(e.target.value)}
-                  maxLength={60}
-                  placeholder="Tên phiên bản (VD: Skin Noel, Kiếm Lửa...)"
-                  className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
-                />
-
-                <label className="inline-flex items-center gap-2 text-xs text-stone-300 cursor-pointer">
+                <div className="space-y-1">
+                  <FieldHelpLabel label="Tên phiên bản" helpKey="skinVersionLabel" />
                   <input
-                    type="checkbox"
-                    checked={activateOnUpload}
-                    onChange={(e) => setActivateOnUpload(e.target.checked)}
-                    className="rounded accent-amber-400"
+                    type="text"
+                    value={uploadLabel}
+                    onChange={(e) => setUploadLabel(e.target.value)}
+                    maxLength={60}
+                    placeholder="Tên phiên bản (VD: Skin Noel, Kiếm Lửa...)"
+                    className="w-full px-3 py-2 rounded-xl bg-stone-900 border border-stone-700 focus:border-amber-400 focus:outline-none text-xs text-stone-100"
                   />
-                  <span>Áp dụng ngay vào game sau khi upload</span>
-                </label>
+                </div>
+
+                <div className="space-y-1">
+                  <FieldHelpLabel label="Áp dụng ngay vào game sau khi upload" helpKey="skinActivateOnUpload" />
+                  <label className="inline-flex items-center gap-2 text-xs text-stone-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={activateOnUpload}
+                      onChange={(e) => setActivateOnUpload(e.target.checked)}
+                      className="rounded accent-amber-400"
+                    />
+                    <span>Kích hoạt ngay</span>
+                  </label>
+                </div>
 
                 <button
                   type="submit"

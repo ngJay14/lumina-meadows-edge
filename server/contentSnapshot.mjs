@@ -120,6 +120,8 @@ export async function exportContentSnapshot(
     skillDefsRes,
     skinsRes,
     allBlobsMetaRes,
+    currenciesRes,
+    itemsRes,
   ] = await Promise.all([
     pool.query(`SELECT id, config, updated_by FROM game_config WHERE id = 'default' LIMIT 1`),
     pool.query(`SELECT id, config_json, version, updated_by FROM world_map_configs WHERE id = 'default' LIMIT 1`),
@@ -164,6 +166,18 @@ export async function exportContentSnapshot(
        FROM asset_blobs
        ORDER BY sha256 ASC`
     ),
+    pool.query(
+      `SELECT id, slug, is_primary, name_json, description_json,
+              icon_blob_sha256, model_blob_sha256, default_model_path, config_json, is_builtin
+       FROM currency_definitions
+       ORDER BY id ASC`
+    ).catch(() => ({ rows: [] })),
+    pool.query(
+      `SELECT id, slug, item_type, weapon_class, rarity, name_json, description_json,
+              icon_blob_sha256, model_blob_sha256, default_model_path, config_json, is_builtin
+       FROM item_definitions
+       ORDER BY id ASC`
+    ).catch(() => ({ rows: [] })),
   ]);
 
   const gameConfigRow = gameConfigRes.rows[0] || null;
@@ -176,6 +190,14 @@ export async function exportContentSnapshot(
   }
   for (const row of creatureAssetsRes.rows) {
     if (row.blob_sha256) referencedShas.add(String(row.blob_sha256).toLowerCase());
+  }
+  for (const row of currenciesRes.rows) {
+    if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
+    if (row.model_blob_sha256) referencedShas.add(String(row.model_blob_sha256).toLowerCase());
+  }
+  for (const row of itemsRes.rows) {
+    if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
+    if (row.model_blob_sha256) referencedShas.add(String(row.model_blob_sha256).toLowerCase());
   }
   if (worldMapRow?.config_json) {
     collectSha256StringsDeep(worldMapRow.config_json, referencedShas);
@@ -295,6 +317,32 @@ export async function exportContentSnapshot(
       : null,
     blobs: blobsManifest,
     assetSkins: skinsManifest,
+    currencyDefinitions: currenciesRes.rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      isPrimary: Boolean(r.is_primary),
+      nameJson: r.name_json || { vi: '', en: '' },
+      descriptionJson: r.description_json || { vi: '', en: '' },
+      iconBlobSha256: r.icon_blob_sha256 ? String(r.icon_blob_sha256).toLowerCase() : null,
+      modelBlobSha256: r.model_blob_sha256 ? String(r.model_blob_sha256).toLowerCase() : null,
+      defaultModelPath: r.default_model_path || '',
+      configJson: r.config_json || {},
+      isBuiltin: Boolean(r.is_builtin),
+    })),
+    itemDefinitions: itemsRes.rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      itemType: r.item_type || 'CONSUMABLE_HP',
+      weaponClass: r.weapon_class || null,
+      rarity: r.rarity || 'COMMON',
+      nameJson: r.name_json || { vi: '', en: '' },
+      descriptionJson: r.description_json || { vi: '', en: '' },
+      iconBlobSha256: r.icon_blob_sha256 ? String(r.icon_blob_sha256).toLowerCase() : null,
+      modelBlobSha256: r.model_blob_sha256 ? String(r.model_blob_sha256).toLowerCase() : null,
+      defaultModelPath: r.default_model_path || '',
+      configJson: r.config_json || {},
+      isBuiltin: Boolean(r.is_builtin),
+    })),
     mapAssets: mapAssetsRes.rows.map((r) => ({
       id: r.id,
       slug: r.slug,
@@ -851,6 +899,69 @@ export async function applyContentSnapshot(
         ]
       );
       stats.skillDefinitionsUpserted += 1;
+    }
+
+    // 6b. Upsert currency_definitions & item_definitions (if present in snapshot)
+    const currencyDefs = Array.isArray(doc.currencyDefinitions) ? doc.currencyDefinitions : [];
+    for (const c of currencyDefs) {
+      await client.query(
+        `INSERT INTO currency_definitions (
+           id, slug, is_primary, name_json, description_json,
+           icon_blob_sha256, model_blob_sha256, default_model_path, config_json, is_builtin, updated_at
+         )
+         VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9::jsonb,$10,NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           is_primary = EXCLUDED.is_primary,
+           name_json = EXCLUDED.name_json,
+           description_json = EXCLUDED.description_json,
+           icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
+           model_blob_sha256 = EXCLUDED.model_blob_sha256,
+           default_model_path = EXCLUDED.default_model_path,
+           config_json = EXCLUDED.config_json,
+           is_builtin = EXCLUDED.is_builtin,
+           updated_at = NOW()`,
+        [
+          c.id, c.slug, Boolean(c.isPrimary),
+          JSON.stringify(c.nameJson || { vi: '', en: '' }),
+          JSON.stringify(c.descriptionJson || { vi: '', en: '' }),
+          c.iconBlobSha256 || null, c.modelBlobSha256 || null,
+          c.defaultModelPath || '', JSON.stringify(c.configJson || {}),
+          Boolean(c.isBuiltin),
+        ]
+      );
+    }
+
+    const itemDefs = Array.isArray(doc.itemDefinitions) ? doc.itemDefinitions : [];
+    for (const it of itemDefs) {
+      await client.query(
+        `INSERT INTO item_definitions (
+           id, slug, item_type, weapon_class, rarity, name_json, description_json,
+           icon_blob_sha256, model_blob_sha256, default_model_path, config_json, is_builtin, updated_at
+         )
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11::jsonb,$12,NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           item_type = EXCLUDED.item_type,
+           weapon_class = EXCLUDED.weapon_class,
+           rarity = EXCLUDED.rarity,
+           name_json = EXCLUDED.name_json,
+           description_json = EXCLUDED.description_json,
+           icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
+           model_blob_sha256 = EXCLUDED.model_blob_sha256,
+           default_model_path = EXCLUDED.default_model_path,
+           config_json = EXCLUDED.config_json,
+           is_builtin = EXCLUDED.is_builtin,
+           updated_at = NOW()`,
+        [
+          it.id, it.slug, it.itemType || 'CONSUMABLE_HP', it.weaponClass || null, it.rarity || 'COMMON',
+          JSON.stringify(it.nameJson || { vi: '', en: '' }),
+          JSON.stringify(it.descriptionJson || { vi: '', en: '' }),
+          it.iconBlobSha256 || null, it.modelBlobSha256 || null,
+          it.defaultModelPath || '', JSON.stringify(it.configJson || {}),
+          Boolean(it.isBuiltin),
+        ]
+      );
     }
 
     // 7. Upsert asset_skin_versions

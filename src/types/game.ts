@@ -31,7 +31,7 @@ export interface BossArena {
 
 export type Rarity = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
 export type WeaponType = 'SWORD' | 'GREATSWORD' | 'BOW';
-export type ItemType = 'WEAPON' | 'POTION' | 'EMBER';
+export type ItemType = 'WEAPON' | 'POTION' | 'EMBER' | 'MANA_STONE' | 'ITEM' | 'CURRENCY';
 export type PlayerState =
   | 'IDLE'
   | 'MOVE'
@@ -80,8 +80,23 @@ export interface WeaponData {
   critChanceBonus: number; // 0.05 = +5% chí mạng
   range: number; // Tầm đánh (m)
   colorHex: string; // Màu sắc hiển thị trên mesh vũ khí & beam rơi đồ
-  upgradeLevel?: number; // 0..3 (Cường hóa tại Bàn Rèn Cổ)
+  upgradeLevel?: number; // 0..forge.maxLevel (Cường hóa tại Bàn Rèn Cổ)
   baseDamageBonus?: number; // Lưu damageBonus gốc trước cường hóa
+  baseCritChanceBonus?: number; // Lưu critChanceBonus gốc trước cường hóa
+  baseMaxDurability?: number; // Lưu maxDurability gốc trước cường hóa
+  enhanceBonusAtk?: number; // Tổng ATK cộng thêm từ các lần cường hóa thành công
+  enhanceBonusCrit?: number; // Tổng Crit cộng thêm từ cường hóa
+  enhanceBonusDurability?: number; // Tổng Độ bền tối đa cộng thêm từ cường hóa
+  /** Data-driven item definition link, durability & stamina metadata */
+  itemDefId?: string;
+  modelUrl?: string;
+  iconUrl?: string | null;
+  hasDurability?: boolean;
+  currentDurability?: number;
+  maxDurability?: number;
+  durabilityLossPerHit?: number;
+  staminaCostSkill?: number;
+  isUnarmed?: boolean;
 }
 
 export interface DroppedItem {
@@ -90,7 +105,10 @@ export interface DroppedItem {
   spawnOrigin?: [number, number, number];
   type: ItemType;
   weapon?: WeaponData; // Nếu type === 'WEAPON'
-  amount?: number; // Số lượng (nếu là POTION hoặc EMBER)
+  amount?: number; // Số lượng (nếu là POTION, EMBER, MANA_STONE, ITEM, CURRENCY)
+  itemId?: string; // ID trong Kho Item / Ma Thạch
+  modelUrl?: string;
+  colorHex?: string;
   createdAt: number;
 }
 
@@ -105,7 +123,10 @@ export interface PlayerStats {
   moveSpeed: number;
   critChance: number; // Mặc định 0.1 (10%)
   critMultiplier: number; // Mặc định 1.5 (150% sát thương)
-  embers: number; // Tiền tệ / điểm tích lũy
+  embers: number; // Tiền tệ chính (tự động ánh xạ từ embers cũ sang Quang Thạch / Primary Currency)
+  stamina: number;
+  maxStamina: number;
+  isExhausted: boolean;
   potions: number;
   arrows: number;
   maxArrows: number;
@@ -115,6 +136,7 @@ export interface PlayerStats {
   equippedBow: WeaponData;
   inventory: WeaponData[]; // Túi đồ chứa vũ khí nhặt được
   tacticalItems: TacticalItemKind[]; // Tối đa 2 món (Bom Khói / Bẫy Gấu)
+  itemBag: Record<string, number>; // Túi chứa Ma Thạch, Bình Thể Lực, Đá Sửa Độ Bền theo itemId
   perks: PerkId[]; // Thẻ nâng cấp Roguelike đã chọn
 }
 
@@ -148,6 +170,7 @@ export interface EnemyEntity {
   attackRange?: number;
   leashRange?: number;
   respawnSec?: number;
+  habitat?: 'LAND' | 'WATER' | 'AMPHIBIOUS';
 }
 
 export type BossSkill =

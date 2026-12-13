@@ -1,6 +1,6 @@
 {
-  "snapshotHash": "31bc294e580ac019351b2849d23b0b8b8af3b04f2c48e595d9a7ba179da221d3",
-  "exportedAt": "2026-12-10T17:07:12.099Z",
+  "snapshotHash": "433bbbd416feca98ae87ed49ee210ba32414a3af902f5e0f363b29fdcc0d4814",
+  "exportedAt": "2026-12-13T06:07:46.998Z",
   "schemaVersion": 1,
   "includeInactiveSkins": false,
   "gameConfig": {
@@ -27,7 +27,7 @@
         "baseMaxHp": 100,
         "baseAttack": 15,
         "baseDefense": 2,
-        "baseMoveSpeed": 3,
+        "baseMoveSpeed": 5,
         "baseCritChance": 0.1,
         "baseCritMultiplier": 1.5
       },
@@ -52,6 +52,17 @@
         "bossHpPerPlayer": 350,
         "bossAtkPerPlayer": 4
       },
+      "stamina": {
+        "dodgeCost": 25,
+        "maxStamina": 100,
+        "regenPerSec": 10,
+        "regenDelayMs": 900,
+        "exhaustedLockMs": 1600,
+        "sprintSpeedMult": 1.45,
+        "skillCostDefault": 30,
+        "sprintCostPerSec": 20,
+        "minStaminaToSprint": 12
+      },
       "weapons": {
         "meadowBlade": 12,
         "huntersShortbow": 6,
@@ -68,6 +79,14 @@
         "starlightVolleyMs": 10500,
         "multiplayerScaleStep": 0.16
       },
+      "durability": {
+        "enabled": true,
+        "defaultLossPerHit": 1,
+        "unarmedBaseDamage": 5,
+        "unarmedAttackRange": 1.75,
+        "lowDurabilityWarnPct": 25,
+        "unarmedAttackSpeedMult": 1.05
+      },
       "worldTimers": {
         "pvpFogWaitSec": 35,
         "dayDurationSec": 180,
@@ -83,7 +102,7 @@
   },
   "worldMapConfig": {
     "id": "default",
-    "version": 26,
+    "version": 29,
     "configJson": {
       "regions": [
         {
@@ -125,6 +144,60 @@
           },
           "mobHpMult": 1,
           "mobSpawns": [
+            {
+              "id": "mob_builtin_river_serpent_4gu5",
+              "enabled": true,
+              "scaleMax": 1.2,
+              "scaleMin": 0.9,
+              "timeOfDay": "ALL",
+              "creatureId": "builtin_river_serpent",
+              "minSpacing": 15,
+              "eliteChance": 0.08,
+              "fixedPoints": [],
+              "packSizeMax": 2,
+              "packSizeMin": 1,
+              "targetCount": 5,
+              "placementMode": "PROCEDURAL_REGION",
+              "levelMaxOverride": 0,
+              "levelMinOverride": 0,
+              "respawnSecOverride": 0
+            },
+            {
+              "id": "mob_builtin_tide_jelly_4dv0",
+              "enabled": true,
+              "scaleMax": 1.18,
+              "scaleMin": 0.88,
+              "timeOfDay": "ALL",
+              "creatureId": "builtin_tide_jelly",
+              "minSpacing": 15,
+              "eliteChance": 0.08,
+              "fixedPoints": [],
+              "packSizeMax": 2,
+              "packSizeMin": 1,
+              "targetCount": 5,
+              "placementMode": "PROCEDURAL_REGION",
+              "levelMaxOverride": 0,
+              "levelMinOverride": 0,
+              "respawnSecOverride": 0
+            },
+            {
+              "id": "mob_builtin_mire_croc_47yh",
+              "enabled": true,
+              "scaleMax": 1.25,
+              "scaleMin": 0.95,
+              "timeOfDay": "ALL",
+              "creatureId": "builtin_mire_croc",
+              "minSpacing": 15,
+              "eliteChance": 0.08,
+              "fixedPoints": [],
+              "packSizeMax": 2,
+              "packSizeMin": 1,
+              "targetCount": 5,
+              "placementMode": "PROCEDURAL_REGION",
+              "levelMaxOverride": 0,
+              "levelMinOverride": 0,
+              "respawnSecOverride": 0
+            },
             {
               "id": "mob_rule_slime",
               "enabled": true,
@@ -3458,6 +3531,2382 @@
       "file": "skins/d023b832d0e517b5f412cd769c3a6dacfdbe6b05c10bc001be207802ba87e3cb.glb"
     }
   ],
+  "currencyDefinitions": [
+    {
+      "id": "currency_lumina_shard",
+      "slug": "lumina_shard",
+      "isPrimary": true,
+      "nameJson": {
+        "en": "Lumina Shard",
+        "vi": "Quang Thạch"
+      },
+      "descriptionJson": {
+        "en": "Radiant crystal currency across Lumina, exchanged from Mana Stones for gear, items, and forging.",
+        "vi": "Tinh thể ánh sáng lưu thông trong toàn vùng Lumina, đổi từ Ma Thạch để mua sắm và cường hóa."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/currency_lumina_shard.glb",
+      "configJson": {
+        "lore": {
+          "en": "Lumina Shards are pure crystalline remnants left behind when the Great Sun Shrine fractured centuries ago. Unlike wild Mana Stones found inside monsters, these shards have been purified of blight by ancient smiths, radiating a steady golden warmth. Every merchant, blacksmith, and Warden across Lumina recognizes them as the realm’s highest standard of exchange.",
+          "vi": "Quang Thạch là phần tinh khiết còn sót lại sau khi Đại Đền Ánh Sáng nứt vỡ nhiều thế kỷ trước. Khác với Ma Thạch hoang dại ẩn trong cơ thể quái vật, Quang Thạch đã được các thợ rèn cổ thanh lọc hoàn toàn tạp khí, tỏa ra ánh vàng dịu nhẹ và ổn định. Mọi thương nhân, thợ rèn và Người Gác Đền trên khắp vùng đất Lumina đều công nhận nó là thước đo giá trị tối thượng."
+        },
+        "origin": {
+          "en": "Exchanged from Mana Stones at Shops/Forges, looted from Treasure Chests, or earned from Monsters & Bosses.",
+          "vi": "Đổi từ Ma Thạch tại Cửa Hàng / Bàn Rèn, mở Rương Kho Báu hoặc tiêu diệt Quái & Boss."
+        },
+        "symbol": "✦",
+        "element": "LIGHT",
+        "colorHex": "#facc15",
+        "maxStack": 999999,
+        "usageTip": {
+          "en": "Gather Mana Stones from monsters and exchange them at an Ancient Forge to fund weapon upgrades and repair supplies.",
+          "vi": "Hãy gom Ma Thạch rơi từ quái rồi mang về Bàn Rèn Cổ để đổi lấy Quang Thạch, ưu tiên nâng cấp vũ khí chính và mua Đá Mài Cổ."
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.9,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1.1,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.85,
+          "intensity": 1.1
+        },
+        "flavorQuote": {
+          "en": "“When darkness creeps from Meadow’s Edge, a single Lumina Shard keeps an entire caravan warm.”",
+          "vi": "“Khi bóng tối lan tràn từ Rìa Thảo Nguyên, một mảnh Quang Thạch đủ giữ ấm cả một đoàn lữ hành.”"
+        }
+      },
+      "isBuiltin": true
+    }
+  ],
+  "itemDefinitions": [
+    {
+      "id": "hunters-shortbow",
+      "slug": "hunters_shortbow",
+      "itemType": "WEAPON",
+      "weaponClass": "BOW",
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Hunter's Shortbow",
+        "vi": "Cung Thợ Săn"
+      },
+      "descriptionJson": {
+        "en": "Lightweight wooden bow for reliable ranged strikes.",
+        "vi": "Cây cung gỗ nhẹ dễ ngắm bắn từ xa."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/weapon_bow.glb",
+      "configJson": {
+        "lore": {
+          "en": "The trusted companion of hunters along Lumina’s oakwood border. Its compact frame lets archers weave and fire on the move, perfect for pulling lone foes away from a pack.",
+          "vi": "Vũ khí quen thuộc của những thợ săn sống dọc rìa rừng sồi Lumina. Thiết kế gọn nhẹ giúp xạ thủ vừa di chuyển né đòn vừa tung những phát bắn chuẩn xác, đặc biệt hiệu quả để kéo lẻ quái vật khỏi đàn."
+        },
+        "stats": {
+          "range": 14,
+          "weaponArt": "STARLIGHT_VOLLEY",
+          "damageBonus": 6,
+          "hasDurability": true,
+          "maxDurability": 70,
+          "critChanceBonus": 0,
+          "staminaCostSkill": 28,
+          "staminaCostAttack": 0,
+          "durabilityLossPerHit": 5,
+          "lowDurabilityWarnPct": 25,
+          "attackSpeedMultiplier": 1
+        },
+        "origin": {
+          "en": "Starter ranged weapon for every Warden, or purchased at Shops.",
+          "vi": "Trang bị khởi đầu của Người Gác Đền hoặc mua tại Cửa Hàng."
+        },
+        "element": "WIND",
+        "buyPrice": 45,
+        "colorHex": "#a0522d",
+        "maxStack": 1,
+        "usageTip": {
+          "en": "Step back during Boss AoE wind-ups and keep dealing damage with [RMB]. Arrows passively regenerate over time.",
+          "vi": "Giữ khoảng cách với Boss khi Boss sắp tung đòn diện rộng rồi bắn tỉa bằng [RMB]. Mũi tên tự hồi dần theo thời gian."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 18,
+        "stackable": false,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.9,
+          "intensity": 1
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Bent from supple ashwood—when its string sings, prey seldom escapes.”",
+          "vi": "“Cánh cung uốn từ gỗ tần bì dẻo dai, nghe tiếng dây bật là biết con mồi khó thoát.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_arrow_bundle",
+      "slug": "arrow_bundle",
+      "itemType": "AMMO",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Arrow Quiver Refill",
+        "vi": "Hồi Đầy Mũi Tên"
+      },
+      "descriptionJson": {
+        "en": "Refills your arrow quiver to maximum capacity.",
+        "vi": "Bổ sung đầy ống tên cho cung."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_arrow_bundle.glb",
+      "configJson": {
+        "lore": {
+          "en": "A leather-bound bundle crafted by Lumina fletchers for prolonged skirmishes. One quick restock brings your quiver straight back to full.",
+          "vi": "Bó tên bọc da được các thợ làm cung Lumina chuẩn bị sẵn cho những trận phòng thủ dài hơi. Chỉ cần một thao tác nạp nhanh là ống tên lại đầy ắp sẵn sàng khai hỏa."
+        },
+        "stats": {
+          "ammoAmount": 30
+        },
+        "origin": {
+          "en": "Purchased directly at Shops [B].",
+          "vi": "Mua trực tiếp tại Cửa Hàng [B]."
+        },
+        "element": "WIND",
+        "buyPrice": 12,
+        "colorHex": "#facc15",
+        "maxStack": 99,
+        "usageTip": {
+          "en": "Great when firing non-stop with the Starlight Longbow instead of waiting for passive arrow regeneration.",
+          "vi": "Hữu ích khi bạn bắn liên tục bằng Trường Cung Ánh Sao và không muốn chờ mũi tên tự hồi phục."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 4,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.9,
+          "intensity": 1
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Cleanly fletched for true flight, tipped with honed steel.”",
+          "vi": "“Lông vũ cắt chuẩn gió, đầu mũi thép mài sáng loáng.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_bear_trap",
+      "slug": "bear_trap",
+      "itemType": "TACTICAL",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Bear Trap",
+        "vi": "Bẫy Gấu"
+      },
+      "descriptionJson": {
+        "en": "Places a hidden trap that damages and roots enemies [F].",
+        "vi": "Đặt bẫy gây sát thương và trói chân kẻ địch đạp phải [F]."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/bear_trap.glb",
+      "configJson": {
+        "lore": {
+          "en": "Heavy spring-loaded iron jaws forged by frontier trappers to halt charging Blight Wolves. Once triggered, it locks prey in place for an easy finisher.",
+          "vi": "Bộ hàm sắt lò xo rèn dày dặn do thợ săn vùng biên giới chế tạo để cầm chân Sói Ma Hắc Ám. Một khi mục tiêu giẫm trúng, chiếc bẫy khóa cứng bước di chuyển và mở ra cơ hội kết liễu hoàn hảo."
+        },
+        "stats": {
+          "damage": 20,
+          "rootSec": 2.5,
+          "durationSec": 6,
+          "effectRadius": 1.4,
+          "tacticalKind": "BEAR_TRAP"
+        },
+        "origin": {
+          "en": "Purchased at Shops [B] or looted from Tactical Chests.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc mở Rương Chiến Thuật."
+        },
+        "element": "NONE",
+        "buyPrice": 28,
+        "colorHex": "#f87171",
+        "maxStack": 2,
+        "usageTip": {
+          "en": "Set a Bear Trap [F] along a charging enemy’s path, then unload your heaviest bow or greatsword combo.",
+          "vi": "Đặt Bẫy Gấu [F] ngay trên đường lao tới của Sói Ma hoặc đối thủ PvP, sau đó dồn trọn combo cung hoặc đại kiếm."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 12,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.9,
+          "intensity": 1
+        },
+        "cooldownSec": 2,
+        "flavorQuote": {
+          "en": "“The snap of iron jaws ends any reckless charge.”",
+          "vi": "“Tiếng răng sắt khép lại là dấu chấm hết cho kẻ liều lĩnh lao tới.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_enhance_stone_common",
+      "slug": "crude_enhancement_stone",
+      "itemType": "ENHANCE_STONE",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Crude Enhancement Stone",
+        "vi": "Đá Cường Hóa Sơ Cấp"
+      },
+      "descriptionJson": {
+        "en": "Basic forge stone used at an Ancient Forge to upgrade weapons. Standard 1.0× power multiplier, ideal for early upgrades.",
+        "vi": "Nguyên liệu rèn cơ bản dùng tại Bàn Rèn để cường hóa vũ khí. Hiệu quả chuẩn 1.0×, phù hợp cho các cấp cường hóa đầu."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_enhance_stone_common.glb",
+      "configJson": {
+        "lore": {
+          "en": "Amber-rich forge ore quarried near abandoned hearths along Meadow’s Edge, bound in iron bands to hold steady heat while tempering blades and bows.",
+          "vi": "Đá quặng giàu hổ phách lửa khai thác quanh các lò rèn bỏ hoang ở bìa rừng Lumina, được bọc đai sắt để giữ nhiệt năng ổn định khi tôi luyện lưỡi kiếm và cánh cung."
+        },
+        "stats": {
+          "enhancePowerMult": 1,
+          "enhanceProtectLevel": false,
+          "enhanceSuccessBonus": 0,
+          "enhanceMaxTargetLevel": 0
+        },
+        "origin": {
+          "en": "Purchased at Shops [B], looted from Treasure Chests, or dropped by elite monsters.",
+          "vi": "Mua tại Cửa Hàng [B], rơi từ Rương Kho Báu hoặc quái vật tinh anh."
+        },
+        "element": "FIRE",
+        "buyPrice": 15,
+        "colorHex": "#f59e0b",
+        "maxStack": 99,
+        "usageTip": {
+          "en": "Use for safe levels (+1 → +3) to conserve Lumina Shards before switching to higher-tier Enhancement Stones.",
+          "vi": "Dùng cho các cấp an toàn (+1 → +3) để tiết kiệm Quang Thạch trước khi chuyển sang Đá Cường Hóa cao cấp hơn."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 6,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#f59e0b",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.65,
+          "intensity": 0.9
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Every ancient forge fire begins with the humblest hearthstone.”",
+          "vi": "“Tia lửa đầu tiên của lò rèn cổ luôn bắt đầu từ những phiến đá thô mộc nhất.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_enhance_stone_epic",
+      "slug": "runic_enhancement_stone",
+      "itemType": "ENHANCE_STONE",
+      "weaponClass": null,
+      "rarity": "EPIC",
+      "nameJson": {
+        "en": "Runic Enhancement Stone",
+        "vi": "Đá Cường Hóa Cổ Ngữ"
+      },
+      "descriptionJson": {
+        "en": "Violet runic crystal. Grants +20% success rate, 1.30× enhancement power, and PROTECTS upgrade level on failure.",
+        "vi": "Tinh thể cổ ngữ tím rực. Cộng +20% tỉ lệ thành công, 1.30× sức mạnh cường hóa và BẢO VỆ CẤP nếu cường hóa thất bại."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_enhance_stone_epic.glb",
+      "configJson": {
+        "lore": {
+          "en": "Inscribed with twin levitating rune halos around a void-quartz core by elder runesmiths. Even if a high-tier strike fails, the runes absorb the shock so the weapon never loses its level.",
+          "vi": "Khắc hai vòng cổ ngữ lơ lửng quanh lõi thạch anh hư không bởi các thợ rèn Cổ Tự. Dù nhát búa cường hóa có thất bại ở cấp cao, vòng cổ ngữ vẫn hấp thụ chấn động để vũ khí không bị rớt cấp."
+        },
+        "stats": {
+          "enhancePowerMult": 1.3,
+          "enhanceProtectLevel": true,
+          "enhanceSuccessBonus": 0.2,
+          "enhanceMaxTargetLevel": 0
+        },
+        "origin": {
+          "en": "Purchased at Shops [B] for a premium price or dropped by Regional Bosses.",
+          "vi": "Mua tại Cửa Hàng [B] với giá cao hoặc rơi từ Boss Vùng."
+        },
+        "element": "VOID",
+        "buyPrice": 75,
+        "colorHex": "#a855f7",
+        "maxStack": 99,
+        "usageTip": {
+          "en": "Save for high-tier upgrades (+3 → +5) to benefit from +20% success chance and level protection.",
+          "vi": "Ưu tiên dùng cho vũ khí cấp cao (+3 → +5) để tận dụng +20% tỉ lệ thành công và lá chắn bảo vệ cấp."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 32,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#a855f7",
+          "speed": 1.2,
+          "preset": "HEAL_MOTES",
+          "radius": 0.78,
+          "intensity": 1.25
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Ancient runes safeguard a weapon’s spirit even when the forge flame rebels.”",
+          "vi": "“Cổ ngữ phong ấn giữ nguyên linh hồn vũ khí, ngay cả khi ngọn lửa rèn nổi giận.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_enhance_stone_legendary",
+      "slug": "mythic_forge_crystal",
+      "itemType": "ENHANCE_STONE",
+      "weaponClass": null,
+      "rarity": "LEGENDARY",
+      "nameJson": {
+        "en": "Mythic Forge Crystal",
+        "vi": "Tinh Thể Rèn Thần Thoại"
+      },
+      "descriptionJson": {
+        "en": "Supreme solar forge relic. Grants +35% success rate, 1.50× enhancement power, and absolute LEVEL PROTECTION.",
+        "vi": "Báu vật rèn tối thượng mang ánh sáng mặt trời. Cộng +35% tỉ lệ thành công, 1.50× sức mạnh cường hóa và BẢO VỆ CẤP tuyệt đối."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_enhance_stone_legendary.glb",
+      "configJson": {
+        "lore": {
+          "en": "Crystallized from the heart of the ancient Solar Forge and crowned in phoenix-gold plates. Legend tells that every sacred blade of Lumina was tempered with one.",
+          "vi": "Kết tinh từ trái tim của lò rèn Thái Dương cổ đại, bao bọc bởi vương miện giáp vàng phượng hoàng. Truyền thuyết kể rằng mọi thánh kiếm của Lumina đều từng được tôi luyện qua loại tinh thể này."
+        },
+        "stats": {
+          "enhancePowerMult": 1.5,
+          "enhanceProtectLevel": true,
+          "enhanceSuccessBonus": 0.35,
+          "enhanceMaxTargetLevel": 0
+        },
+        "origin": {
+          "en": "Available at Shops [B] or as a rare reward from defeating Bosses.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc phần thưởng hiếm khi hạ gục Boss."
+        },
+        "element": "LIGHT",
+        "buyPrice": 150,
+        "colorHex": "#facc15",
+        "maxStack": 99,
+        "usageTip": {
+          "en": "Reserve for your main Epic/Legendary weapons when pushing +4, +5 and beyond to maximize stat gains.",
+          "vi": "Dành riêng cho vũ khí chủ lực (Sử Thi / Huyền Thoại) khi chinh phục các mốc +4, +5 trở lên để tối đa hóa chỉ số."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 65,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1.35,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.85,
+          "intensity": 1.45
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“One hammer strike upon a Mythic Crystal awakens power dormant for millennia.”",
+          "vi": "“Một nhát búa chạm vào Tinh Thể Thần Thoại đủ đánh thức sức mạnh ngủ yên hàng thiên niên kỷ.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_enhance_stone_rare",
+      "slug": "refined_enhancement_stone",
+      "itemType": "ENHANCE_STONE",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Refined Enhancement Stone",
+        "vi": "Đá Cường Hóa Tinh Luyện"
+      },
+      "descriptionJson": {
+        "en": "Purified azure forge crystal. Grants +10% upgrade success rate and 1.15× enhancement stat gain.",
+        "vi": "Tinh thể rèn xanh lam tinh khiết. Cộng +10% tỉ lệ thành công và tăng 1.15× sức mạnh cường hóa cho vũ khí."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_enhance_stone_rare.glb",
+      "configJson": {
+        "lore": {
+          "en": "Refined from deep riverbed crystal veins and clasped in bright steel. On the forge anvil, its pure resonance reduces fractures and amplifies weapon output.",
+          "vi": "Tinh lọc từ mạch tinh thể sâu dưới lòng sông Lumina rồi nẹp trong khung thép bạc. Khi đặt lên Bàn Rèn, luồng năng lượng tinh khiết giảm thiểu nứt vỡ và tăng mật độ sát thương."
+        },
+        "stats": {
+          "enhancePowerMult": 1.15,
+          "enhanceProtectLevel": false,
+          "enhanceSuccessBonus": 0.1,
+          "enhanceMaxTargetLevel": 0
+        },
+        "origin": {
+          "en": "Purchased at Shops [B] or dropped by Rare Chests and Bosses.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc rơi từ Rương Hiếm và Boss."
+        },
+        "element": "FROST",
+        "buyPrice": 35,
+        "colorHex": "#38bdf8",
+        "maxStack": 99,
+        "usageTip": {
+          "en": "Highly effective from +2 onward to boost both success chance and bonus weapon stats.",
+          "vi": "Rất hiệu quả khi nâng cấp vũ khí từ +2 trở lên để vừa tăng tỉ lệ thành công vừa nhận thêm chỉ số thưởng."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 15,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#38bdf8",
+          "speed": 1.1,
+          "preset": "ARCANE_ORBS",
+          "radius": 0.72,
+          "intensity": 1.05
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Fire shapes the steel, yet azure crystal decides the keenness of its edge.”",
+          "vi": "“Lửa nóng định hình thép, nhưng tinh thể lam mới quyết định độ sắc bén.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_health_potion",
+      "slug": "health_potion",
+      "itemType": "CONSUMABLE_HP",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Health Potion",
+        "vi": "Bình Máu"
+      },
+      "descriptionJson": {
+        "en": "Instantly restores 40% max HP when used [Q].",
+        "vi": "Hồi ngay 40% HP tối đa khi sử dụng [Q]."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_health_potion.glb",
+      "configJson": {
+        "lore": {
+          "en": "A time-tested remedy brewed by Lumina apothecaries from restorative blossoms growing near the Sun Shrine. One swift draught seals wounds and steadies a faltering pulse.",
+          "vi": "Bài thuốc truyền thống của các dược sư làng Lumina, chưng cất từ hoa hồi sinh mọc ven Đền Ánh Sáng. Một ngụm nhỏ cũng đủ khép miệng vết thương và đẩy lùi cơn choáng giữa trận chiến."
+        },
+        "stats": {
+          "healPct": 0.4,
+          "healFlat": 0
+        },
+        "origin": {
+          "en": "Bought at Shops [B], dropped by monsters, or found in Chests.",
+          "vi": "Mua tại Cửa Hàng [B], rơi từ quái vật hoặc mở Rương Kho Báu."
+        },
+        "element": "NATURE",
+        "buyPrice": 20,
+        "colorHex": "#fb7185",
+        "maxStack": 20,
+        "usageTip": {
+          "en": "Press [Q] as soon as HP dips below 50% to avoid getting burst down by Boss slams.",
+          "vi": "Bấm nhanh [Q] ngay khi HP xuống dưới 50% để tránh bị Boss kết liễu bằng đòn diện rộng."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 8,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#4ade80",
+          "speed": 1,
+          "preset": "HEAL_MOTES",
+          "radius": 0.65,
+          "intensity": 0.7
+        },
+        "cooldownSec": 1.5,
+        "flavorQuote": {
+          "en": "“The sweet tang of crimson meadow berries steeped with warm oak sap.”",
+          "vi": "“Vị ngọt thanh của quả mọng đỏ hòa cùng nhựa sồi ấm áp.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_night_torch",
+      "slug": "night_torch",
+      "itemType": "TORCH",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Night Torch",
+        "vi": "Đuốc Soi Đêm"
+      },
+      "descriptionJson": {
+        "en": "Illuminates the darkness for 20 seconds [T].",
+        "vi": "Thắp sáng mở rộng tầm nhìn ban đêm trong 20 giây [T]."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/torch.glb",
+      "configJson": {
+        "lore": {
+          "en": "Wrapped in pine-resin cloth dusted with sun-charcoal, this torch burns steadily even in damp midnight mist, revealing terrain hazards and lurking foes on the minimap.",
+          "vi": "Quấn vải tẩm nhựa thông và bột than nắng, ngọn đuốc cháy bền bỉ ngay cả trong sương ẩm ban đêm. Ánh sáng ấm áp của nó không chỉ soi rõ địa hình mà còn làm lộ diện kẻ thù ẩn nấp trên bản đồ nhỏ."
+        },
+        "stats": {
+          "durationSec": 20,
+          "lightRadius": 14,
+          "lightIntensity": 2.2
+        },
+        "origin": {
+          "en": "Standard field kit or purchased at Shops [B].",
+          "vi": "Trang bị cơ bản hoặc mua tại Cửa Hàng [B]."
+        },
+        "element": "FIRE",
+        "buyPrice": 15,
+        "colorHex": "#fb923c",
+        "maxStack": 5,
+        "usageTip": {
+          "en": "Light a Torch [T] at nightfall or when hunting Blight Wolves to double your minimap detection radius.",
+          "vi": "Thắp Đuốc [T] ngay khi trời chuyển đêm hoặc khi săn Sói Ma Hắc Ám để tăng gấp đôi tầm phát hiện trên bản đồ nhỏ."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 6,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#fb923c",
+          "speed": 1.1,
+          "preset": "FIRE_EMBERS",
+          "radius": 0.6,
+          "intensity": 0.85
+        },
+        "cooldownSec": 1,
+        "flavorQuote": {
+          "en": "“Never step into Lumina’s night without a flame in hand.”",
+          "vi": "“Đừng bước vào bóng đêm Lumina khi không mang theo ngọn lửa trên tay.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_repair_dust",
+      "slug": "lumina_repair_dust",
+      "itemType": "REPAIR_ITEM",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Lumina Repair Dust",
+        "vi": "Bột Quang Thạch"
+      },
+      "descriptionJson": {
+        "en": "Restores 100% Durability to the selected weapon, including Legendaries.",
+        "vi": "Phục hồi 100% Độ Bền cho vũ khí đang chọn, kể cả vũ khí Huyền Thoại."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_repair_dust.glb",
+      "configJson": {
+        "lore": {
+          "en": "Refined from ultra-fine Lumina Shard dust blended with solar amber resin. Sprinkled onto damaged gear, its glowing grains knit steel and arcane core back to 100% perfection.",
+          "vi": "Tinh luyện từ vụn Quang Thạch nguyên chất nghiền siêu mịn trộn cùng nhựa hổ phách. Khi rắc lên vũ khí bị hư tổn nặng, các hạt sáng tự động hàn gắn cấu trúc kim loại và ma năng về trạng thái hoàn hảo 100%."
+        },
+        "stats": {
+          "repairPct": 1,
+          "repairFlat": 0,
+          "targetScope": "ALL_WEAPONS",
+          "targetItemId": "",
+          "usableInInventory": true
+        },
+        "origin": {
+          "en": "Bought at Shops [B] or dropped by Rare Chests and Bosses.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc rơi từ Rương Hiếm / Boss."
+        },
+        "element": "LIGHT",
+        "buyPrice": 65,
+        "colorHex": "#2dd4bf",
+        "maxStack": 10,
+        "usageTip": {
+          "en": "Save Lumina Repair Dust for high-durability Epic and Legendary weapons (135–210 max) to maximize value.",
+          "vi": "Tiết kiệm Bột Quang Thạch cho vũ khí Sử Thi / Huyền Thoại có độ bền tối đa cao (135–210) để đạt hiệu quả tối đa."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 28,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#2dd4bf",
+          "speed": 1.2,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.75,
+          "intensity": 1.1
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Liquid radiance flows into every fracture, restoring a blade as if freshly forged.”",
+          "vi": "“Ánh sáng lỏng len vào từng vết nứt, tái sinh vũ khí như lúc vừa rời lò rèn.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_smoke_bomb",
+      "slug": "smoke_bomb",
+      "itemType": "TACTICAL",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Smoke Bomb",
+        "vi": "Bom Khói"
+      },
+      "descriptionJson": {
+        "en": "Deploys a dense concealment cloud for 6 seconds [F].",
+        "vi": "Tạo màn khói dày che giấu vị trí trong 6 giây [F]."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_smoke_bomb.glb",
+      "configJson": {
+        "lore": {
+          "en": "A clay sphere packed with mist-shroom spores and bog ash. Shattering it releases a blinding cloud that breaks line of sight against monsters and PvP rivals alike.",
+          "vi": "Quả cầu đất nung nhồi bột nấm sương và tro đen từ vùng đầm lầy. Khi đập xuống đất, nó giải phóng đám mây khói đặc quánh làm rối loạn tầm nhìn của quái vật lẫn đối thủ PvP."
+        },
+        "stats": {
+          "damage": 20,
+          "rootSec": 2.5,
+          "durationSec": 6,
+          "effectRadius": 4.5,
+          "tacticalKind": "SMOKE_BOMB"
+        },
+        "origin": {
+          "en": "Purchased at Shops [B] or looted from Tactical Chests.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc nhặt từ Rương Chiến Thuật."
+        },
+        "element": "VOID",
+        "buyPrice": 25,
+        "colorHex": "#a78bfa",
+        "maxStack": 2,
+        "usageTip": {
+          "en": "Drop a Smoke Bomb [F] under heavy pressure to break aggro, drink a potion [Q], or reposition.",
+          "vi": "Ném Bom Khói [F] khi bị truy đuổi gắt gao để cắt đuôi, hồi máu bằng [Q] hoặc đổi góc bắn cung bất ngờ."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 10,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.9,
+          "intensity": 1
+        },
+        "cooldownSec": 2,
+        "flavorQuote": {
+          "en": "“Vanish in a heartbeat, leaving pursuers slashing at empty air.”",
+          "vi": "“Biến mất trong chớp mắt, để lại kẻ săn mồi chém vào hư vô.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_stamina_elixir",
+      "slug": "stamina_elixir",
+      "itemType": "CONSUMABLE_STAMINA",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Forest Herbal Elixir",
+        "vi": "Trà Thảo Mộc Rừng"
+      },
+      "descriptionJson": {
+        "en": "Restores 100% Stamina, clears Exhausted lock, and grants +50% regen for 12s.",
+        "vi": "Hồi 100% Thể Lực, xóa ngay trạng thái Kiệt Sức và tăng +50% hồi thể lực trong 12s."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_stamina_elixir.glb",
+      "configJson": {
+        "lore": {
+          "en": "Steeped from wild mint, meadow ginseng, and Mossy Mana essence. This emerald elixir is the Wardens’ secret brew for shattering exhaustion locks during grueling Boss fights.",
+          "vi": "Ủ từ lá bạc hà cổ, rễ sâm thảo nguyên và tinh chất Ma Thạch Rêu Xanh. Thứ trà xanh ngọc này là bí dược của hội Người Gác Đền, giúp phá bỏ tức thì cảm giác nặng nề khi cạn kiệt thể lực trong trận đấu Boss kéo dài."
+        },
+        "stats": {
+          "clearsExhausted": true,
+          "staminaRestorePct": 1,
+          "staminaRestoreFlat": 0,
+          "staminaRegenBuffSec": 12,
+          "staminaRegenBuffMult": 1.5
+        },
+        "origin": {
+          "en": "Bought at Shops [B] or discovered in Rare Chests.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc tìm thấy trong Rương Hiếm."
+        },
+        "element": "NATURE",
+        "buyPrice": 42,
+        "colorHex": "#06b6d4",
+        "maxStack": 15,
+        "usageTip": {
+          "en": "Save for emergencies: when your stamina bar flashes EXHAUSTED, drink this to immediately regain full dodge mobility!",
+          "vi": "Giữ lại cho những pha nguy cấp: khi thanh Thể Lực nhấp nháy đỏ KIỆT SỨC, uống ngay để lấy lại toàn bộ khả năng lăn né!"
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 18,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#06b6d4",
+          "speed": 1.4,
+          "preset": "WIND_SWIRL",
+          "radius": 0.75,
+          "intensity": 1
+        },
+        "cooldownSec": 3,
+        "flavorQuote": {
+          "en": "“One draught of forest tea rekindles a warrior’s resolve from the brink of collapse.”",
+          "vi": "“Một chén trà rừng đủ đánh thức ý chí chiến binh ngay giữa bờ vực kiệt quệ.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_stamina_tonic",
+      "slug": "stamina_tonic",
+      "itemType": "CONSUMABLE_STAMINA",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Spring Stamina Tonic",
+        "vi": "Nước Suối Tinh Khiết"
+      },
+      "descriptionJson": {
+        "en": "Restores 45 Stamina and grants +30% stamina regen for 8s [C].",
+        "vi": "Hồi ngay 45 Thể Lực và tăng +30% tốc độ hồi thể lực trong 8 giây [C]."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_stamina_tonic.glb",
+      "configJson": {
+        "lore": {
+          "en": "Mineral water filtered through beds of Morning Dew Crystals absorbs gentle wind essence. Long-range scouts carry flasks on their belts to sustain sprints and dodges.",
+          "vi": "Dòng nước khoáng trong vắt chảy qua lớp đá Ma Thạch Sương Mai hấp thụ năng lượng gió nhẹ. Các trinh sát đường dài luôn đeo vài bình bên hông để duy trì nhịp chạy nước rút và lăn né liên tục."
+        },
+        "stats": {
+          "clearsExhausted": false,
+          "staminaRestorePct": 0,
+          "staminaRestoreFlat": 45,
+          "staminaRegenBuffSec": 8,
+          "staminaRegenBuffMult": 1.3
+        },
+        "origin": {
+          "en": "Purchased at Shops [B] or looted from Meadow creatures.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc nhặt từ quái vùng Đồng Cỏ."
+        },
+        "element": "WIND",
+        "buyPrice": 18,
+        "colorHex": "#38bdf8",
+        "maxStack": 20,
+        "usageTip": {
+          "en": "Drink [C] right before chaining Dodge + Weapon Art [R] to stay clear of Exhaustion.",
+          "vi": "Uống [C] ngay trước khi tung chuỗi Né + Tuyệt Kỹ [R] để không bao giờ rơi vào trạng thái Kiệt Sức."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 7,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#38bdf8",
+          "speed": 1.2,
+          "preset": "WIND_SWIRL",
+          "radius": 0.65,
+          "intensity": 0.8
+        },
+        "cooldownSec": 2,
+        "flavorQuote": {
+          "en": "“Drawn from aquifers beneath the Wind Shrine—makes every stride feel weightless.”",
+          "vi": "“Múc từ mạch ngầm dưới chân Đền Gió, uống vào nhẹ bẫng đôi chân.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "item_whetstone",
+      "slug": "ancient_whetstone",
+      "itemType": "REPAIR_ITEM",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Ancient Whetstone",
+        "vi": "Đá Mài Cổ"
+      },
+      "descriptionJson": {
+        "en": "Restores +40 Durability to any weapon right from your Inventory.",
+        "vi": "Khôi phục +40 Độ Bền cho một vũ khí bất kỳ ngay trong Túi Đồ."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/item_whetstone.glb",
+      "configJson": {
+        "lore": {
+          "en": "Hewn from fine-grained stone near Lumina’s ancient ruins. A few brisk strokes smooth out nicks and fractures, extending any weapon’s life deep in the wilds.",
+          "vi": "Cắt từ phiến đá hạt mịn khai thác gần các tàn tích cổ vùng Lumina. Chỉ vài đường mài dứt khoát là các vết mẻ trên lưỡi kiếm hay cánh cung được làm phẳng, kéo dài tuổi thọ vũ khí trong chuyến thám hiểm xa."
+        },
+        "stats": {
+          "repairPct": 0,
+          "repairFlat": 40,
+          "targetScope": "ALL_WEAPONS",
+          "targetItemId": "",
+          "usableInInventory": true
+        },
+        "origin": {
+          "en": "Purchased at Shops [B] or looted from Treasure Chests.",
+          "vi": "Mua tại Cửa Hàng [B] hoặc nhặt từ Rương Kho Báu."
+        },
+        "element": "NONE",
+        "buyPrice": 25,
+        "colorHex": "#34d399",
+        "maxStack": 20,
+        "usageTip": {
+          "en": "Always carry at least 2 Whetstones. Open Inventory [I] → select a worn weapon → repair on the spot.",
+          "vi": "Luôn mang theo ít nhất 2 viên Đá Mài Cổ. Mở Túi Đồ [I] → chọn vũ khí bị mòn → bấm nút sửa ngay giữa hành trình."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 10,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#34d399",
+          "speed": 1,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.65,
+          "intensity": 0.8
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Even the keenest blade relies on a trusty whetstone.”",
+          "vi": "“Lưỡi kiếm sắc nhất cũng cần viên đá mài tốt bên mình.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "luminas-lightbringer",
+      "slug": "luminas_lightbringer",
+      "itemType": "WEAPON",
+      "weaponClass": "SWORD",
+      "rarity": "LEGENDARY",
+      "nameJson": {
+        "en": "Lumina's Lightbringer",
+        "vi": "Thánh Kiếm Ánh Sáng"
+      },
+      "descriptionJson": {
+        "en": "Legendary radiant blade firing piercing waves of light.",
+        "vi": "Thánh kiếm huyền thoại phóng sóng quang năng xuyên thấu mọi kẻ thù."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/weapon_lightbringer.glb",
+      "configJson": {
+        "lore": {
+          "en": "The supreme relic once wielded by the First Warden who sealed the Shadow Sovereign centuries ago. Cast from pure Lumina Shards and Sovereign Essence, drawing it pierces even the thickest midnight gloom.",
+          "vi": "Thánh vật tối cao từng thuộc về vị Người Gác Đền Đầu Tiên đã phong ấn Thủ Lĩnh Hắc Ám nhiều thế kỷ trước. Thân kiếm được đúc từ Quang Thạch thuần khiết kết hợp Tinh Hoa Cổ Thần; mỗi khi rút khỏi vỏ, ánh kim rực rỡ xua tan cả màn sương đêm dày đặc nhất."
+        },
+        "stats": {
+          "range": 2.6,
+          "weaponArt": "RADIANT_WAVE",
+          "damageBonus": 38,
+          "hasDurability": true,
+          "maxDurability": 210,
+          "critChanceBonus": 0.2,
+          "staminaCostSkill": 35,
+          "staminaCostAttack": 0,
+          "durabilityLossPerHit": 8,
+          "lowDurabilityWarnPct": 25,
+          "attackSpeedMultiplier": 1.2
+        },
+        "origin": {
+          "en": "Legendary reward from defeating Region Bosses or claiming Airdrop Chests.",
+          "vi": "Chiến lợi phẩm Huyền Thoại khi đánh bại Boss Thủ Lĩnh hoặc mở Rương Tiếp Tế."
+        },
+        "element": "LIGHT",
+        "buyPrice": 520,
+        "colorHex": "#f1c40f",
+        "maxStack": 1,
+        "usageTip": {
+          "en": "Keep Lumina Repair Dust handy to restore 100% durability—never let a Legendary blade shatter mid-Boss!",
+          "vi": "Giữ sẵn Bột Quang Thạch trong túi để phục hồi 100% độ bền cho Thánh Kiếm — đừng bao giờ để vũ khí Huyền Thoại bị gãy giữa trận Boss!"
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 240,
+        "stackable": false,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1.05,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1.2,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 1,
+          "intensity": 1.2
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Darkness may swallow the sky, yet it can never extinguish Lumina’s blade.”",
+          "vi": "“Bóng tối có thể nuốt chửng bầu trời, nhưng không bao giờ dập tắt được lưỡi gươm của Lumina.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_amber",
+      "slug": "mana_stone_amber",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Solar Amber Stone",
+        "vi": "Ma Thạch Hổ Phách"
+      },
+      "descriptionJson": {
+        "en": "Sun-charged amber stone prized by wandering merchants.",
+        "vi": "Viên hổ phách chứa năng lượng mặt trời cổ đại, giá trị quy đổi cao."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_amber.glb",
+      "configJson": {
+        "lore": {
+          "en": "Ancient pine resin steeped in sunlight before the Great Shrine’s fall fossilized into luminous amber. Near an Ancient Forge, its golden core resonates like rekindled flame.",
+          "vi": "Nhựa thông cổ đại thấm đẫm ánh dương trước ngày Đền Ánh Sáng sụp đổ đã hóa thạch thành loại hổ phách phát quang này. Chỉ cần đặt gần Bàn Rèn Cổ, ánh vàng bên trong sẽ cộng hưởng rực rỡ như ngọn lửa hồi sinh."
+        },
+        "stats": {
+          "tier": 6,
+          "exchangeValue": 45
+        },
+        "origin": {
+          "en": "Dropped by daytime elites, ancient chests, and ruin guardians.",
+          "vi": "Rơi từ quái tinh anh ban ngày, rương cổ và khu tàn tích."
+        },
+        "element": "LIGHT",
+        "buyPrice": 0,
+        "colorHex": "#f59e0b",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 45,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#f59e0b",
+          "speed": 1,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Like a drop of sunlight frozen in time from the First Age.”",
+          "vi": "“Tựa như giọt nắng bị thời gian đóng băng từ kỷ nguyên đầu tiên.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_ancient",
+      "slug": "mana_stone_ancient",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "LEGENDARY",
+      "nameJson": {
+        "en": "Ancient Sovereign Essence",
+        "vi": "Tinh Hoa Cổ Thần"
+      },
+      "descriptionJson": {
+        "en": "Supreme essence dropped by Region Bosses, worth a fortune in Lumina Shards.",
+        "vi": "Lõi ma thạch tối thượng rơi từ Boss Thủ Lĩnh, đổi được lượng lớn Quang Thạch."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_ancient.glb",
+      "configJson": {
+        "lore": {
+          "en": "More than a mere stone, this is the millennia-old will of a Region Sovereign condensed into radiance. Exchanging a single core grants enough Lumina Shards to forge an entire arsenal to its peak.",
+          "vi": "Đây không đơn thuần là ma thạch, mà là kết tinh ý chí hàng nghìn năm của các Boss Thủ Lĩnh thống trị từng vùng đất. Ánh kim rực rỡ của Tinh Hoa Cổ Thần có thể đổi lấy gia tài Quang Thạch đủ để cường hóa cả bộ trang bị lên đỉnh cao."
+        },
+        "stats": {
+          "tier": 10,
+          "exchangeValue": 220
+        },
+        "origin": {
+          "en": "Supreme trophy earned by defeating Region Bosses.",
+          "vi": "Chiến lợi phẩm tối thượng khi đánh bại Boss Thủ Lĩnh."
+        },
+        "element": "LIGHT",
+        "buyPrice": 0,
+        "colorHex": "#facc15",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 220,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“The purest fragment of authority left from the era of Lumina’s Ancient Sovereigns.”",
+          "vi": "“Mảnh quyền năng thuần khiết nhất còn sót lại từ thời các Cổ Thần canh giữ Lumina.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_bloodmoon",
+      "slug": "mana_stone_bloodmoon",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "LEGENDARY",
+      "nameJson": {
+        "en": "Bloodmoon Core",
+        "vi": "Ma Thạch Huyết Nguyệt"
+      },
+      "descriptionJson": {
+        "en": "Crystallized crimson aura forged under a bloodmoon sky.",
+        "vi": "Kết tinh từ ma khí đêm trăng máu, tỏa ra hào quang đỏ rực."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_bloodmoon.glb",
+      "configJson": {
+        "lore": {
+          "en": "Born only when dark aura peaks beneath a bloodmoon or in mortal clashes with shadowed sovereigns. Its crimson core swirls like the lifeblood of mythic beasts.",
+          "vi": "Chỉ xuất hiện khi ma khí tích tụ cực đại dưới ánh trăng máu hoặc trong những trận tử chiến với Thủ Lĩnh bóng tối. Sắc đỏ thẫm bên trong xoáy cuộn như dòng huyết mạch của quái thú huyền thoại."
+        },
+        "stats": {
+          "tier": 9,
+          "exchangeValue": 140
+        },
+        "origin": {
+          "en": "Dropped by Region Bosses, night elites, and Legendary Chests.",
+          "vi": "Rơi từ Boss khu vực, quái tinh anh ban đêm và Rương Huyền Thoại."
+        },
+        "element": "BLOOD",
+        "buyPrice": 0,
+        "colorHex": "#ef4444",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 140,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#ef4444",
+          "speed": 1,
+          "preset": "FIRE_EMBERS",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Beneath a crimson moon, all creatures bow to ancient fury.”",
+          "vi": "“Đêm trăng nhuốm đỏ, mọi sinh linh đều cúi đầu trước cơn thịnh nộ cổ xưa.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_dew",
+      "slug": "mana_stone_dew",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Morning Dew Crystal",
+        "vi": "Ma Thạch Sương Mai"
+      },
+      "descriptionJson": {
+        "en": "Translucent mana crystal condensed from lakeside morning mist.",
+        "vi": "Tinh thể ma năng trong suốt kết tụ từ sương sớm bên bờ suối."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_dew.glb",
+      "configJson": {
+        "lore": {
+          "en": "At sunrise along Lumina’s streams, wind-charged mist condenses into pale azure crystals. Merchants value them for their calm energy, easily refined into Lumina Shards.",
+          "vi": "Mỗi khi bình minh ló rạng trên dòng suối Lumina, hơi nước mang theo ma lực gió nhẹ ngưng tụ thành tinh thể xanh ngọc bích. Thương nhân ưa chuộng chúng vì nguồn năng lượng êm dịu, dễ tinh luyện thành Quang Thạch."
+        },
+        "stats": {
+          "tier": 3,
+          "exchangeValue": 16
+        },
+        "origin": {
+          "en": "Dropped by riverside monsters and creatures near Wind Shrines.",
+          "vi": "Rơi từ quái ven suối, đầm lầy và khu vực Đền Gió."
+        },
+        "element": "WIND",
+        "buyPrice": 0,
+        "colorHex": "#38bdf8",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 16,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#38bdf8",
+          "speed": 1,
+          "preset": "WIND_SWIRL",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Clear as dawn dew, cool to the touch even at high noon.”",
+          "vi": "“Trong veo như giọt sương đầu ngày, mát lạnh ngay cả giữa trưa hè.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_ember",
+      "slug": "mana_stone_ember",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "EPIC",
+      "nameJson": {
+        "en": "Cinder Ember Core",
+        "vi": "Ma Thạch Tàn Tro"
+      },
+      "descriptionJson": {
+        "en": "Smoldering core dropped by Blight Wolves and elite hunters.",
+        "vi": "Hạt nhân rực lửa rơi từ Sói Ma Hắc Ám và quái tinh anh."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_ember.glb",
+      "configJson": {
+        "lore": {
+          "en": "Deep inside a Blight Wolf’s chest smolders a fiery core that never cools through the night. Its intense heat can smelt ancient alloy, making it fiercely sought after.",
+          "vi": "Ẩn sâu trong lồng ngực của loài Sói Ma Hắc Ám là hạt nhân rực đỏ luôn âm ỉ cháy suốt đêm dài. Nhiệt lượng mãnh liệt của nó giúp thợ rèn nung chảy cả thép cổ, biến nó thành mặt hàng được săn đón bậc nhất."
+        },
+        "stats": {
+          "tier": 7,
+          "exchangeValue": 65
+        },
+        "origin": {
+          "en": "Dropped by Blight Wolves and elite nocturnal hunters.",
+          "vi": "Rơi từ Sói Ma Hắc Ám (Blight Wolf) và quái săn mồi tinh anh."
+        },
+        "element": "FIRE",
+        "buyPrice": 0,
+        "colorHex": "#fb923c",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 65,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#fb923c",
+          "speed": 1,
+          "preset": "FIRE_EMBERS",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Seemingly dying ash—yet one breath of wind turns it into wildfire.”",
+          "vi": "“Tro tàn tưởng đã tắt, nhưng chỉ cần một cơn gió là bùng thành bão lửa.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_forest",
+      "slug": "mana_stone_forest",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Verdant Forest Stone",
+        "vi": "Ma Thạch Rừng Xanh"
+      },
+      "descriptionJson": {
+        "en": "Pure arcane core dropped by Stone Wisps and ranged casters.",
+        "vi": "Lõi ma lực nguyên chất rơi từ Tinh Linh Đá Cổ và quái tầm xa."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_forest.glb",
+      "configJson": {
+        "lore": {
+          "en": "The arcane heart that keeps Stone Wisps aloft and fuels their bolts. Inside the emerald crystal shimmer leaf-like veins echoing the pulse of the primeval forest.",
+          "vi": "Là trái tim năng lượng giúp Tinh Linh Đá Cổ lơ lửng và phóng ra tia ma pháp. Bên trong viên ngọc lục bảo là những đường vân lá phát sáng lấp lánh như mạch máu của cả đại ngàn cổ xưa."
+        },
+        "stats": {
+          "tier": 4,
+          "exchangeValue": 28
+        },
+        "origin": {
+          "en": "Dropped by Stone Wisps and ranged arcane monsters.",
+          "vi": "Rơi từ Tinh Linh Đá Cổ (Stone Wisp) và quái tầm xa."
+        },
+        "element": "NATURE",
+        "buyPrice": 0,
+        "colorHex": "#22c55e",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 28,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#22c55e",
+          "speed": 1,
+          "preset": "ARCANE_ORBS",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“The deep emerald pulse of the old woods never fades.”",
+          "vi": "“Nhịp đập xanh thẳm của rừng già chưa từng ngừng lại.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_fragment",
+      "slug": "mana_stone_fragment",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Cracked Mana Fragment",
+        "vi": "Ma Thạch Vụn"
+      },
+      "descriptionJson": {
+        "en": "Rough mana shard dropped by meadow slimes. Exchange for Lumina Shards at a Shop.",
+        "vi": "Mảnh ma thạch thô rơi từ quái yếu vùng đồng cỏ. Đổi lấy Quang Thạch tại Cửa Hàng."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_fragment.glb",
+      "configJson": {
+        "lore": {
+          "en": "When low-tier creatures like Meadow Slimes absorb stray ambient mana from the grass, it forms rough silver-gray fragments. Modest on their own, rookie Wardens gather handfuls to afford their very first healing potions.",
+          "vi": "Khi các sinh vật cấp thấp như Slime Thảo Nguyên hấp thụ linh khí dư thừa từ đất cỏ, tinh thể ma năng kết tụ không trọn vẹn thành những mảnh vụn xám bạc. Dù giá trị đơn lẻ khiêm tốn, các lữ khách mới vào nghề thường tích góp từng nắm để trang trải bình máu đầu tiên."
+        },
+        "stats": {
+          "tier": 1,
+          "exchangeValue": 8
+        },
+        "origin": {
+          "en": "Common drop from Meadow Slimes and low-tier monsters.",
+          "vi": "Rơi phổ biến từ Slime Thảo Nguyên và quái cấp thấp."
+        },
+        "element": "NONE",
+        "buyPrice": 0,
+        "colorHex": "#94a3b8",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 8,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#94a3b8",
+          "speed": 1,
+          "preset": "GOLDEN_SPARKLE",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Small and fractured, yet still humming with faint meadow mana.”",
+          "vi": "“Nhỏ bé và nứt nẻ, nhưng vẫn còn giữ chút dư âm ma lực của thảo nguyên.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_frost",
+      "slug": "mana_stone_frost",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Frostbite Mana Shard",
+        "vi": "Ma Thạch Băng Giá"
+      },
+      "descriptionJson": {
+        "en": "Chilling azure shard radiating glacial mana.",
+        "vi": "Mảnh tinh thể lạnh buốt phát ra ánh sáng lam huyền bí."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_frost.glb",
+      "configJson": {
+        "lore": {
+          "en": "Formed in frost-choked ravines north of the Meadow. Its razor-sharp lattice holds far denser mana than ordinary stones, commanding a high price from forge masters.",
+          "vi": "Hình thành tại những khe núi quanh năm phủ sương lạnh phía bắc Thảo Nguyên. Cấu trúc tinh thể sắc cạnh của nó có khả năng lưu giữ lượng ma lực gấp nhiều lần ma thạch thông thường, khiến các thợ rèn sẵn sàng trả giá cao."
+        },
+        "stats": {
+          "tier": 5,
+          "exchangeValue": 35
+        },
+        "origin": {
+          "en": "Dropped by highland elites and rare treasure chests.",
+          "vi": "Rơi từ quái tinh anh vùng cao nguyên lạnh và rương hiếm."
+        },
+        "element": "FROST",
+        "buyPrice": 0,
+        "colorHex": "#60a5fa",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 35,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#60a5fa",
+          "speed": 1,
+          "preset": "WIND_SWIRL",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Its glacial chill bites the fingertips of the careless.”",
+          "vi": "“Hơi lạnh kết băng cả đầu ngón tay kẻ chạm vào không phòng bị.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_moss",
+      "slug": "mana_stone_moss",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Mossy Mana Pebble",
+        "vi": "Ma Thạch Rêu Xanh"
+      },
+      "descriptionJson": {
+        "en": "Moss-infused mana pebble saturated with forest vitality.",
+        "vi": "Viên ma thạch thấm đẫm sinh khí rừng cây, thường thấy ở quái hệ thảo."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_moss.glb",
+      "configJson": {
+        "lore": {
+          "en": "Seasoned beneath ancient oaks, these pebbles become wrapped in living moss and forest vitality. Lumina herbalists prize them as catalysts for restorative brews.",
+          "vi": "Trải qua nhiều mùa mưa nắng dưới tán sồi cổ thụ, những viên ma thạch bị rễ cây và rêu phong ôm trọn, hấp thụ dòng sinh khí thanh khiết của khu rừng. Các dược sư ở Lumina thường nghiền chúng làm chất xúc tác điều chế thuốc hồi phục."
+        },
+        "stats": {
+          "tier": 2,
+          "exchangeValue": 12
+        },
+        "origin": {
+          "en": "Dropped by Oakwood creatures and Nature-attuned monsters.",
+          "vi": "Rơi từ quái vùng Rừng Sồi và các sinh vật hệ Thảo Mộc."
+        },
+        "element": "NATURE",
+        "buyPrice": 0,
+        "colorHex": "#4ade80",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 12,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#4ade80",
+          "speed": 1,
+          "preset": "HEAL_MOTES",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Hold it close and you can smell fresh grass after spring rain.”",
+          "vi": "“Cầm trong tay sẽ nghe thấy mùi cỏ non sau cơn mưa đầu mùa.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "mana_stone_void",
+      "slug": "mana_stone_void",
+      "itemType": "MANA_STONE",
+      "weaponClass": null,
+      "rarity": "EPIC",
+      "nameJson": {
+        "en": "Void Rift Crystal",
+        "vi": "Ma Thạch Hư Không"
+      },
+      "descriptionJson": {
+        "en": "Deep violet crystal humming with unstable rift energy.",
+        "vi": "Tinh thể tím thẫm dao động giữa khe nứt không gian, rất hiếm gặp."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/mana_stone_void.glb",
+      "configJson": {
+        "lore": {
+          "en": "Crystallized where the boundary between the Meadow and the Void tears thin. It vibrates at an eerie frequency, bending nearby light and fetching an immense exchange rate.",
+          "vi": "Kết tinh tại những nơi ranh giới giữa Thảo Nguyên và Hư Không bị xé rách. Viên tinh thể luôn khẽ rung lên ở tần số siêu nhiên, bẻ cong ánh sáng xung quanh và mang giá trị quy đổi khổng lồ."
+        },
+        "stats": {
+          "tier": 8,
+          "exchangeValue": 90
+        },
+        "origin": {
+          "en": "Rare drop from night stalkers, Toxic Fog zones, and Airdrop Chests.",
+          "vi": "Rơi hiếm từ quái đêm, khu vực Sương Độc và Rương Tiếp Tế."
+        },
+        "element": "VOID",
+        "buyPrice": 0,
+        "colorHex": "#a855f7",
+        "maxStack": 999,
+        "usageTip": {
+          "en": "Bring to a Shop or Ancient Forge [B] → Mana Stones tab to exchange for Lumina Shards.",
+          "vi": "Mang đến Cửa Hàng hoặc Bàn Rèn Cổ [B] → tab Đổi Ma Thạch để quy đổi sang Quang Thạch."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 90,
+        "stackable": true,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 0.85,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#a855f7",
+          "speed": 1,
+          "preset": "ARCANE_ORBS",
+          "radius": 0.75,
+          "intensity": 0.95
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Stare too long into its violet heart and the stars appear inverted.”",
+          "vi": "“Nhìn quá lâu vào lõi tím ấy, ngươi sẽ thấy bầu trời sao đảo ngược.”"
+        },
+        "shopEnabled": false
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "meadow-blade",
+      "slug": "meadow_blade",
+      "itemType": "WEAPON",
+      "weaponClass": "SWORD",
+      "rarity": "RARE",
+      "nameJson": {
+        "en": "Meadow Blade",
+        "vi": "Kiếm Thảo Nguyên"
+      },
+      "descriptionJson": {
+        "en": "Keen blade tempered with verdant forest essence.",
+        "vi": "Lưỡi kiếm sắc bén tôi luyện bằng tinh chất rừng xanh."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/weapon_meadow_blade.glb",
+      "configJson": {
+        "lore": {
+          "en": "Forged by ranger-smiths who quenched glowing steel in spring water laced with Mossy Mana dust. Its subtle emerald sheen and featherlight poise let warriors chain rapid strikes effortlessly.",
+          "vi": "Được các thợ rèn kiểm lâm rèn bằng cách nhúng thép nóng vào nước suối pha bột Ma Thạch Rêu Xanh. Lưỡi kiếm mang ánh lục dịu mắt, nhẹ bẫng trên tay giúp chiến binh duy trì nhịp tấn công liên hoàn mà ít hao sức."
+        },
+        "stats": {
+          "range": 2.2,
+          "weaponArt": "DASH_SLASH",
+          "damageBonus": 12,
+          "hasDurability": true,
+          "maxDurability": 95,
+          "critChanceBonus": 0.05,
+          "staminaCostSkill": 28,
+          "staminaCostAttack": 0,
+          "durabilityLossPerHit": 3,
+          "lowDurabilityWarnPct": 25,
+          "attackSpeedMultiplier": 1.1
+        },
+        "origin": {
+          "en": "Bought at Shops, dropped by Meadow monsters, or found in Rare Chests.",
+          "vi": "Mua tại Cửa Hàng, rơi từ quái vùng Đồng Cỏ hoặc mở Rương Hiếm."
+        },
+        "element": "NATURE",
+        "buyPrice": 110,
+        "colorHex": "#2ecc71",
+        "maxStack": 1,
+        "usageTip": {
+          "en": "1.1× attack speed and +5% Crit shine in agile hit-and-run playstyles. Pair Dodge [Space] with Dash Slash [R].",
+          "vi": "Tốc đánh 1.1× và +5% Chí mạng rất hợp lối đánh cơ động. Kết hợp Né [Space] + Lướt Chém [R] để dồn sát thương liên tục."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 45,
+        "stackable": false,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.9,
+          "intensity": 1
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Swift as a breeze slicing across an emerald sea of grass.”",
+          "vi": "“Sắc bén như ngọn gió lướt qua biển cỏ lục bảo.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "rusty-short-sword",
+      "slug": "rusty_short_sword",
+      "itemType": "WEAPON",
+      "weaponClass": "SWORD",
+      "rarity": "COMMON",
+      "nameJson": {
+        "en": "Rusty Short Sword",
+        "vi": "Kiếm Ngắn Cũ"
+      },
+      "descriptionJson": {
+        "en": "Reliable starter blade for meadow wanderers.",
+        "vi": "Thanh kiếm ngắn cơ bản dành cho lữ khách mới vào đồng cỏ."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/weapon_sword.glb",
+      "configJson": {
+        "lore": {
+          "en": "Once standard issue for the frontier militia guarding the meadow villages before the blight arrived. Though weathered by time, its crisp balance lets newcomers execute clean Dash Slashes [R].",
+          "vi": "Từng là vũ khí tiêu chuẩn của đội dân quân bảo vệ làng ven thảo nguyên trước khi màn sương hắc ám tràn về. Tuy lưỡi kiếm đã ngả màu thời gian, độ cân bằng chuẩn xác vẫn giúp người mới tập dễ dàng tung ra cú Lướt Chém [R] gọn gàng."
+        },
+        "stats": {
+          "range": 2,
+          "weaponArt": "DASH_SLASH",
+          "damageBonus": 5,
+          "hasDurability": true,
+          "maxDurability": 60,
+          "critChanceBonus": 0,
+          "staminaCostSkill": 25,
+          "staminaCostAttack": 0,
+          "durabilityLossPerHit": 5,
+          "lowDurabilityWarnPct": 25,
+          "attackSpeedMultiplier": 1
+        },
+        "origin": {
+          "en": "Starter gear for every Warden, or purchased at any Shop.",
+          "vi": "Trang bị khởi đầu của Người Gác Đền hoặc mua tại Cửa Hàng."
+        },
+        "element": "NONE",
+        "buyPrice": 40,
+        "colorHex": "#bdc3c7",
+        "maxStack": 1,
+        "usageTip": {
+          "en": "Use Dash Slash [R] to close in on Stone Wisps or break out of packs. Repair it once durability dips below 25%!",
+          "vi": "Dùng Lướt Chém [R] để áp sát Tinh Linh Đá Cổ hoặc thoát khỏi vòng vây Slime. Đừng quên mài kiếm khi độ bền xuống dưới 25%!"
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 15,
+        "stackable": false,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#facc15",
+          "speed": 1,
+          "preset": "NONE",
+          "radius": 0.9,
+          "intensity": 1
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Every fleck of rust marks a hundred patrols keeping Meadow’s Edge safe.”",
+          "vi": "“Vết gỉ trên lưỡi thép là dấu ấn của trăm trận tuần tra giữ yên Rìa Thảo Nguyên.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "starlight-longbow",
+      "slug": "starlight_longbow",
+      "itemType": "WEAPON",
+      "weaponClass": "BOW",
+      "rarity": "EPIC",
+      "nameJson": {
+        "en": "Starlight Longbow",
+        "vi": "Trường Cung Ánh Sao"
+      },
+      "descriptionJson": {
+        "en": "Star-forged longbow unleashing critical starlight volleys.",
+        "vi": "Trường cung khảm tinh thạch bắn loạt tên ánh sao chí mạng."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/weapon_starlight_longbow.glb",
+      "configJson": {
+        "lore": {
+          "en": "Crafted by ancient stargazers from silver laurel and Void Rift shards. Its luminous violet string splits a single shot into a barrage of starlight bolts at extreme range.",
+          "vi": "Chế tác bởi các nhà chiêm tinh cổ đại từ cành cây nguyệt quế bạc và mảnh Ma Thạch Hư Không. Dây cung phát ánh tím huyền ảo, có thể khuếch đại một mũi tên thành cơn mưa tinh quang giáng xuống đầu kẻ địch ở cự ly xa."
+        },
+        "stats": {
+          "range": 18,
+          "weaponArt": "STARLIGHT_VOLLEY",
+          "damageBonus": 20,
+          "hasDurability": true,
+          "maxDurability": 140,
+          "critChanceBonus": 0.15,
+          "staminaCostSkill": 32,
+          "staminaCostAttack": 0,
+          "durabilityLossPerHit": 4,
+          "lowDurabilityWarnPct": 25,
+          "attackSpeedMultiplier": 1.15
+        },
+        "origin": {
+          "en": "Purchased at Shops, claimed from Airdrop Chests, or dropped by elites.",
+          "vi": "Mua tại Cửa Hàng cao cấp, mở Rương Tiếp Tế hoặc rơi từ quái tinh anh."
+        },
+        "element": "VOID",
+        "buyPrice": 240,
+        "colorHex": "#9b59b6",
+        "maxStack": 1,
+        "usageTip": {
+          "en": "Root enemies with a Bear Trap [F] before firing Starlight Volley to land every critical arrow.",
+          "vi": "Đặt Bẫy Gấu [F] để trói chân kẻ địch rồi tung Loạt Tên Ánh Sao để tối đa hóa toàn bộ sát thương chí mạng."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 100,
+        "stackable": false,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#a855f7",
+          "speed": 1,
+          "preset": "ARCANE_ORBS",
+          "radius": 0.85,
+          "intensity": 0.9
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“Every arrow loosed carves a falling star across Lumina’s night sky.”",
+          "vi": "“Mỗi mũi tên rời dây đều vẽ nên một vệt sao băng giữa đêm tối Lumina.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "sunfire-claymore",
+      "slug": "sunfire_claymore",
+      "itemType": "WEAPON",
+      "weaponClass": "GREATSWORD",
+      "rarity": "EPIC",
+      "nameJson": {
+        "en": "Sunfire Claymore",
+        "vi": "Đại Kiếm Thái Dương"
+      },
+      "descriptionJson": {
+        "en": "Heavy greatsword unleashing sweeping solar whirlwinds.",
+        "vi": "Đại kiếm nặng chém quét diện rộng kèm hiệu ứng thiêu đốt."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/weapon_sunfire_claymore.glb",
+      "configJson": {
+        "lore": {
+          "en": "Said to be hammered at the Suncrest kiln using a Cinder Ember Core. Its immense heft demands steady hands, yet every sweeping arc trails searing flames that scatter entire packs.",
+          "vi": "Tương truyền được rèn tại lò lửa thiêng trên đỉnh Đồi Mặt Trời bằng lõi Ma Thạch Tàn Tro. Sức nặng uy mãnh của lưỡi đại kiếm đòi hỏi đôi tay vững chãi, nhưng đổi lại mỗi vòng xoay của nó đều kéo theo luồng lửa thiêu rụi cả bầy quái vây quanh."
+        },
+        "stats": {
+          "range": 2.8,
+          "weaponArt": "SOLAR_WHIRLWIND",
+          "damageBonus": 24,
+          "hasDurability": true,
+          "maxDurability": 135,
+          "critChanceBonus": 0.1,
+          "staminaCostSkill": 35,
+          "staminaCostAttack": 0,
+          "durabilityLossPerHit": 5,
+          "lowDurabilityWarnPct": 25,
+          "attackSpeedMultiplier": 0.85
+        },
+        "origin": {
+          "en": "Purchased at Shops, looted from Airdrop Chests, or dropped by elites.",
+          "vi": "Mua tại Cửa Hàng cao cấp, rơi từ Rương Tiếp Tế hoặc quái tinh anh."
+        },
+        "element": "FIRE",
+        "buyPrice": 260,
+        "colorHex": "#e67e22",
+        "maxStack": 1,
+        "usageTip": {
+          "en": "Leverage its 2.8m reach to space enemies out. Trigger Solar Whirlwind [R] whenever surrounded.",
+          "vi": "Tận dụng tầm đánh 2.8m để giữ khoảng cách an toàn. Khi bị nhiều quái áp sát, kích hoạt Xoáy Lửa Thái Dương [R] để dọn sạch vòng vây."
+        },
+        "animation": {
+          "useClip": "",
+          "animSpeed": 1,
+          "breakClip": "",
+          "crossfadeSec": 0.15,
+          "idleDropClip": "",
+          "equipSwingClip": ""
+        },
+        "modelMeta": {
+          "meshCount": 0,
+          "nodeNames": [],
+          "animations": [],
+          "triangleCount": 0
+        },
+        "sellPrice": 110,
+        "stackable": false,
+        "transform": {
+          "offsetY": 0,
+          "tintHex": "",
+          "emissiveHex": "",
+          "defaultScale": 1.15,
+          "rotationYDeg": 0
+        },
+        "ambientVfx": {
+          "color": "#f97316",
+          "speed": 1,
+          "preset": "FIRE_EMBERS",
+          "radius": 0.9,
+          "intensity": 0.9
+        },
+        "cooldownSec": 0,
+        "flavorQuote": {
+          "en": "“One swing heavy as dawn crashing down upon the shadow horde.”",
+          "vi": "“Một nhát chém nặng tựa bình minh giáng xuống bầy bóng tối.”"
+        },
+        "shopEnabled": true
+      },
+      "isBuiltin": true
+    }
+  ],
   "mapAssets": [
     {
       "id": "builtin_flower_bush",
@@ -4524,10 +6973,13 @@
         "callForHelpRadius": 10
       },
       "skillsJson": {
+        "phases": [],
         "lungeSpeed": 14.5,
+        "skillSlots": [],
         "summonCount": 2,
         "enabledSkills": [],
         "phase2AtkMult": 1.25,
+        "embeddedSkills": [],
         "projectileKind": "WISP_BOLT",
         "phase2SpeedMult": 1.2,
         "projectileColor": "#38bdf8",
@@ -4540,6 +6992,20 @@
         "emberMax": 28,
         "emberMin": 15,
         "expReward": 60,
+        "lootDrops": [
+          {
+            "itemId": "mana_stone_moss",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 1
+          },
+          {
+            "itemId": "rusty-short-sword",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.2
+          }
+        ],
         "respawnSec": 28,
         "minWeaponRarity": "RARE",
         "potionDropChance": 0.25,
@@ -4558,7 +7024,7 @@
         "enrageAuraColor": "#dc2626"
       },
       "isBuiltin": true,
-      "updatedBy": "system"
+      "updatedBy": "admin"
     },
     {
       "id": "builtin_forest_guardian",
@@ -4782,6 +7248,298 @@
       },
       "isBuiltin": true,
       "updatedBy": "admin"
+    },
+    {
+      "id": "builtin_mire_croc",
+      "slug": "builtin_mire_croc",
+      "category": "MOB",
+      "tier": "ELITE",
+      "archetype": "MELEE_BRUISER",
+      "element": "NATURE",
+      "nameI18n": {
+        "en": "Mire Snapper",
+        "vi": "Cá Sấu Đầm Lầy"
+      },
+      "titleI18n": {
+        "en": "Riverbank Juggernaut",
+        "vi": "Kẻ Thống Trị Bờ Sông"
+      },
+      "descriptionI18n": {
+        "en": "Armored mossy amphibious brute that stalks riverbanks on four legs and switches to a streamlined tail-swim in water.",
+        "vi": "Quái vật lưỡng cư giáp rêu dày, đi bộ 4 chân trên cạn và khép chân uốn đuôi bơi cực nhanh khi xuống nước."
+      },
+      "loreI18n": {
+        "en": "Moss-crusted osteoderms let Mire Snappers vanish seamlessly between muddy banks and deep riverbeds.",
+        "vi": "Lớp vảy cổ phủ rêu xanh giúp Cá Sấu Đầm Lầy ngụy trang hoàn hảo giữa bờ bùn và lòng sông sâu."
+      },
+      "tags": [
+        "amphibious",
+        "croc",
+        "bruiser",
+        "swamp"
+      ],
+      "defaultModelPath": "/models/enemy_mire_croc.glb",
+      "blobSha256": null,
+      "modelMetaJson": {
+        "meshCount": 1,
+        "nodeNames": [],
+        "animations": [],
+        "triangleCount": 0
+      },
+      "transformJson": {
+        "offsetY": 0,
+        "tintHex": "",
+        "scaleMax": 1.25,
+        "scaleMin": 0.95,
+        "castShadow": true,
+        "emissiveHex": "",
+        "defaultScale": 1.1,
+        "rotationYDeg": 0,
+        "colliderHeight": 1.25,
+        "colliderRadius": 0.98,
+        "hpBarHeightOffset": 1.75
+      },
+      "animationJson": {
+        "hurtClip": "",
+        "idleClip": "idle",
+        "swimClip": "swim",
+        "walkClip": "walk",
+        "animSpeed": 1.05,
+        "chaseClip": "walk",
+        "deathClip": "death",
+        "attackClip": "attack",
+        "enrageClip": "",
+        "skill1Clip": "",
+        "skill2Clip": "",
+        "crossfadeSec": 0.16,
+        "hitTriggerMs": 260,
+        "telegraphClip": "",
+        "fallbackProceduralRig": "AUTO"
+      },
+      "combatStatsJson": {
+        "maxHp": 115,
+        "attack": 20,
+        "defense": 5,
+        "moveSpeed": 3.6,
+        "critChance": 0.08,
+        "attackRange": 2.6,
+        "telegraphSec": 0.5,
+        "hpPerLevelPct": 14,
+        "hpRegenPerSec": 0,
+        "atkPerLevelPct": 8,
+        "chaseSpeedMult": 1.22,
+        "critMultiplier": 1.5,
+        "knockbackResist": 0.55,
+        "attackCooldownSec": 1.7
+      },
+      "aiBehaviorJson": {
+        "habitat": "AMPHIBIOUS",
+        "fleeHpPct": 0,
+        "aggroRange": 10.5,
+        "leashRange": 26,
+        "patrolRadius": 6,
+        "nightStatMult": 1.12,
+        "nightAggroMult": 1.2,
+        "preferredRange": 0,
+        "callForHelpRadius": 6
+      },
+      "skillsJson": {
+        "lungeSpeed": 13.5,
+        "summonCount": 2,
+        "enabledSkills": [],
+        "phase2AtkMult": 1.25,
+        "embeddedSkills": [],
+        "projectileKind": "WISP_BOLT",
+        "phase2SpeedMult": 1.2,
+        "projectileColor": "#38bdf8",
+        "projectileSpeed": 13,
+        "summonCreatureId": "builtin_shadow_slime",
+        "phase2HpThreshold": 0,
+        "defaultArenaRadius": 16
+      },
+      "rewardsJson": {
+        "emberMax": 0,
+        "emberMin": 0,
+        "expReward": 68,
+        "lootDrops": [
+          {
+            "itemId": "mana_stone_ember",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.9
+          },
+          {
+            "itemId": "item_health_potion",
+            "maxQty": 1,
+            "minQty": 1,
+            "dropChance": 0.25
+          }
+        ],
+        "respawnSec": 30,
+        "minWeaponRarity": "RARE",
+        "potionDropChance": 0.25,
+        "weaponDropChance": 0.18
+      },
+      "vfxJson": {
+        "ambientVfx": {
+          "color": "#22c55e",
+          "speed": 0.9,
+          "preset": "TOXIC_SPORES",
+          "radius": 1.15,
+          "intensity": 0.65
+        },
+        "hurtFlashColor": "#ffffff",
+        "telegraphColor": "#ef4444",
+        "enrageAuraColor": "#16a34a"
+      },
+      "isBuiltin": true,
+      "updatedBy": "system"
+    },
+    {
+      "id": "builtin_river_serpent",
+      "slug": "builtin_river_serpent",
+      "category": "MOB",
+      "tier": "NORMAL",
+      "archetype": "ASSASSIN_LUNGER",
+      "element": "FROST",
+      "nameI18n": {
+        "en": "Deep-River Serpent",
+        "vi": "Hải Xà Sông Sâu"
+      },
+      "titleI18n": {
+        "en": "Current Stalker",
+        "vi": "Thợ Săn Dòng Chảy"
+      },
+      "descriptionI18n": {
+        "en": "Bioluminescent water serpent prowling deep rivers and lakes; strikes players crossing bridges from below.",
+        "vi": "Rắn nước vây phát sáng ẩn mình dưới sông sâu và hồ băng, có thể lao lên cắn người chơi đang đi qua cầu."
+      },
+      "loreI18n": {
+        "en": "Born along glacial river currents, Deep-River Serpents ambush travelers crossing timber bridges.",
+        "vi": "Sinh trưởng dọc các mạch nước ngầm hấp thụ tinh thể băng tuyết, Hải Xà thường phục kích gần các cây cầu gỗ cổ."
+      },
+      "tags": [
+        "water",
+        "aquatic",
+        "serpent",
+        "bridge_ambush"
+      ],
+      "defaultModelPath": "/models/enemy_river_serpent.glb",
+      "blobSha256": null,
+      "modelMetaJson": {
+        "meshCount": 1,
+        "nodeNames": [],
+        "animations": [],
+        "triangleCount": 0
+      },
+      "transformJson": {
+        "offsetY": 0,
+        "tintHex": "",
+        "scaleMax": 1.2,
+        "scaleMin": 0.9,
+        "castShadow": true,
+        "emissiveHex": "",
+        "defaultScale": 1.05,
+        "rotationYDeg": 0,
+        "colliderHeight": 1.15,
+        "colliderRadius": 0.85,
+        "hpBarHeightOffset": 1.65
+      },
+      "animationJson": {
+        "hurtClip": "",
+        "idleClip": "idle",
+        "swimClip": "swim",
+        "walkClip": "swim",
+        "animSpeed": 1.1,
+        "chaseClip": "swim",
+        "deathClip": "death",
+        "attackClip": "attack",
+        "enrageClip": "",
+        "skill1Clip": "",
+        "skill2Clip": "",
+        "crossfadeSec": 0.14,
+        "hitTriggerMs": 240,
+        "telegraphClip": "",
+        "fallbackProceduralRig": "AUTO"
+      },
+      "combatStatsJson": {
+        "maxHp": 78,
+        "attack": 16,
+        "defense": 2,
+        "moveSpeed": 4.5,
+        "critChance": 0.1,
+        "attackRange": 3.1,
+        "telegraphSec": 0.45,
+        "hpPerLevelPct": 14,
+        "hpRegenPerSec": 0,
+        "atkPerLevelPct": 8,
+        "chaseSpeedMult": 1.28,
+        "critMultiplier": 1.5,
+        "knockbackResist": 0.2,
+        "attackCooldownSec": 1.5
+      },
+      "aiBehaviorJson": {
+        "habitat": "WATER",
+        "fleeHpPct": 0,
+        "aggroRange": 11.5,
+        "leashRange": 26,
+        "patrolRadius": 6.5,
+        "nightStatMult": 1.12,
+        "nightAggroMult": 1.2,
+        "preferredRange": 0,
+        "callForHelpRadius": 7
+      },
+      "skillsJson": {
+        "lungeSpeed": 14.5,
+        "summonCount": 2,
+        "enabledSkills": [],
+        "phase2AtkMult": 1.25,
+        "embeddedSkills": [],
+        "projectileKind": "WISP_BOLT",
+        "phase2SpeedMult": 1.2,
+        "projectileColor": "#38bdf8",
+        "projectileSpeed": 13,
+        "summonCreatureId": "builtin_shadow_slime",
+        "phase2HpThreshold": 0,
+        "defaultArenaRadius": 16
+      },
+      "rewardsJson": {
+        "emberMax": 0,
+        "emberMin": 0,
+        "expReward": 48,
+        "lootDrops": [
+          {
+            "itemId": "mana_stone_forest",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.9
+          },
+          {
+            "itemId": "item_health_potion",
+            "maxQty": 1,
+            "minQty": 1,
+            "dropChance": 0.18
+          }
+        ],
+        "respawnSec": 26,
+        "minWeaponRarity": "COMMON",
+        "potionDropChance": 0.18,
+        "weaponDropChance": 0.12
+      },
+      "vfxJson": {
+        "ambientVfx": {
+          "color": "#38bdf8",
+          "speed": 1.1,
+          "preset": "FROST_MIST",
+          "radius": 1.1,
+          "intensity": 0.85
+        },
+        "hurtFlashColor": "#ffffff",
+        "telegraphColor": "#38bdf8",
+        "enrageAuraColor": "#0284c7"
+      },
+      "isBuiltin": true,
+      "updatedBy": "system"
     },
     {
       "id": "builtin_shadow_slime",
@@ -5040,6 +7798,152 @@
       },
       "isBuiltin": true,
       "updatedBy": "admin"
+    },
+    {
+      "id": "builtin_tide_jelly",
+      "slug": "builtin_tide_jelly",
+      "category": "MOB",
+      "tier": "NORMAL",
+      "archetype": "RANGED_CASTER",
+      "element": "ARCANE",
+      "nameI18n": {
+        "en": "Arcane Tide Jelly",
+        "vi": "Sứa Ma Thạch"
+      },
+      "titleI18n": {
+        "en": "Lantern of the Shallows",
+        "vi": "Đèn Lồng Vực Nước"
+      },
+      "descriptionI18n": {
+        "en": "Luminous jellyfish drifting in rivers and lakes, firing arcane water bolts at targets on banks and bridges.",
+        "vi": "Sứa phát sáng trôi nổi trên sông hồ, bắn tia năng lượng bí thuật lên bờ và lên cầu."
+      },
+      "loreI18n": {
+        "en": "Sunken mana crystals fused with lake polyps, giving rise to glowing Tide Jellies that illuminate dark waters.",
+        "vi": "Những khối ma thạch chìm đáy hồ lâu năm hòa vào sinh vật phù du tạo nên loài Sứa Ma Thạch rực sáng trong đêm."
+      },
+      "tags": [
+        "water",
+        "aquatic",
+        "jelly",
+        "ranged"
+      ],
+      "defaultModelPath": "/models/enemy_tide_jelly.glb",
+      "blobSha256": null,
+      "modelMetaJson": {
+        "meshCount": 1,
+        "nodeNames": [],
+        "animations": [],
+        "triangleCount": 0
+      },
+      "transformJson": {
+        "offsetY": 0.05,
+        "tintHex": "",
+        "scaleMax": 1.18,
+        "scaleMin": 0.88,
+        "castShadow": true,
+        "emissiveHex": "",
+        "defaultScale": 1,
+        "rotationYDeg": 0,
+        "colliderHeight": 1.4,
+        "colliderRadius": 0.78,
+        "hpBarHeightOffset": 2.1
+      },
+      "animationJson": {
+        "hurtClip": "",
+        "idleClip": "idle",
+        "swimClip": "swim",
+        "walkClip": "swim",
+        "animSpeed": 1,
+        "chaseClip": "swim",
+        "deathClip": "death",
+        "attackClip": "attack",
+        "enrageClip": "",
+        "skill1Clip": "",
+        "skill2Clip": "",
+        "crossfadeSec": 0.18,
+        "hitTriggerMs": 280,
+        "telegraphClip": "",
+        "fallbackProceduralRig": "WISP"
+      },
+      "combatStatsJson": {
+        "maxHp": 64,
+        "attack": 15,
+        "defense": 2,
+        "moveSpeed": 3.1,
+        "critChance": 0.08,
+        "attackRange": 10.5,
+        "telegraphSec": 0.55,
+        "hpPerLevelPct": 14,
+        "hpRegenPerSec": 0,
+        "atkPerLevelPct": 8,
+        "chaseSpeedMult": 1.12,
+        "critMultiplier": 1.5,
+        "knockbackResist": 0.15,
+        "attackCooldownSec": 1.9
+      },
+      "aiBehaviorJson": {
+        "habitat": "WATER",
+        "fleeHpPct": 0,
+        "aggroRange": 12.5,
+        "leashRange": 25,
+        "patrolRadius": 5.5,
+        "nightStatMult": 1.12,
+        "nightAggroMult": 1.2,
+        "preferredRange": 6.5,
+        "callForHelpRadius": 6
+      },
+      "skillsJson": {
+        "lungeSpeed": 13.5,
+        "summonCount": 2,
+        "enabledSkills": [],
+        "phase2AtkMult": 1.25,
+        "embeddedSkills": [],
+        "projectileKind": "WISP_BOLT",
+        "phase2SpeedMult": 1.2,
+        "projectileColor": "#38bdf8",
+        "projectileSpeed": 13,
+        "summonCreatureId": "builtin_shadow_slime",
+        "phase2HpThreshold": 0,
+        "defaultArenaRadius": 16
+      },
+      "rewardsJson": {
+        "emberMax": 0,
+        "emberMin": 0,
+        "expReward": 44,
+        "lootDrops": [
+          {
+            "itemId": "mana_stone_forest",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.92
+          },
+          {
+            "itemId": "mana_stone_fragment",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.45
+          }
+        ],
+        "respawnSec": 25,
+        "minWeaponRarity": "COMMON",
+        "potionDropChance": 0.2,
+        "weaponDropChance": 0.1
+      },
+      "vfxJson": {
+        "ambientVfx": {
+          "color": "#a855f7",
+          "speed": 1,
+          "preset": "ARCANE_ORBS",
+          "radius": 1.1,
+          "intensity": 0.9
+        },
+        "hurtFlashColor": "#ffffff",
+        "telegraphColor": "#c084fc",
+        "enrageAuraColor": "#9333ea"
+      },
+      "isBuiltin": true,
+      "updatedBy": "system"
     },
     {
       "id": "goblin_raider_mob",
@@ -6280,6 +9184,20 @@
         "emberMax": 28,
         "emberMin": 15,
         "expReward": 60,
+        "lootDrops": [
+          {
+            "itemId": "mana_stone_dew",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.9
+          },
+          {
+            "itemId": "sunfire-claymore",
+            "maxQty": 2,
+            "minQty": 1,
+            "dropChance": 0.5
+          }
+        ],
         "respawnSec": 28,
         "minWeaponRarity": "RARE",
         "potionDropChance": 0.25,

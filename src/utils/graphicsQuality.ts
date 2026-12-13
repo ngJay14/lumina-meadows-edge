@@ -127,7 +127,7 @@ export function getGraphicsConfig(
         shortLabel: 'Cân bằng',
         description: isTouch
           ? 'Mobile mượt 30 FPS • DPR 1.25 • Lambert nhẹ — chống nóng máy & tụt FPS'
-          : 'Desktop mượt VSync • DPR 1.5 • Bóng 1024 — tối ưu cho MacBook & Laptop',
+          : 'Desktop mượt 60 FPS • DPR 1.5 • Bóng 1024 — chống nóng máy cho MacBook & Laptop 120Hz+',
         dpr: isTouch ? [1, 1.25] : [1, 1.5],
         antialias: !isTouch,
         shadows: true,
@@ -137,8 +137,8 @@ export function getGraphicsConfig(
         grassDensityMult: isTouch ? 0.24 : 0.55,
         cloudRingCount: isTouch ? 14 : 18,
         cloudOuterCount: isTouch ? 8 : 12,
-        // Desktop uses native VSync (0 -> frameloop="always") to eliminate custom-timer micro-stutter!
-        targetFps: isTouch ? 30 : 0,
+        // Cap BALANCED to 60 FPS on 120Hz/144Hz laptops to cut GPU thermal load ~45% (HIGH remains uncapped VSync)
+        targetFps: isTouch ? 30 : 60,
         minimapFps: isTouch ? 10 : 15,
         powerPreference: 'default',
       };

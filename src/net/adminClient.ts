@@ -3,6 +3,7 @@ import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
 import { TerrainMaterialKind } from '../../shared/terrainMaterials.mjs';
 import { MapAssetDefinition, MapAssetModelMeta } from '../../shared/mapAssetTypes.mjs';
 import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
+import type { CurrencyDefinition, ItemAssetDefinition, ItemModelMeta } from '../../shared/itemAssetTypes.mjs';
 import type { EmbeddedBossSkill } from '../../shared/bossSkillFromModel.mjs';
 import { AssetCatalogItem, AssetKey, AssetOverrideEntry } from '../data/assetCatalog';
 import { PersistentPlayerProfile } from './dbClient';
@@ -840,5 +841,122 @@ export async function downloadAdminGltfTemplate(presetKey: string, filename: str
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function fetchAdminItemCatalog(): Promise<{
+  ok: boolean;
+  currencies?: CurrencyDefinition[];
+  items?: ItemAssetDefinition[];
+  version?: number;
+  templates?: Record<string, AdminGltfTemplatePresetMeta>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/item-assets', { headers: adminHeaders() });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải Kho Vũ Khí & Vật Phẩm.' };
+  }
+}
+
+export async function saveAdminItemAsset(item: ItemAssetDefinition): Promise<{
+  ok: boolean;
+  item?: ItemAssetDefinition;
+  items?: ItemAssetDefinition[];
+  currencies?: CurrencyDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/item-assets', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ item }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu vật phẩm.' };
+  }
+}
+
+export async function deleteAdminItemAsset(id: string): Promise<{
+  ok: boolean;
+  items?: ItemAssetDefinition[];
+  currencies?: CurrencyDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/admin/item-assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể xóa vật phẩm.' };
+  }
+}
+
+export async function saveAdminCurrency(currency: CurrencyDefinition): Promise<{
+  ok: boolean;
+  currency?: CurrencyDefinition;
+  currencies?: CurrencyDefinition[];
+  items?: ItemAssetDefinition[];
+  version?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/currencies', {
+      method: 'POST',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ currency }),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể lưu tiền tệ.' };
+  }
+}
+
+export async function uploadAdminItemGlb(file: File): Promise<{
+  ok: boolean;
+  sha256?: string;
+  url?: string;
+  modelMeta?: ItemModelMeta;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/item-assets/upload-glb', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-Asset-Filename': encodeURIComponent(file.name || 'item.glb'),
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải model .glb lên máy chủ.' };
+  }
+}
+
+export async function uploadAdminItemIcon(file: File): Promise<{
+  ok: boolean;
+  sha256?: string;
+  url?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/item-assets/upload-icon', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': file.type || 'image/png',
+        'X-Asset-Filename': encodeURIComponent(file.name || 'icon.png'),
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải ảnh icon 2D lên máy chủ.' };
   }
 }

@@ -35,6 +35,7 @@ import {
 import { GlbPreview3D } from './GlbPreview3D';
 import { GrassCoverPreview3D } from './GrassCoverPreview3D';
 import { AdminNumericInput } from './AdminNumericInput';
+import { FieldHelpLabel } from './FieldHelpLabel';
 
 const SWAY_PRESET_LABELS: Record<GrassSwayPreset, { label: string; windSpeed: number; windStrength: number; gustStrength: number }> = {
   BREEZE: { label: 'Gió nhẹ (Breeze)', windSpeed: 2.0, windStrength: 0.18, gustStrength: 0.06 },
@@ -483,8 +484,8 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
             Vật liệu mặc định toàn bản đồ (Đường Mòn, Bờ Sông &amp; Cầu)
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <label className="space-y-1 text-xs">
-              <span className="text-stone-300 font-medium">Nền đường mòn</span>
+            <div className="space-y-1 text-xs">
+              <FieldHelpLabel label="Nền đường mòn" helpKey="terrainDefaultTrail" />
               <select
                 value={draft.terrainSurfaces?.trailMaterialId || 'trail_dirt'}
                 onChange={(e) =>
@@ -500,9 +501,9 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="text-stone-300 font-medium">Bờ sông / hồ mặc định</span>
+            </div>
+            <div className="space-y-1 text-xs">
+              <FieldHelpLabel label="Bờ sông / hồ mặc định" helpKey="terrainDefaultBank" />
               <select
                 value={draft.terrainSurfaces?.bankMaterialId || 'bank_sand'}
                 onChange={(e) =>
@@ -518,9 +519,9 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="text-stone-300 font-medium">Kiểu cầu sông sâu</span>
+            </div>
+            <div className="space-y-1 text-xs">
+              <FieldHelpLabel label="Kiểu cầu sông sâu" helpKey="terrainDefaultBridge" />
               <select
                 value={draft.terrainSurfaces?.bridgeMaterialId || 'bridge_timber'}
                 onChange={(e) =>
@@ -536,7 +537,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
           </div>
         </div>
 
@@ -707,6 +708,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                   <ProceduralTilePreview material={selected} />
                 )}
 
+                <FieldHelpLabel label="Tải lên model / vật liệu 3D (.glb)" helpKey="terrainGlbUpload" />
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     ref={fileInputRef}
@@ -779,8 +781,8 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
 
               {/* Editable properties */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <label className="space-y-1 text-xs">
-                  <span className="text-stone-300 font-semibold">Tên tiếng Việt</span>
+                <div className="space-y-1 text-xs">
+                  <FieldHelpLabel label="Tên tiếng Việt" helpKey="terrainMatName" />
                   <input
                     type="text"
                     value={selected.name.vi}
@@ -791,9 +793,9 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                     }
                     className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-stone-100"
                   />
-                </label>
-                <label className="space-y-1 text-xs">
-                  <span className="text-stone-300 font-semibold">English Name</span>
+                </div>
+                <div className="space-y-1 text-xs">
+                  <FieldHelpLabel label="English Name" helpKey="terrainMatName" />
                   <input
                     type="text"
                     value={selected.name.en}
@@ -804,10 +806,10 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                     }
                     className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-stone-100"
                   />
-                </label>
+                </div>
 
-                <label className="space-y-1 text-xs">
-                  <span className="text-stone-300 font-semibold">Màu chính (Albedo / Tint)</span>
+                <div className="space-y-1 text-xs">
+                  <FieldHelpLabel label="Màu chính (Albedo / Tint)" helpKey="terrainColor" />
                   <div className="flex items-center gap-2">
                     <input
                       type="color"
@@ -830,16 +832,19 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       className="flex-1 rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-xs text-stone-200"
                     />
                   </div>
-                </label>
+                </div>
 
-                <label className="space-y-1 text-xs">
-                  <span className="text-stone-300 font-semibold">
-                    {selected.kind === 'GROUND_COVER'
-                      ? 'Màu Đá Cuội (Pebble Tint)'
-                      : selected.kind === 'BRIDGE'
-                        ? 'Màu Lan Can (Rail)'
-                        : 'Màu Nhấn (Accent)'}
-                  </span>
+                <div className="space-y-1 text-xs">
+                  <FieldHelpLabel
+                    label={
+                      selected.kind === 'GROUND_COVER'
+                        ? 'Màu Đá Cuội (Pebble Tint)'
+                        : selected.kind === 'BRIDGE'
+                          ? 'Màu Lan Can (Rail)'
+                          : 'Màu Nhấn (Accent)'
+                    }
+                    helpKey="terrainAccentColor"
+                  />
                   <div className="flex items-center gap-2">
                     <input
                       type="color"
@@ -862,12 +867,12 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       className="flex-1 rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-xs text-stone-200"
                     />
                   </div>
-                </label>
+                </div>
 
                 {(selected.kind === 'GROUND' || selected.kind === 'TRAIL' || selected.kind === 'BANK') && (
                   <>
-                    <label className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Hoa văn procedural mặc định</span>
+                    <div className="space-y-1 text-xs">
+                      <FieldHelpLabel label="Hoa văn procedural mặc định" helpKey="terrainStyle" />
                       <select
                         value={selected.style}
                         onChange={(e) =>
@@ -883,9 +888,9 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           </option>
                         ))}
                       </select>
-                    </label>
+                    </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Kích thước 1 ô lặp (mét)</span>
+                      <FieldHelpLabel label="Kích thước 1 ô lặp (mét)" helpKey="terrainTileSizeM" />
                       <AdminNumericInput
                         value={selected.tileSizeM}
                         min={0.5}
@@ -903,7 +908,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
 
                 {selected.kind === 'BANK' && (
                   <div className="space-y-1 text-xs sm:col-span-2">
-                    <span className="text-stone-300 font-semibold">Độ rộng bờ mở rộng mỗi phía (mét, 1.0 – 8.0)</span>
+                    <FieldHelpLabel label="Độ rộng bờ mở rộng mỗi phía (mét, 1.0 – 8.0)" helpKey="terrainBankWidthExtra" />
                     <AdminNumericInput
                       value={selected.params.bankWidthExtra ?? 3.6}
                       min={1}
@@ -921,8 +926,8 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                 {selected.kind === 'GROUND_COVER' && (
                   <>
                     {/* Grass tip color */}
-                    <label className="space-y-1 text-xs sm:col-span-2">
-                      <span className="text-lime-300 font-semibold">Màu Ngọn Cỏ (Grass Tip Gradient)</span>
+                    <div className="space-y-1 text-xs sm:col-span-2">
+                      <FieldHelpLabel label="Màu Ngọn Cỏ (Grass Tip Gradient)" helpKey="terrainGrassTipColor" />
                       <div className="flex items-center gap-2">
                         <input
                           type="color"
@@ -947,10 +952,10 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           className="flex-1 rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-xs text-stone-200"
                         />
                       </div>
-                    </label>
+                    </div>
 
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Mật độ cỏ (0 – 2.0)</span>
+                      <FieldHelpLabel label="Mật độ cỏ (0 – 2.0)" helpKey="terrainGrassDensity" />
                       <AdminNumericInput
                         value={selected.params.grassDensity ?? 1}
                         min={0}
@@ -964,7 +969,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Hệ số chiều cao lá cỏ (0.4 – 2.5)</span>
+                      <FieldHelpLabel label="Hệ số chiều cao lá cỏ (0.4 – 2.5)" helpKey="terrainGrassHeightMult" />
                       <AdminNumericInput
                         value={selected.params.grassHeightMult ?? 1}
                         min={0.4}
@@ -978,7 +983,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Scale cỏ nhỏ nhất (0.3 – 3.0)</span>
+                      <FieldHelpLabel label="Scale cỏ nhỏ nhất (0.3 – 3.0)" helpKey="terrainGrassScaleRange" />
                       <AdminNumericInput
                         value={selected.params.grassScaleMin ?? 0.72}
                         min={0.3}
@@ -992,7 +997,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Scale cỏ lớn nhất (0.35 – 3.5)</span>
+                      <FieldHelpLabel label="Scale cỏ lớn nhất (0.35 – 3.5)" helpKey="terrainGrassScaleRange" />
                       <AdminNumericInput
                         value={selected.params.grassScaleMax ?? 1.3}
                         min={0.35}
@@ -1009,9 +1014,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                     {/* Sway animation block */}
                     <div className="sm:col-span-2 rounded-xl border border-lime-500/30 bg-lime-950/20 p-3 space-y-3 mt-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-bold uppercase tracking-wider text-lime-300">
-                          Animation Cỏ Đung Đưa &amp; Rẽ Cỏ (Vertex Shader)
-                        </span>
+                        <FieldHelpLabel label="Animation Cỏ Đung Đưa & Rẽ Cỏ (Vertex Shader)" helpKey="terrainSwayPreset" />
                         <select
                           value={selected.params.swayPreset || 'BREEZE'}
                           onChange={(e) => {
@@ -1036,7 +1039,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                         <div className="space-y-1 text-xs">
-                          <span className="text-stone-300 font-medium">Tốc độ gió (0 – 6)</span>
+                          <FieldHelpLabel label="Tốc độ gió (0 – 6)" helpKey="terrainWindSpeed" />
                           <AdminNumericInput
                             value={selected.params.windSpeed ?? 2.0}
                             min={0}
@@ -1050,7 +1053,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           />
                         </div>
                         <div className="space-y-1 text-xs">
-                          <span className="text-stone-300 font-medium">Độ nghiêng gió (0 – 0.6)</span>
+                          <FieldHelpLabel label="Độ nghiêng gió (0 – 0.6)" helpKey="terrainWindStrength" />
                           <AdminNumericInput
                             value={selected.params.windStrength ?? 0.18}
                             min={0}
@@ -1064,7 +1067,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           />
                         </div>
                         <div className="space-y-1 text-xs">
-                          <span className="text-stone-300 font-medium">Gió giật (0 – 0.3)</span>
+                          <FieldHelpLabel label="Gió giật (0 – 0.3)" helpKey="terrainGustStrength" />
                           <AdminNumericInput
                             value={selected.params.gustStrength ?? 0.06}
                             min={0}
@@ -1078,7 +1081,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           />
                         </div>
                         <div className="space-y-1 text-xs">
-                          <span className="text-stone-300 font-medium">Hướng gió (0° – 360°)</span>
+                          <FieldHelpLabel label="Hướng gió (0° – 360°)" helpKey="terrainWindDirectionDeg" />
                           <AdminNumericInput
                             value={selected.params.windDirectionDeg ?? 35}
                             min={0}
@@ -1092,7 +1095,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           />
                         </div>
                         <div className="space-y-1 text-xs">
-                          <span className="text-stone-300 font-medium">Bán kính rẽ cỏ (m)</span>
+                          <FieldHelpLabel label="Bán kính rẽ cỏ (m)" helpKey="terrainPlayerBendRadius" />
                           <AdminNumericInput
                             value={selected.params.playerBendRadius ?? 1.5}
                             min={0}
@@ -1106,7 +1109,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                           />
                         </div>
                         <div className="space-y-1 text-xs">
-                          <span className="text-stone-300 font-medium">Lực rạp khi đi qua</span>
+                          <FieldHelpLabel label="Lực rạp khi đi qua" helpKey="terrainPlayerBendStrength" />
                           <AdminNumericInput
                             value={selected.params.playerBendStrength ?? 0.72}
                             min={0}
@@ -1123,7 +1126,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                     </div>
 
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Mật độ đá cuội (0 – 2.0)</span>
+                      <FieldHelpLabel label="Mật độ đá cuội (0 – 2.0)" helpKey="terrainPebbleDensity" />
                       <AdminNumericInput
                         value={selected.params.pebbleDensity ?? 0.25}
                         min={0}
@@ -1137,7 +1140,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Đá cuội nhỏ nhất (m)</span>
+                      <FieldHelpLabel label="Đá cuội nhỏ nhất (m)" helpKey="terrainPebbleScaleRange" />
                       <AdminNumericInput
                         value={selected.params.pebbleScaleMin ?? 0.07}
                         min={0.03}
@@ -1151,7 +1154,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs sm:col-span-2">
-                      <span className="text-stone-300 font-semibold">Đá cuội lớn nhất (m)</span>
+                      <FieldHelpLabel label="Đá cuội lớn nhất (m)" helpKey="terrainPebbleScaleRange" />
                       <AdminNumericInput
                         value={selected.params.pebbleScaleMax ?? 0.19}
                         min={0.04}
@@ -1170,7 +1173,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                 {selected.kind === 'WATER' && (
                   <>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Tốc độ chảy (flowSpeed)</span>
+                      <FieldHelpLabel label="Tốc độ chảy (flowSpeed)" helpKey="terrainWaterFlowSpeed" />
                       <AdminNumericInput
                         value={selected.params.flowSpeed ?? 0.95}
                         min={0}
@@ -1184,7 +1187,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Độ rộng bọt bờ (foamWidth)</span>
+                      <FieldHelpLabel label="Độ rộng bọt bờ (foamWidth)" helpKey="terrainWaterFoamWidth" />
                       <AdminNumericInput
                         value={selected.params.foamWidth ?? 0.12}
                         min={0}
@@ -1198,7 +1201,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Độ trong đục (opacity)</span>
+                      <FieldHelpLabel label="Độ trong đục (opacity)" helpKey="terrainWaterOpacity" />
                       <AdminNumericInput
                         value={selected.params.opacity ?? 0.85}
                         min={0.3}
@@ -1212,7 +1215,7 @@ export function AdminTerrainMaterialsTab({ pushToast }: AdminTerrainMaterialsTab
                       />
                     </div>
                     <div className="space-y-1 text-xs">
-                      <span className="text-stone-300 font-semibold">Độ lấp lánh (shimmerStrength)</span>
+                      <FieldHelpLabel label="Độ lấp lánh (shimmerStrength)" helpKey="terrainWaterShimmer" />
                       <AdminNumericInput
                         value={selected.params.shimmerStrength ?? 0.55}
                         min={0}

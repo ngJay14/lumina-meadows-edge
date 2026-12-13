@@ -28,6 +28,8 @@ import { applyAssetManifest } from '../store/useAssetStore';
 import { applyLiveMapAssets } from '../store/useMapAssetStore';
 import { applyLiveCreatureAssets } from '../store/useCreatureAssetStore';
 import { applyLiveSkills } from '../store/useSkillCatalogStore';
+import { applyLiveItemCatalog } from '../store/useItemAssetStore';
+import type { CurrencyDefinition, ItemAssetDefinition } from '../../shared/itemAssetTypes.mjs';
 import type { BossSkillDefinition } from '../../shared/bossSkillTypes.mjs';
 import type { BossTelegraphPlan } from '../../shared/bossSkillEngine.mjs';
 import { MapAssetDefinition } from '../../shared/mapAssetTypes.mjs';
@@ -51,10 +53,14 @@ export interface PlayerStatePacket {
   hp: number;
   maxHp: number;
   level: number;
-  meleeColor: string;
-  meleeType: WeaponType;
-  meleeRarity: Rarity;
-  bowColor: string;
+  meleeColor?: string;
+  meleeType?: WeaponType;
+  meleeRarity?: Rarity;
+  meleeItemDefId?: string;
+  meleeModelUrl?: string;
+  bowColor?: string;
+  bowItemDefId?: string;
+  bowModelUrl?: string;
   isAttacking: boolean;
   usingBow: boolean;
   isDodging: boolean;
@@ -74,6 +80,24 @@ export interface PlayerStatePacket {
   healingDone?: number;
   deaths?: number;
   deathCause?: string | null;
+}
+
+export interface PlayerMetaPacket {
+  maxHp: number;
+  level: number;
+  meleeColor: string;
+  meleeType: WeaponType;
+  meleeRarity: Rarity;
+  meleeItemDefId?: string;
+  meleeModelUrl?: string;
+  bowColor: string;
+  bowItemDefId?: string;
+  bowModelUrl?: string;
+  damageDealt: number;
+  damageTaken: number;
+  healingDone: number;
+  deaths: number;
+  deathCause: string | null;
 }
 
 type EventTarget = 'HOST' | 'OTHERS' | 'ALL' | 'PLAYER';
@@ -163,10 +187,30 @@ class MultiplayerClient {
       }
       if ((s.mode === 'COOP' || s.mode === 'PVP') && s.roomCode) {
         gameRefs.remotePlayers.clear();
+        const lang = s.language;
+        const disconnectMsg =
+          lang === 'en'
+            ? 'Disconnected from the room server!'
+            : 'Mất kết nối tới máy chủ phòng chơi!';
+        const disconnectSub =
+          lang === 'en'
+            ? `Room ${s.roomCode} • Please check your network and rejoin.`
+            : `Phòng ${s.roomCode} • Vui lòng kiểm tra mạng và vào lại.`;
         s.setMultiplayerPatch({
           connectionStatus: 'DISCONNECTED',
-          roomError: 'Mất kết nối tới phòng chơi.',
+          roomError: disconnectMsg,
+          roomNotice: `📡 ${disconnectMsg}`,
         });
+        s.pushRoomToast({
+          kind: 'SELF_DISCONNECT',
+          title: disconnectMsg,
+          subtitle: disconnectSub,
+          durationMs: 7500,
+        });
+        if (s.started) {
+          s.showEventBanner(`📡 ${disconnectMsg}`, 5500);
+        }
+        soundEngine.playPlayerLeave(true);
       } else {
         s.setMultiplayerPatch({ connectionStatus: 'DISCONNECTED' });
       }
@@ -292,15 +336,20 @@ class MultiplayerClient {
 
   public sendPlayerState(pkt: PlayerStatePacket, urgent = false): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    // Client-side backpressure guard: skip droppable state frame if TCP buffer is backed up (> 48KB)
-    // so PING & combat GAME_EVENT packets NEVER get trapped behind queued movement/world frames!
-    if (!urgent && this.ws.bufferedAmount > 48 * 1024) return;
+    // Tight 16KB client backpressure guard: never let queued movement frames delay PING or combat GAME_EVENTs!
+    if (!urgent && this.ws.bufferedAmount > 16 * 1024) return;
     this.ws.send(JSON.stringify({ type: 'PLAYER_STATE', ...pkt }));
+  }
+
+  public sendPlayerMeta(pkt: PlayerMetaPacket): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.ws.bufferedAmount > 24 * 1024) return;
+    this.ws.send(JSON.stringify({ type: 'PLAYER_META', ...pkt }));
   }
 
   public sendWorldSnapshot(snapshot: WorldNetSnapshot): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    if (this.ws.bufferedAmount > 48 * 1024) return;
+    if (this.ws.bufferedAmount > 16 * 1024) return;
     this.ws.send(JSON.stringify({ type: 'WORLD_SNAPSHOT', snapshot }));
   }
 
@@ -537,6 +586,15 @@ class MultiplayerClient {
         break;
       }
 
+      case 'ITEM_ASSETS_UPDATED': {
+        applyLiveItemCatalog(
+          msg.currencies as CurrencyDefinition[] | undefined,
+          msg.items as ItemAssetDefinition[] | undefined,
+          typeof msg.version === 'number' ? msg.version : undefined
+        );
+        break;
+      }
+
       case 'FORCE_LOGOUT': {
         const reason = String(
           msg.reason ?? 'Phiên đăng nhập của bạn đã bị Quản trị viên kết thúc.'
@@ -648,6 +706,7 @@ class MultiplayerClient {
         const room = msg.room as RoomSnapshot;
         const lang = store.language;
         const joinedName = String(msg.playerName ?? 'Warden');
+        const joinedMember = room.players.find((p) => p.id === String(msg.playerId ?? ''));
         this.syncRoomPlayers(room, store.myPlayerId);
         const joinNotice =
           lang === 'en'
@@ -657,6 +716,16 @@ class MultiplayerClient {
           roomPlayers: room.players,
           isHost: room.hostId === store.myPlayerId,
           roomNotice: joinNotice,
+        });
+        store.pushRoomToast({
+          kind: 'JOIN',
+          title:
+            lang === 'en'
+              ? `${joinedName} joined the room`
+              : `${joinedName} đã vào phòng`,
+          subtitle: `${room.players.length}/${room.maxPlayers}`,
+          cloakColor: joinedMember?.cloakColor ?? '#10b981',
+          durationMs: 4000,
         });
         if (store.started) {
           store.showEventBanner(joinNotice, 3400);
@@ -672,6 +741,7 @@ class MultiplayerClient {
         const lang = store.language;
         const leftId = String(msg.playerId ?? '');
         const leftName = String(msg.playerName ?? 'Warden');
+        const leftCloak = String(msg.cloakColor ?? '#fb7185');
         const reason = String(msg.reason ?? 'LEAVE');
         const isDisconnect = reason === 'DISCONNECT';
         const isPvpRoom = (msg.roomMode ?? room.roomMode) === 'PVP';
@@ -690,40 +760,57 @@ class MultiplayerClient {
         const actionLabel =
           lang === 'en'
             ? isDisconnect
-              ? 'disconnected'
+              ? 'disconnected and left the room'
               : isPvpRoom && wasInMatch
               ? 'left the PvP match'
               : 'left the room'
             : isDisconnect
-            ? 'đã mất kết nối'
+            ? 'đã mất kết nối và rời khỏi phòng'
             : isPvpRoom && wasInMatch
             ? 'đã rời trận PvP'
-            : 'đã rời phòng';
+            : 'đã rời khỏi phòng';
 
         const countSuffix =
           isPvpRoom && wasInMatch
             ? lang === 'en'
-              ? `• ${aliveCount} alive`
-              : `• Còn ${aliveCount} người sống sót`
-            : `(${room.players.length}/${room.maxPlayers})`;
+              ? `${aliveCount} alive`
+              : `Còn ${aliveCount} người sống sót`
+            : `${room.players.length}/${room.maxPlayers}`;
 
-        const hostSuffix = msg.hostChanged
+        const hostSubtitle = msg.hostChanged
           ? lang === 'en'
             ? nowHost
-              ? ' • 👑 You are now the Host!'
-              : ` • 👑 ${newHostName} is now Host`
+              ? '👑 You are now the Host!'
+              : `👑 ${newHostName} is now Host`
             : nowHost
-            ? ' • 👑 Bạn trở thành Chủ phòng!'
-            : ` • 👑 ${newHostName} trở thành Chủ phòng`
+            ? '👑 Bạn trở thành Chủ phòng mới!'
+            : `👑 ${newHostName} trở thành Chủ phòng mới`
           : '';
 
-        const notice = `${icon} ${leftName} ${actionLabel} ${countSuffix}${hostSuffix}`;
+        const hostSuffix = hostSubtitle ? ` • ${hostSubtitle}` : '';
+        const notice = `${icon} ${leftName} ${actionLabel} (${countSuffix})${hostSuffix}`;
 
         store.setMultiplayerPatch({
           roomPlayers: room.players,
           isHost: nowHost,
           roomNotice: notice,
         });
+        store.pushRoomToast({
+          kind: isDisconnect ? 'DISCONNECT' : 'LEAVE',
+          title: `${leftName} ${actionLabel}`,
+          subtitle: hostSubtitle ? `${countSuffix} • ${hostSubtitle}` : countSuffix,
+          cloakColor: leftCloak,
+          durationMs: 6000,
+        });
+        store.addChatMessage({
+          id: `sys-left-${leftId}-${Number(msg.timestamp ?? Date.now())}`,
+          senderId: 'SYSTEM',
+          senderName: lang === 'en' ? 'System' : 'Hệ thống',
+          cloakColor: isDisconnect ? '#fb7185' : '#fbbf24',
+          text: notice,
+          createdAt: Number(msg.timestamp ?? Date.now()),
+        });
+        soundEngine.playPlayerLeave(isDisconnect);
         if (store.started) {
           store.showEventBanner(notice, 5000);
           if (isPvpRoom) {
@@ -914,6 +1001,31 @@ class MultiplayerClient {
         break;
       }
 
+      case 'PLAYER_META': {
+        const pid = String(msg.playerId ?? '');
+        if (!pid || pid === store.myPlayerId) break;
+        const rp = gameRefs.remotePlayers.get(pid);
+        if (!rp) break;
+        if (typeof msg.name === 'string') rp.name = msg.name;
+        if (typeof msg.cloakColor === 'string') rp.cloakColor = msg.cloakColor;
+        if (typeof msg.maxHp === 'number') rp.maxHp = msg.maxHp;
+        if (typeof msg.level === 'number') rp.level = msg.level;
+        if (typeof msg.meleeColor === 'string') rp.meleeColor = msg.meleeColor;
+        if (typeof msg.meleeType === 'string') rp.meleeType = msg.meleeType as WeaponType;
+        if (typeof msg.meleeRarity === 'string') rp.meleeRarity = msg.meleeRarity as Rarity;
+        if (typeof msg.meleeItemDefId === 'string') rp.meleeItemDefId = msg.meleeItemDefId;
+        if (typeof msg.meleeModelUrl === 'string') rp.meleeModelUrl = msg.meleeModelUrl;
+        if (typeof msg.bowColor === 'string') rp.bowColor = msg.bowColor;
+        if (typeof msg.bowItemDefId === 'string') rp.bowItemDefId = msg.bowItemDefId;
+        if (typeof msg.bowModelUrl === 'string') rp.bowModelUrl = msg.bowModelUrl;
+        if (typeof msg.damageDealt === 'number') rp.damageDealt = msg.damageDealt;
+        if (typeof msg.damageTaken === 'number') rp.damageTaken = msg.damageTaken;
+        if (typeof msg.healingDone === 'number') rp.healingDone = msg.healingDone;
+        if (typeof msg.deaths === 'number') rp.deaths = msg.deaths;
+        if (typeof msg.deathCause === 'string' && msg.deathCause) rp.deathCause = msg.deathCause;
+        break;
+      }
+
       case 'PLAYER_STATE': {
         const pid = String(msg.playerId ?? '');
         if (!pid || pid === store.myPlayerId) break;
@@ -953,7 +1065,11 @@ class MultiplayerClient {
             meleeColor: String(msg.meleeColor ?? '#bdc3c7'),
             meleeType: (msg.meleeType as WeaponType) ?? 'SWORD',
             meleeRarity: (msg.meleeRarity as Rarity) ?? 'COMMON',
+            meleeItemDefId: typeof msg.meleeItemDefId === 'string' ? msg.meleeItemDefId : undefined,
+            meleeModelUrl: typeof msg.meleeModelUrl === 'string' ? msg.meleeModelUrl : undefined,
             bowColor: String(msg.bowColor ?? '#a0522d'),
+            bowItemDefId: typeof msg.bowItemDefId === 'string' ? msg.bowItemDefId : undefined,
+            bowModelUrl: typeof msg.bowModelUrl === 'string' ? msg.bowModelUrl : undefined,
             isAttacking: Boolean(msg.isAttacking),
             usingBow: Boolean(msg.usingBow),
             isDodging: Boolean(msg.isDodging),
@@ -1019,7 +1135,11 @@ class MultiplayerClient {
           rp.meleeColor = String(msg.meleeColor ?? rp.meleeColor);
           rp.meleeType = (msg.meleeType as WeaponType) ?? rp.meleeType;
           rp.meleeRarity = (msg.meleeRarity as Rarity) ?? rp.meleeRarity;
+          if (typeof msg.meleeItemDefId === 'string') rp.meleeItemDefId = msg.meleeItemDefId;
+          if (typeof msg.meleeModelUrl === 'string') rp.meleeModelUrl = msg.meleeModelUrl;
           rp.bowColor = String(msg.bowColor ?? rp.bowColor);
+          if (typeof msg.bowItemDefId === 'string') rp.bowItemDefId = msg.bowItemDefId;
+          if (typeof msg.bowModelUrl === 'string') rp.bowModelUrl = msg.bowModelUrl;
           rp.isAttacking = Boolean(msg.isAttacking);
           rp.usingBow = Boolean(msg.usingBow);
           rp.isDodging = Boolean(msg.isDodging);

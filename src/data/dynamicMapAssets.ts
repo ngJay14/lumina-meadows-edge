@@ -304,7 +304,16 @@ export function sampleDynamicSlowZoneAt(
   return { inSlow, slowMultiplier: slowest, dotDamagePerSec: maxDot };
 }
 
-export function isNearDynamicShopForge(x: number, z: number, extraMargin = 0): boolean {
+export type StationServiceKind = 'SHOP' | 'EXCHANGE' | 'FORGE' | 'REPAIR';
+
+export interface NearbyShopStationInfo {
+  instanceId: string;
+  nameVi: string;
+  nameEn: string;
+  services: StationServiceKind[];
+}
+
+export function findNearbyDynamicShopForge(x: number, z: number, extraMargin = 0): NearbyShopStationInfo | null {
   for (let i = 0; i < activeDynamicMapAssets.length; i++) {
     const inst = activeDynamicMapAssets[i];
     if (inst.behaviorType !== 'SHOP_FORGE') continue;
@@ -312,9 +321,26 @@ export function isNearDynamicShopForge(x: number, z: number, extraMargin = 0): b
     const r = Number(def?.behaviorConfig?.interactRadius ?? 3.2) + extraMargin;
     const dx = x - inst.x;
     const dz = z - inst.z;
-    if (dx * dx + dz * dz <= r * r) return true;
+    if (dx * dx + dz * dz <= r * r) {
+      const rawServices = Array.isArray(def?.behaviorConfig?.stationServices)
+        ? (def.behaviorConfig.stationServices as unknown[]).filter(
+            (s): s is StationServiceKind =>
+              s === 'SHOP' || s === 'EXCHANGE' || s === 'FORGE' || s === 'REPAIR'
+          )
+        : [];
+      return {
+        instanceId: inst.instanceId,
+        nameVi: def?.name?.vi || 'Cửa Hàng & Bàn Rèn',
+        nameEn: def?.name?.en || 'Store & Forge',
+        services: rawServices.length > 0 ? rawServices : ['SHOP', 'EXCHANGE', 'FORGE'],
+      };
+    }
   }
-  return false;
+  return null;
+}
+
+export function isNearDynamicShopForge(x: number, z: number, extraMargin = 0): boolean {
+  return findNearbyDynamicShopForge(x, z, extraMargin) !== null;
 }
 
 export function isNearDynamicPortal(x: number, z: number): string | null {

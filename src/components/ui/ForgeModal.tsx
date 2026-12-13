@@ -1,351 +1,808 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Cloud,
+  ArrowLeftRight,
+  BookOpen,
   Crosshair,
   Flame,
   FlaskConical,
+  Gem,
   Hammer,
-  ShieldAlert,
+  Info,
+  ShoppingBag,
   Sparkles,
   Sword,
+  Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
+import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemAssetStore';
+import { getWeaponDisplayName } from '../../data/perks';
 import {
-  FORGE_UPGRADE_COSTS,
-  getWeaponDisplayName,
-  SHOP_PRICES,
-  TACTICAL_ITEM_META,
-} from '../../data/perks';
-import { RARITY_COLORS } from '../../data/weapons';
-import { TACTICAL_TEXT_I18N, tr } from '../../i18n/translations';
+  computeSingleLevelEnhanceDelta,
+  getForgeStoneCost,
+  getForgeSuccessRate,
+  getForgeUpgradeCost,
+  getWeaponBaseDamage,
+  RARITY_COLORS,
+} from '../../data/weapons';
+import { getLiveGameConfig } from '../../data/gameConfig';
+import { tr } from '../../i18n/translations';
 import { useMobileEnv } from '../../utils/mobile';
+import type { StationServiceKind } from '../../data/dynamicMapAssets';
+import type { ItemAssetDefinition } from '../../../shared/itemAssetTypes.mjs';
 
-type ShopItemId =
-  | 'UPGRADE_MELEE'
-  | 'UPGRADE_BOW'
-  | 'POTION'
-  | 'ARROWS'
-  | 'TORCH'
-  | 'SMOKE_BOMB'
-  | 'BEAR_TRAP';
+function CurrencyBadge({ amount, size = 'sm' }: { amount: number; size?: 'sm' | 'md' }) {
+  const cur = useItemAssetStore((s) => s.primaryCurrency);
+  const language = useGameStore((s) => s.language);
+  const label = language === 'en' ? cur.name.en : cur.name.vi;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 font-mono font-extrabold ${
+        size === 'md' ? 'text-sm' : 'text-xs'
+      }`}
+      style={{ color: cur.colorHex || '#facc15' }}
+      title={label}
+    >
+      {cur.iconUrl ? (
+        <img src={cur.iconUrl} alt="" className="w-4 h-4 rounded object-contain" />
+      ) : (
+        <span>{cur.symbol || '✦'}</span>
+      )}
+      <span>{amount}</span>
+    </span>
+  );
+}
+
+function ItemIcon({ item }: { item: ItemAssetDefinition }) {
+  if (item.iconUrl) {
+    return <img src={item.iconUrl} alt="" className="w-6 h-6 rounded object-contain" />;
+  }
+  const color = item.colorHex || RARITY_COLORS[item.rarity] || '#facc15';
+  if (item.itemType === 'WEAPON') {
+    return item.weaponClass === 'BOW' ? (
+      <Crosshair className="w-5 h-5" style={{ color }} />
+    ) : (
+      <Sword className="w-5 h-5" style={{ color }} />
+    );
+  }
+  if (item.itemType === 'CONSUMABLE_HP') return <FlaskConical className="w-5 h-5 text-rose-400" />;
+  if (item.itemType === 'CONSUMABLE_STAMINA') return <Zap className="w-5 h-5 text-cyan-300" />;
+  if (item.itemType === 'TORCH') return <Flame className="w-5 h-5 text-orange-400" />;
+  if (item.itemType === 'REPAIR_ITEM') return <Wrench className="w-5 h-5 text-emerald-400" />;
+  if (item.itemType === 'ENHANCE_STONE') return <Flame className="w-5 h-5" style={{ color }} />;
+  if (item.itemType === 'MANA_STONE') return <Gem className="w-5 h-5" style={{ color }} />;
+  return <Sparkles className="w-5 h-5" style={{ color }} />;
+}
 
 export function ForgeModal() {
   const { isCompactLandscape } = useMobileEnv();
   const forgeOpen = useGameStore((s) => s.forgeOpen);
-  const mode = useGameStore((s) => s.mode);
+  const stationServices = useGameStore((s) => s.forgeStationServices);
+  const stationTitle = useGameStore((s) => s.forgeStationTitle);
   const player = useGameStore((s) => s.player);
   const language = useGameStore((s) => s.language);
   const toggleForge = useGameStore((s) => s.toggleForge);
-  const upgradeEquippedWeapon = useGameStore((s) => s.upgradeEquippedWeapon);
-  const buyShopPotion = useGameStore((s) => s.buyShopPotion);
-  const buyShopArrows = useGameStore((s) => s.buyShopArrows);
-  const buyShopTorch = useGameStore((s) => s.buyShopTorch);
-  const buyTacticalItem = useGameStore((s) => s.buyTacticalItem);
+  const upgradeWeaponById = useGameStore((s) => s.upgradeWeaponById);
+  const buyStoreItem = useGameStore((s) => s.buyStoreItem);
+  const exchangeManaStone = useGameStore((s) => s.exchangeManaStone);
+  const exchangeAllManaStones = useGameStore((s) => s.exchangeAllManaStones);
+  const repairWeaponWithItem = useGameStore((s) => s.repairWeaponWithItem);
 
-  const [selectedId, setSelectedId] = useState<ShopItemId | null>(null);
+  const primaryCurrency = useItemAssetStore((s) => s.primaryCurrency);
+  const shopItems = useItemAssetStore((s) => s.shopItems);
+  const manaStones = useItemAssetStore((s) => s.manaStones);
+  const repairItems = useItemAssetStore((s) => s.repairItems);
+  const enhanceStones = useItemAssetStore((s) => s.enhanceStones);
+  const itemById = useItemAssetStore((s) => s.byId);
+  const openInspectItem = useItemAssetStore((s) => s.openInspectItem);
+  const openInspectCurrency = useItemAssetStore((s) => s.openInspectCurrency);
+
+  const allowedServices: StationServiceKind[] =
+    stationServices && stationServices.length > 0 ? stationServices : ['SHOP', 'EXCHANGE', 'FORGE'];
+  const [activeTab, setActiveTab] = useState<StationServiceKind>(allowedServices[0]);
+  const [selectedStoneId, setSelectedStoneId] = useState<string>('');
+  const [forgeFeedback, setForgeFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
-    if (!forgeOpen) setSelectedId(null);
-  }, [forgeOpen]);
+    if (forgeOpen && !allowedServices.includes(activeTab)) {
+      setActiveTab(allowedServices[0]);
+    }
+    if (!forgeOpen) setForgeFeedback(null);
+  }, [forgeOpen, allowedServices, activeTab]);
+
+  const itemBag = player.itemBag ?? {};
+  useEffect(() => {
+    if (!forgeOpen || enhanceStones.length === 0) return;
+    if (selectedStoneId && enhanceStones.some((st) => st.id === selectedStoneId)) return;
+    const firstOwned = enhanceStones.find((st) => (itemBag[st.id] ?? 0) > 0);
+    setSelectedStoneId(firstOwned?.id ?? enhanceStones[0].id);
+  }, [forgeOpen, enhanceStones, selectedStoneId, itemBag]);
+  const ownedManaStones = useMemo(
+    () =>
+      manaStones
+        .map((ms) => ({ item: ms, qty: itemBag[ms.id] ?? 0 }))
+        .filter((x) => x.qty > 0),
+    [manaStones, itemBag]
+  );
+
+  const totalExchangeValue = useMemo(
+    () =>
+      ownedManaStones.reduce(
+        (sum, entry) => sum + entry.qty * Math.max(1, entry.item.stats.exchangeValue ?? entry.item.sellPrice ?? 10),
+        0
+      ),
+    [ownedManaStones]
+  );
 
   if (!forgeOpen) return null;
 
+  const curName = language === 'en' ? primaryCurrency.name.en : primaryCurrency.name.vi;
+  const headerTitle = stationTitle
+    ? language === 'en'
+      ? stationTitle.en
+      : stationTitle.vi
+    : tr(language, 'CỬA HÀNG & BÀN RÈN', 'STORE & FORGE');
+
+  const forgeCfg = getLiveGameConfig().forge;
   const meleeW = player.equippedMelee;
-  const meleeLv = meleeW.upgradeLevel ?? 0;
-  const meleeMax = meleeLv >= 3;
-  const meleeCost = meleeMax ? 0 : FORGE_UPGRADE_COSTS[meleeLv];
-  const meleeBase = meleeW.baseDamageBonus ?? meleeW.damageBonus;
-  const meleeNextDmg = meleeMax
-    ? meleeW.damageBonus
-    : Math.max(meleeBase + meleeLv + 1, Math.round(meleeBase * (1 + (meleeLv + 1) * 0.15)));
-  const meleeColor = RARITY_COLORS[meleeW.rarity];
-
   const bowW = player.equippedBow;
-  const bowLv = bowW.upgradeLevel ?? 0;
-  const bowMax = bowLv >= 3;
-  const bowCost = bowMax ? 0 : FORGE_UPGRADE_COSTS[bowLv];
-  const bowBase = bowW.baseDamageBonus ?? bowW.damageBonus;
-  const bowNextDmg = bowMax
-    ? bowW.damageBonus
-    : Math.max(bowBase + bowLv + 1, Math.round(bowBase * (1 + (bowLv + 1) * 0.15)));
-  const bowColor = RARITY_COLORS[bowW.rarity];
+  const activeStone = enhanceStones.find((st) => st.id === selectedStoneId) ?? enhanceStones[0] ?? null;
+  const ownedActiveStoneQty = activeStone ? itemBag[activeStone.id] ?? 0 : 0;
 
-  const smokeOwned = player.tacticalItems.filter((t) => t === 'SMOKE_BOMB').length;
-  const trapOwned = player.tacticalItems.filter((t) => t === 'BEAR_TRAP').length;
-  const tacticalFull = player.tacticalItems.length >= 2;
-
-  const tiles: {
-    id: ShopItemId;
-    title: string;
-    subtitle: string;
-    cost: number;
-    badgeTop: string;
-    borderColor: string;
-    icon: JSX.Element;
-    canBuy: boolean;
-    disabledLabel?: string;
-    actionLabel: string;
-    onBuy: () => void;
-  }[] = [
-    {
-      id: 'UPGRADE_MELEE',
-      title: `${tr(language, 'Cường hóa', 'Upgrade')}: ${getWeaponDisplayName(meleeW, language)}`,
-      subtitle: meleeMax
-        ? tr(language, `Đã đạt cấp tối đa (+3) • +${meleeW.damageBonus} ATK`, `Max level (+3) • +${meleeW.damageBonus} ATK`)
-        : tr(
-            language,
-            `Công: +${meleeW.damageBonus} → +${meleeNextDmg} (+15%)`,
-            `ATK: +${meleeW.damageBonus} → +${meleeNextDmg} (+15%)`
-          ),
-      cost: meleeCost,
-      badgeTop: `+${meleeLv}/3`,
-      borderColor: meleeColor,
-      icon: <Sword className="w-5 h-5 sm:w-6 sm:h-6" style={{ color: meleeColor }} />,
-      canBuy: !meleeMax && player.embers >= meleeCost,
-      disabledLabel: meleeMax ? tr(language, 'TỐI ĐA', 'MAX') : undefined,
-      actionLabel: meleeMax
-        ? tr(language, 'ĐÃ TỐI ĐA', 'MAXED')
-        : tr(language, `MUA +${meleeLv + 1} (${meleeCost}🔥)`, `UPGRADE (${meleeCost}🔥)`),
-      onBuy: () => upgradeEquippedWeapon('MELEE'),
-    },
-    {
-      id: 'UPGRADE_BOW',
-      title: `${tr(language, 'Cường hóa', 'Upgrade')}: ${getWeaponDisplayName(bowW, language)}`,
-      subtitle: bowMax
-        ? tr(language, `Đã đạt cấp tối đa (+3) • +${bowW.damageBonus} ATK`, `Max level (+3) • +${bowW.damageBonus} ATK`)
-        : tr(
-            language,
-            `Công: +${bowW.damageBonus} → +${bowNextDmg} (+15%)`,
-            `ATK: +${bowW.damageBonus} → +${bowNextDmg} (+15%)`
-          ),
-      cost: bowCost,
-      badgeTop: `+${bowLv}/3`,
-      borderColor: bowColor,
-      icon: <Crosshair className="w-5 h-5 sm:w-6 sm:h-6" style={{ color: bowColor }} />,
-      canBuy: !bowMax && player.embers >= bowCost,
-      disabledLabel: bowMax ? tr(language, 'TỐI ĐA', 'MAX') : undefined,
-      actionLabel: bowMax
-        ? tr(language, 'ĐÃ TỐI ĐA', 'MAXED')
-        : tr(language, `MUA +${bowLv + 1} (${bowCost}🔥)`, `UPGRADE (${bowCost}🔥)`),
-      onBuy: () => upgradeEquippedWeapon('BOW'),
-    },
-    {
-      id: 'POTION',
-      title: tr(language, 'Bình Máu (+1)', 'Health Potion (+1)'),
-      subtitle: tr(
-        language,
-        `Đang có x${player.potions} • Hồi ngay 40% HP khi dùng [Q]`,
-        `Owned x${player.potions} • Restores 40% HP [Q]`
-      ),
-      cost: SHOP_PRICES.POTION,
-      badgeTop: `x${player.potions}`,
-      borderColor: '#fb7185',
-      icon: <FlaskConical className="w-5 h-5 sm:w-6 sm:h-6 text-rose-400" />,
-      canBuy: player.embers >= SHOP_PRICES.POTION,
-      actionLabel: tr(language, `MUA (${SHOP_PRICES.POTION}🔥)`, `BUY (${SHOP_PRICES.POTION}🔥)`),
-      onBuy: () => buyShopPotion(),
-    },
-    {
-      id: 'ARROWS',
-      title: tr(language, 'Hồi Đầy Mũi Tên', 'Refill Arrows'),
-      subtitle: tr(
-        language,
-        `Hiện có ${player.arrows}/${player.maxArrows} mũi tên`,
-        `Current ${player.arrows}/${player.maxArrows} arrows`
-      ),
-      cost: SHOP_PRICES.ARROWS,
-      badgeTop: `${player.arrows}/${player.maxArrows}`,
-      borderColor: '#facc15',
-      icon: <Crosshair className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300" />,
-      canBuy: player.embers >= SHOP_PRICES.ARROWS && player.arrows < player.maxArrows,
-      disabledLabel: player.arrows >= player.maxArrows ? tr(language, 'ĐẦY', 'FULL') : undefined,
-      actionLabel:
-        player.arrows >= player.maxArrows
-          ? tr(language, 'ĐÃ ĐẦY', 'FULL')
-          : tr(language, `MUA (${SHOP_PRICES.ARROWS}🔥)`, `BUY (${SHOP_PRICES.ARROWS}🔥)`),
-      onBuy: () => buyShopArrows(),
-    },
-    {
-      id: 'TORCH',
-      title: tr(language, 'Đuốc Soi Đêm [T]', 'Night Torch [T]'),
-      subtitle: tr(
-        language,
-        `Hiện có ${player.torches}/${player.maxTorches} • Mở rộng tầm nhìn 20s`,
-        `Owned ${player.torches}/${player.maxTorches} • Widens night vision 20s`
-      ),
-      cost: SHOP_PRICES.TORCH,
-      badgeTop: `${player.torches}/${player.maxTorches}`,
-      borderColor: '#fb923c',
-      icon: <Flame className="w-5 h-5 sm:w-6 sm:h-6 text-orange-400" />,
-      canBuy: player.embers >= SHOP_PRICES.TORCH && player.torches < player.maxTorches,
-      disabledLabel: player.torches >= player.maxTorches ? tr(language, 'ĐẦY', 'FULL') : undefined,
-      actionLabel:
-        player.torches >= player.maxTorches
-          ? tr(language, 'ĐÃ ĐẦY', 'FULL')
-          : tr(language, `MUA (${SHOP_PRICES.TORCH}🔥)`, `BUY (${SHOP_PRICES.TORCH}🔥)`),
-      onBuy: () => buyShopTorch(),
-    },
-    {
-      id: 'SMOKE_BOMB',
-      title: TACTICAL_TEXT_I18N[language].SMOKE_BOMB.name,
-      subtitle: `${TACTICAL_TEXT_I18N[language].SMOKE_BOMB.desc} (${player.tacticalItems.length}/2)`,
-      cost: TACTICAL_ITEM_META.SMOKE_BOMB.cost,
-      badgeTop: `x${smokeOwned}`,
-      borderColor: '#94a3b8',
-      icon: <Cloud className="w-5 h-5 sm:w-6 sm:h-6 text-slate-300" />,
-      canBuy: !tacticalFull && player.embers >= TACTICAL_ITEM_META.SMOKE_BOMB.cost,
-      disabledLabel: tacticalFull ? '2/2' : undefined,
-      actionLabel: tacticalFull
-        ? tr(language, 'ĐẦY TÚI', 'BAG FULL')
-        : tr(language, `MUA (${TACTICAL_ITEM_META.SMOKE_BOMB.cost}🔥)`, `BUY (${TACTICAL_ITEM_META.SMOKE_BOMB.cost}🔥)`),
-      onBuy: () => buyTacticalItem('SMOKE_BOMB'),
-    },
-    {
-      id: 'BEAR_TRAP',
-      title: TACTICAL_TEXT_I18N[language].BEAR_TRAP.name,
-      subtitle: `${TACTICAL_TEXT_I18N[language].BEAR_TRAP.desc} (${player.tacticalItems.length}/2)`,
-      cost: TACTICAL_ITEM_META.BEAR_TRAP.cost,
-      badgeTop: `x${trapOwned}`,
-      borderColor: '#f43f5e',
-      icon: <ShieldAlert className="w-5 h-5 sm:w-6 sm:h-6 text-rose-400" />,
-      canBuy: !tacticalFull && player.embers >= TACTICAL_ITEM_META.BEAR_TRAP.cost,
-      disabledLabel: tacticalFull ? '2/2' : undefined,
-      actionLabel: tacticalFull
-        ? tr(language, 'ĐẦY TÚI', 'BAG FULL')
-        : tr(language, `MUA (${TACTICAL_ITEM_META.BEAR_TRAP.cost}🔥)`, `BUY (${TACTICAL_ITEM_META.BEAR_TRAP.cost}🔥)`),
-      onBuy: () => buyTacticalItem('BEAR_TRAP'),
-    },
+  const forgeWeapons = [
+    ...(!meleeW.isUnarmed ? [{ weapon: meleeW, badge: tr(language, 'Đang cầm • Cận chiến', 'Equipped • Melee') }] : []),
+    ...(!bowW.isUnarmed ? [{ weapon: bowW, badge: tr(language, 'Đang cầm • Cung', 'Equipped • Bow') }] : []),
+    ...player.inventory
+      .filter((w) => !w.isUnarmed && w.id !== meleeW.id && w.id !== bowW.id)
+      .map((weapon) => ({ weapon, badge: tr(language, 'Trong túi', 'In Bag') })),
   ];
 
-  const selectedTile = tiles.find((t) => t.id === selectedId) ?? null;
+  const ownedRepairItems = repairItems.filter((r) => (itemBag[r.id] ?? 0) > 0);
+  const bagDamagedWeapons = player.inventory.filter((w) => {
+    if (w.isUnarmed || w.hasDurability === false) return false;
+    const maxDur = w.maxDurability ?? 60;
+    const curDur = w.currentDurability ?? maxDur;
+    return curDur < maxDur;
+  });
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/80 backdrop-blur-[2px] p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/78 backdrop-blur-[2px] p-2 sm:p-4"
       onClick={() => toggleForge(false)}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`relative w-full max-h-[96dvh] flex flex-col items-center ${
-          isCompactLandscape ? 'max-w-[540px]' : 'max-w-[580px]'
+        className={`relative w-full max-h-[95dvh] flex flex-col items-center ${
+          isCompactLandscape ? 'max-w-[600px]' : 'max-w-[680px]'
         }`}
       >
-        {/* Floating Carved 3D Wooden Ribbon Title Banner */}
         <div
           className={`ui-title-banner relative z-20 text-center shrink-0 ${
-            isCompactLandscape
-              ? 'w-[74%] max-w-xs px-5 py-1.5 -mb-3.5'
-              : 'w-[78%] max-w-sm px-6 py-2.5 -mb-4'
+            isCompactLandscape ? 'w-[74%] max-w-xs px-4 py-1.5 -mb-3.5' : 'w-[78%] max-w-md px-6 py-2.5 -mb-4'
           }`}
         >
           <div className="inline-flex items-center justify-center gap-1.5">
-            <Hammer className={isCompactLandscape ? 'w-3.5 h-3.5 text-orange-300' : 'w-4 h-4 text-orange-300'} />
+            <Hammer className="w-4 h-4 text-amber-300" />
             <h2
-              className={`font-display font-extrabold tracking-[0.12em] text-transparent bg-clip-text bg-gradient-to-b from-amber-100 via-amber-300 to-orange-400 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] leading-none ${
-                isCompactLandscape ? 'text-xs' : 'text-lg sm:text-xl'
+              className={`font-display font-extrabold tracking-[0.1em] text-transparent bg-clip-text bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 leading-none ${
+                isCompactLandscape ? 'text-xs' : 'text-base sm:text-lg'
               }`}
             >
-              {tr(language, 'CỬA HÀNG & BÀN RÈN', 'FORGE & STORE')}
+              {headerTitle}
             </h2>
           </div>
         </div>
 
-        {/* Main Board */}
         <div
           className={`ui-menu-board w-full flex flex-col ${
             isCompactLandscape
-              ? 'max-h-[88dvh] px-[9.5%] pt-[clamp(22px,7dvh,34px)] pb-[clamp(16px,6dvh,26px)]'
-              : 'max-h-[86dvh] px-[10.5%] pt-[clamp(36px,7dvh,50px)] pb-[clamp(28px,6dvh,42px)]'
+              ? 'max-h-[88dvh] px-[8%] pt-[clamp(22px,6dvh,32px)] pb-[clamp(14px,5dvh,22px)]'
+              : 'max-h-[86dvh] px-[9%] pt-[clamp(34px,6.5dvh,48px)] pb-[clamp(24px,5dvh,36px)]'
           }`}
         >
-          {/* Compact Top Strip: Safety + Embers + Close */}
-          <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#5b4129]/80 shrink-0">
-            <span
-              className={`text-[10px] font-bold truncate px-2 py-0.5 rounded-full border ${
-                mode === 'PVP'
-                  ? 'bg-[#2a170c]/90 border-amber-400/55 text-amber-200'
-                  : 'bg-[#122618]/90 border-emerald-400/50 text-emerald-200'
-              }`}
-            >
-              {mode === 'PVP'
-                ? tr(language, '🛡️ Miễn quái • ⚠️ PvP vẫn đánh được', '🛡️ Mob-safe • ⚠️ PvP active')
-                : tr(language, '🛡️ Miễn sát thương khi mua đồ', '🛡️ Safe while shopping')}
-            </span>
+          {/* Top Balance & Tabs Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-[#5b4129]/80 shrink-0">
+            <div className="flex items-center gap-1.5">
+              {allowedServices.includes('SHOP') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('SHOP')}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                    activeTab === 'SHOP'
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                      : 'bg-stone-900/70 border-stone-700 text-stone-300 hover:text-amber-200'
+                  }`}
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  {tr(language, 'Cửa Hàng', 'Shop')}
+                </button>
+              )}
+              {allowedServices.includes('EXCHANGE') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('EXCHANGE')}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                    activeTab === 'EXCHANGE'
+                      ? 'bg-purple-500/25 border-purple-400 text-purple-200'
+                      : 'bg-stone-900/70 border-stone-700 text-stone-300 hover:text-purple-200'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  {tr(language, 'Đổi Ma Thạch', 'Mana Stones')}
+                  {ownedManaStones.length > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-purple-500/40 text-[9px] text-purple-100">
+                      {ownedManaStones.reduce((a, b) => a + b.qty, 0)}
+                    </span>
+                  )}
+                </button>
+              )}
+              {allowedServices.includes('FORGE') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('FORGE')}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                    activeTab === 'FORGE'
+                      ? 'bg-orange-500/25 border-orange-400 text-orange-200'
+                      : 'bg-stone-900/70 border-stone-700 text-stone-300 hover:text-orange-200'
+                  }`}
+                >
+                  <Hammer className="w-3.5 h-3.5" />
+                  {tr(language, 'Cường Hóa & Sửa', 'Forge & Repair')}
+                </button>
+              )}
+              {allowedServices.includes('REPAIR') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('REPAIR')}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                    activeTab === 'REPAIR'
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                      : 'bg-stone-900/70 border-stone-700 text-stone-300 hover:text-emerald-200'
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  {tr(language, 'Sửa Độ Bền', 'Repair')}
+                  {bagDamagedWeapons.length > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-500/40 text-[9px] text-emerald-100">
+                      {bagDamagedWeapons.length}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className="px-2.5 py-1 rounded-lg bg-[#16100c]/95 border border-orange-500/65 flex items-center gap-1 text-xs font-mono font-extrabold text-amber-300">
-                <Flame className="w-3.5 h-3.5 text-orange-400 fill-orange-400/40" />
-                <span>{player.embers}</span>
-              </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openInspectCurrency(primaryCurrency.id)}
+                title={tr(language, 'Bấm để xem thông số & cốt truyện tiền tệ', 'Click to read currency stats & lore')}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-950/80 hover:bg-stone-900 border border-amber-500/45 hover:border-amber-400 transition active:scale-95"
+              >
+                <CurrencyBadge amount={player.embers} size="md" />
+                <span className="text-[10px] text-stone-400 hidden sm:inline">{curName}</span>
+                <Info className="w-3 h-3 text-amber-400/75" />
+              </button>
               <button
                 type="button"
                 onClick={() => toggleForge(false)}
-                aria-label={tr(language, 'Đóng', 'Close')}
-                className="ui-tab-pill px-2 py-1 text-amber-100 hover:brightness-115 active:scale-95 transition flex items-center"
+                className="p-1 rounded-lg bg-stone-900/80 hover:bg-stone-800 border border-stone-700 text-stone-300"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Compact Square Icon Grid (7 shop items — icon-only tiles!) */}
-          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 sm:gap-2 shrink-0">
-            {tiles.map((tile) => {
-              const isSelected = selectedId === tile.id;
-              return (
-                <button
-                  key={tile.id}
-                  type="button"
-                  title={tile.title}
-                  onClick={() => setSelectedId(isSelected ? null : tile.id)}
-                  className={`relative aspect-square rounded-xl border-2 flex items-center justify-center transition-all duration-120 active:scale-95 ${
-                    isSelected
-                      ? 'bg-[#352414] ring-2 ring-amber-300/90 scale-[1.04]'
-                      : 'bg-[#16100c]/92 hover:bg-[#231912]'
-                  } ${!tile.canBuy && !isSelected ? 'opacity-70' : ''}`}
-                  style={{ borderColor: isSelected ? tile.borderColor : `${tile.borderColor}77` }}
-                >
-                  {tile.icon}
-                  <span className="absolute top-0.5 left-1 text-[8px] sm:text-[9px] font-mono font-extrabold text-amber-200/90 drop-shadow">
-                    {tile.badgeTop}
-                  </span>
-                  <span className="absolute bottom-0.5 right-1 text-[8px] sm:text-[9px] font-mono font-extrabold text-orange-300 drop-shadow">
-                    {tile.disabledLabel ?? `${tile.cost}🔥`}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Click-to-Buy Inspector Bar (ONLY reveals Buy / Upgrade button after tapping an item!) */}
-          <div className="mt-3 pt-2.5 border-t border-[#5b4129]/80 shrink-0">
-            {selectedTile ? (
-              <div className="rounded-xl bg-[#16100c]/95 border border-[#7c5a3a]/85 p-2.5 flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="font-display font-bold text-xs sm:text-sm text-amber-100 truncate">
-                    {selectedTile.title}
-                  </div>
-                  <div className="text-[10px] sm:text-[11px] text-amber-200/80 leading-snug mt-0.5">
-                    {selectedTile.subtitle}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={!selectedTile.canBuy}
-                  onClick={selectedTile.onBuy}
-                  className="ui-btn-primary px-3.5 py-2 text-amber-50 font-display font-extrabold text-xs shrink-0 flex items-center gap-1 hover:brightness-110 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed transition"
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>{selectedTile.actionLabel}</span>
-                </button>
+          {/* Body Content */}
+          <div className="flex-1 overflow-y-auto pr-1 space-y-2 min-h-[200px]">
+            {activeTab === 'SHOP' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {shopItems.map((item) => {
+                  const canAfford = player.embers >= item.buyPrice;
+                  const ownedQty =
+                    item.itemType === 'CONSUMABLE_HP'
+                      ? player.potions
+                      : item.itemType === 'TORCH'
+                        ? player.torches
+                        : item.itemType === 'AMMO'
+                          ? player.arrows
+                          : item.itemType === 'TACTICAL'
+                            ? player.tacticalItems.filter((t) => t === (item.stats.tacticalKind || 'SMOKE_BOMB')).length
+                            : item.itemType === 'WEAPON'
+                              ? player.inventory.filter((w) => w.itemDefId === item.id).length
+                              : itemBag[item.id] ?? 0;
+                  const isFull =
+                    (item.itemType === 'TORCH' && player.torches >= player.maxTorches) ||
+                    (item.itemType === 'AMMO' && player.arrows >= player.maxArrows) ||
+                    (item.itemType === 'TACTICAL' && player.tacticalItems.length >= 2);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-stone-950/80 border border-stone-700/80"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openInspectItem(item.id)}
+                        title={tr(language, 'Bấm để xem thông số & cốt truyện', 'Click to inspect stats & lore')}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left group cursor-pointer"
+                      >
+                        <div
+                          className="w-10 h-10 rounded-lg bg-stone-900 border flex items-center justify-center shrink-0 group-hover:scale-105 transition"
+                          style={{ borderColor: item.colorHex || RARITY_COLORS[item.rarity] }}
+                        >
+                          <ItemIcon item={item} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-stone-100 group-hover:text-amber-200 transition truncate flex items-center gap-1">
+                            <span className="truncate">{language === 'en' ? item.name.en : item.name.vi}</span>
+                            {ownedQty > 0 && (
+                              <span className="text-[10px] font-mono text-stone-400 shrink-0">
+                                (x{ownedQty})
+                              </span>
+                            )}
+                            <Info className="w-3 h-3 text-stone-500 group-hover:text-amber-300 shrink-0" />
+                          </div>
+                          <div className="text-[10px] text-stone-400 line-clamp-1">
+                            {language === 'en' ? item.description.en : item.description.vi}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canAfford || isFull}
+                        onClick={() => buyStoreItem(item.id)}
+                        className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                          canAfford && !isFull
+                            ? 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/80 text-amber-100 active:scale-95'
+                            : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {isFull ? (
+                          tr(language, 'ĐẦY', 'FULL')
+                        ) : (
+                          <CurrencyBadge amount={item.buyPrice} />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
-            ) : (
-              <div className="text-center text-[11px] text-amber-200/65 py-1.5">
-                {tr(
-                  language,
-                  'Nhấn vào ô vật phẩm phía trên để xem chi tiết và hiện nút Mua / Cường hóa',
-                  'Tap any store tile above to inspect details and show the Buy / Upgrade button'
+            )}
+
+            {activeTab === 'EXCHANGE' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-purple-950/35 border border-purple-500/40">
+                  <div className="text-xs text-purple-200">
+                    {tr(
+                      language,
+                      `Đổi Ma Thạch nhặt từ quái lấy ${curName} để mua trang bị & vật phẩm.`,
+                      `Exchange Mana Stones looted from monsters for ${curName}.`
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={ownedManaStones.length === 0}
+                    onClick={() => exchangeAllManaStones()}
+                    className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-extrabold border transition ${
+                      ownedManaStones.length > 0
+                        ? 'bg-purple-500/30 hover:bg-purple-500/45 border-purple-300 text-purple-100 active:scale-95'
+                        : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {tr(language, 'Đổi Tất Cả', 'Exchange All')}{' '}
+                    {totalExchangeValue > 0 && `(+${totalExchangeValue})`}
+                  </button>
+                </div>
+
+                {ownedManaStones.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-stone-400">
+                    {tr(
+                      language,
+                      'Bạn chưa có Ma Thạch nào. Hãy tiêu diệt quái vật hoặc Boss để thu thập Ma Thạch!',
+                      'You have no Mana Stones yet. Defeat monsters or Bosses to collect Mana Stones!'
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2">
+                    {ownedManaStones.map(({ item, qty }) => {
+                      const rate = Math.max(1, item.stats.exchangeValue ?? item.sellPrice ?? 10);
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-stone-950/80 border border-stone-700/80"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openInspectItem(item.id)}
+                            title={tr(language, 'Bấm để xem thông số & cốt truyện Ma Thạch', 'Click to inspect Mana Stone stats & lore')}
+                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left group cursor-pointer"
+                          >
+                            <div
+                              className="w-10 h-10 rounded-lg bg-stone-900 border flex items-center justify-center shrink-0 group-hover:scale-105 transition"
+                              style={{ borderColor: item.colorHex || '#a855f7' }}
+                            >
+                              <ItemIcon item={item} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-stone-100 group-hover:text-purple-200 transition flex items-center gap-1.5">
+                                <span className="truncate">{language === 'en' ? item.name.en : item.name.vi}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-purple-900/60 text-purple-200 font-mono text-[10px]">
+                                  x{qty}
+                                </span>
+                                <Info className="w-3 h-3 text-stone-500 group-hover:text-purple-300 shrink-0" />
+                              </div>
+                              <div className="text-[10px] text-stone-400 flex items-center gap-1">
+                                <span>1 =</span>
+                                <CurrencyBadge amount={rate} />
+                                <span>• {tr(language, 'Tổng', 'Total')}:</span>
+                                <CurrencyBadge amount={rate * qty} />
+                              </div>
+                            </div>
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => exchangeManaStone(item.id, 1)}
+                              className="px-2 py-1 rounded-lg text-[11px] font-bold bg-stone-800 hover:bg-stone-700 border border-stone-600 text-stone-200"
+                            >
+                              {tr(language, 'Đổi 1', '1×')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => exchangeManaStone(item.id, qty)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400 text-purple-100"
+                            >
+                              {tr(language, 'Đổi Hết', 'All')}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'FORGE' && (
+              <div className="space-y-2.5">
+                {/* Enhancement Stone Selector */}
+                <div className="p-2.5 rounded-xl bg-orange-950/30 border border-orange-500/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-[11px] font-bold text-orange-200 flex items-center gap-1.5">
+                      <Flame className="w-3.5 h-3.5 text-orange-400" />
+                      {tr(language, 'Chọn Đá Cường Hóa', 'Select Enhancement Stone')}
+                    </div>
+                    <span className="text-[10px] text-stone-400">
+                      {tr(
+                        language,
+                        `Mốc an toàn: +${forgeCfg.safeLevel} • Thất bại vẫn tốn Quang Thạch & Đá`,
+                        `Safe cap: +${forgeCfg.safeLevel} • Failure consumes Shards & Stones`
+                      )}
+                    </span>
+                  </div>
+                  {enhanceStones.length === 0 ? (
+                    <div className="text-[10px] text-stone-400">
+                      {tr(language, 'Chưa có Đá Cường Hóa trong hệ thống.', 'No Enhancement Stones configured.')}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {enhanceStones.map((stone) => {
+                        const qty = itemBag[stone.id] ?? 0;
+                        const isSel = activeStone?.id === stone.id;
+                        const sColor = stone.colorHex || RARITY_COLORS[stone.rarity] || '#f97316';
+                        const bonusPct = Math.round((stone.stats.enhanceSuccessBonus ?? 0) * 100);
+                        const powerMult = stone.stats.enhancePowerMult ?? 1.0;
+                        return (
+                          <button
+                            key={stone.id}
+                            type="button"
+                            onClick={() => setSelectedStoneId(stone.id)}
+                            className={`p-1.5 rounded-lg border text-left transition flex items-center gap-1.5 ${
+                              isSel
+                                ? 'bg-orange-500/20 border-amber-300 ring-1 ring-amber-300/60'
+                                : 'bg-stone-950/80 border-stone-700/80 hover:border-stone-500'
+                            } ${qty === 0 ? 'opacity-65' : ''}`}
+                          >
+                            <div
+                              className="w-8 h-8 rounded bg-stone-900 border flex items-center justify-center shrink-0"
+                              style={{ borderColor: sColor }}
+                            >
+                              <ItemIcon item={stone} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[10px] font-bold truncate" style={{ color: sColor }}>
+                                {language === 'en' ? stone.name.en : stone.name.vi}
+                              </div>
+                              <div className="text-[9px] font-mono text-stone-300 flex items-center justify-between gap-1">
+                                <span>x{qty}</span>
+                                <span className="text-amber-300">
+                                  {bonusPct > 0 ? `+${bonusPct}%` : ''} {powerMult !== 1 ? `${powerMult}×` : ''}
+                                </span>
+                              </div>
+                              {stone.stats.enhanceProtectLevel && (
+                                <div className="text-[8px] font-bold text-emerald-300 truncate">
+                                  {tr(language, '🛡 Bảo vệ cấp', '🛡 Protected')}
+                                </div>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {forgeFeedback && (
+                  <div
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-bold ${
+                      forgeFeedback.ok
+                        ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-200'
+                        : 'bg-rose-950/60 border-rose-400/60 text-rose-200'
+                    }`}
+                  >
+                    {forgeFeedback.msg}
+                  </div>
+                )}
+
+                {forgeWeapons.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-stone-400">
+                    {tr(language, 'Bạn chưa có vũ khí nào để cường hóa.', 'You have no weapons to enhance.')}
+                  </div>
+                ) : (
+                  forgeWeapons.map(({ weapon: w, badge }) => {
+                    const lv = Math.max(0, Math.round(w.upgradeLevel ?? 0));
+                    const maxed = lv >= forgeCfg.maxLevel;
+                    const nextLv = lv + 1;
+                    const emberCost = maxed ? 0 : getForgeUpgradeCost(w, forgeCfg);
+                    const stoneCost = maxed ? 0 : getForgeStoneCost(w, forgeCfg);
+                    const stoneSuccessBonus = activeStone?.stats.enhanceSuccessBonus ?? 0;
+                    const stonePowerMult = activeStone?.stats.enhancePowerMult ?? 1.0;
+                    const stoneMaxTarget = Math.max(0, Math.round(activeStone?.stats.enhanceMaxTargetLevel ?? 0));
+                    const exceedsStoneCap = !maxed && stoneCost > 0 && stoneMaxTarget > 0 && nextLv > stoneMaxTarget;
+                    const successRatePct = maxed
+                      ? 100
+                      : Math.round(getForgeSuccessRate(nextLv, stoneSuccessBonus, forgeCfg) * 100);
+                    const delta = maxed
+                      ? { atkDelta: 0, critDelta: 0, durDelta: 0 }
+                      : computeSingleLevelEnhanceDelta(getWeaponBaseDamage(w), stonePowerMult, forgeCfg);
+                    const canAffordCurrency = player.embers >= emberCost;
+                    const canAffordStones = stoneCost <= 0 || (Boolean(activeStone) && ownedActiveStoneQty >= stoneCost);
+                    const canUpgrade = !maxed && !exceedsStoneCap && canAffordCurrency && canAffordStones;
+                    const curDur = w.currentDurability ?? w.maxDurability ?? 60;
+                    const maxDur = w.maxDurability ?? 60;
+                    const needsRepair = !w.isUnarmed && w.hasDurability !== false && curDur < maxDur;
+                    const rarityColor = RARITY_COLORS[w.rarity] || '#f59e0b';
+
+                    return (
+                      <div
+                        key={w.id}
+                        className="p-3 rounded-xl bg-stone-950/80 border border-stone-700/80 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold truncate" style={{ color: rarityColor }}>
+                                {getWeaponDisplayName(w, language)} (+{lv}/{forgeCfg.maxLevel})
+                              </span>
+                              <span className="px-1.5 py-0.2 rounded bg-stone-800 border border-stone-600 text-[9px] font-bold text-stone-300">
+                                {badge}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const def = resolveItemDefForWeapon(w, itemById);
+                                  openInspectItem(def?.id ?? w.itemDefId ?? w.id, w);
+                                }}
+                                title={tr(language, 'Xem chi tiết & cốt truyện', 'Inspect stats & lore')}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-[10px] font-bold text-amber-200 shrink-0"
+                              >
+                                <BookOpen className="w-3 h-3" />
+                                {tr(language, 'Đọc', 'Lore')}
+                              </button>
+                            </div>
+                            <div className="text-[10px] text-stone-300 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono">
+                              <span>
+                                ATK: <b className="text-amber-300">+{w.damageBonus}</b>
+                                {!maxed && (
+                                  <span className="text-emerald-300"> → +{w.damageBonus + delta.atkDelta}</span>
+                                )}
+                              </span>
+                              <span>
+                                Crit: <b className="text-yellow-300">{Math.round(w.critChanceBonus * 100)}%</b>
+                                {!maxed && delta.critDelta > 0 && (
+                                  <span className="text-emerald-300">
+                                    {' '}
+                                    → {Math.round((w.critChanceBonus + delta.critDelta) * 100)}%
+                                  </span>
+                                )}
+                              </span>
+                              {w.hasDurability !== false && (
+                                <span>
+                                  {tr(language, 'Bền', 'DUR')}: {curDur}/{maxDur}
+                                  {!maxed && delta.durDelta > 0 && (
+                                    <span className="text-emerald-300"> (+{delta.durDelta})</span>
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                            {!maxed && (
+                              <div className="text-[10px] mt-1 flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`font-bold ${
+                                    successRatePct >= 100
+                                      ? 'text-emerald-300'
+                                      : successRatePct >= 75
+                                        ? 'text-amber-300'
+                                        : 'text-rose-300'
+                                  }`}
+                                >
+                                  {tr(language, 'Tỉ lệ:', 'Chance:')} {successRatePct}%
+                                </span>
+                                {stoneCost > 0 && activeStone && (
+                                  <span className={canAffordStones ? 'text-orange-200' : 'text-rose-300'}>
+                                    {tr(language, 'Cần:', 'Need:')} {stoneCost}×{' '}
+                                    {language === 'en' ? activeStone.name.en : activeStone.name.vi}
+                                  </span>
+                                )}
+                                {exceedsStoneCap && (
+                                  <span className="text-rose-400 font-bold">
+                                    {tr(
+                                      language,
+                                      `(Đá chỉ hỗ trợ tối đa +${stoneMaxTarget})`,
+                                      `(Stone max target +${stoneMaxTarget})`
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!canUpgrade}
+                            onClick={() => {
+                              const res = upgradeWeaponById(w.id, activeStone?.id);
+                              if (!res.ok) return;
+                              setForgeFeedback(
+                                res.succeeded
+                                  ? {
+                                      ok: true,
+                                      msg: tr(
+                                        language,
+                                        `✨ Cường hóa thành công ${w.name} lên +${nextLv}!`,
+                                        `✨ Successfully enhanced ${w.name} to +${nextLv}!`
+                                      ),
+                                    }
+                                  : {
+                                      ok: false,
+                                      msg: res.downgraded
+                                        ? tr(
+                                            language,
+                                            `💥 Cường hóa thất bại! Đã tiêu tốn Quang Thạch & Đá, vũ khí giảm xuống +${Math.max(0, lv - 1)}.`,
+                                            `💥 Enhancement failed! Shards & Stones consumed, weapon dropped to +${Math.max(0, lv - 1)}.`
+                                          )
+                                        : tr(
+                                            language,
+                                            `💥 Cường hóa thất bại! Đã tiêu tốn Quang Thạch & Đá Cường Hóa (giữ nguyên +${lv}).`,
+                                            `💥 Enhancement failed! Lumina Shards & Enhancement Stones consumed (kept +${lv}).`
+                                          ),
+                                    }
+                              );
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+                              canUpgrade
+                                ? 'bg-orange-500/25 hover:bg-orange-500/40 border-orange-400 text-orange-100 active:scale-95'
+                                : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                            }`}
+                          >
+                            {maxed ? (
+                              tr(language, 'TỐI ĐA', 'MAX')
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span>+{nextLv}</span>
+                                <CurrencyBadge amount={emberCost} />
+                                {stoneCost > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-orange-300">
+                                    <Flame className="w-3 h-3" />
+                                    {stoneCost}
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+
+                        {needsRepair && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-stone-800">
+                            <span className="text-[10px] text-emerald-300 font-semibold">
+                              {tr(language, 'Sửa nhanh:', 'Quick Repair:')}
+                            </span>
+                            {ownedRepairItems.length === 0 ? (
+                              <span className="text-[10px] text-stone-500">
+                                {tr(language, 'Cần Đá Mài Cổ / Bột Quang Thạch (mua ở Cửa Hàng)', 'Need Repair Item from Shop')}
+                              </span>
+                            ) : (
+                              ownedRepairItems.map((r) => (
+                                <button
+                                  key={r.id}
+                                  type="button"
+                                  onClick={() => repairWeaponWithItem(w.id, r.id)}
+                                  className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-[10px] font-bold text-emerald-200"
+                                >
+                                  {language === 'en' ? r.name.en : r.name.vi} (x{itemBag[r.id]})
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {activeTab === 'REPAIR' && (
+              <div className="space-y-2.5">
+                {bagDamagedWeapons.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-stone-400">
+                    {tr(
+                      language,
+                      'Tất cả vũ khí trong túi của bạn đều đang ở độ bền tối đa!',
+                      'All weapons in your inventory are at full durability!'
+                    )}
+                  </div>
+                ) : (
+                  bagDamagedWeapons.map((w) => {
+                    const maxDur = w.maxDurability ?? 60;
+                    const curDur = w.currentDurability ?? maxDur;
+                    const equipped = w.id === meleeW.id || w.id === bowW.id;
+                    return (
+                      <div
+                        key={w.id}
+                        className="p-3 rounded-xl bg-stone-950/80 border border-stone-700/80 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="text-xs font-bold truncate"
+                              style={{ color: RARITY_COLORS[w.rarity] }}
+                            >
+                              {getWeaponDisplayName(w, language)}
+                            </span>
+                            {equipped && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-[9px] font-bold text-amber-200 shrink-0">
+                                {tr(language, 'Đang cầm', 'Equipped')}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] font-mono text-emerald-300 font-bold shrink-0">
+                            {tr(language, 'Độ bền', 'DUR')}: {curDur}/{maxDur}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-stone-800">
+                          <span className="text-[10px] text-emerald-300 font-semibold">
+                            {tr(language, 'Chọn vật phẩm sửa:', 'Repair with:')}
+                          </span>
+                          {ownedRepairItems.length === 0 ? (
+                            <span className="text-[10px] text-stone-500">
+                              {tr(language, 'Chưa có vật phẩm sửa độ bền trong túi', 'No repair items in inventory')}
+                            </span>
+                          ) : (
+                            ownedRepairItems.map((r) => (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => repairWeaponWithItem(w.id, r.id)}
+                                className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-[10px] font-bold text-emerald-200"
+                              >
+                                {language === 'en' ? r.name.en : r.name.vi} (x{itemBag[r.id]})
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             )}

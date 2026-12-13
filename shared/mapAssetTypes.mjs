@@ -304,6 +304,7 @@ export const ASSET_BEHAVIOR_META = {
     badgeColor: '#f59e0b',
     defaultBehaviorConfig: {
       interactRadius: 3.2,
+      stationServices: ['SHOP', 'EXCHANGE', 'FORGE'],
       promptLabel: { vi: 'Mở Bàn Rèn / Cửa Hàng', en: 'Open Forge / Shop' },
       playerEffect: { preset: 'SHIELD_BLESS', color: '#f59e0b', durationSec: 1.2, intensity: 0.95, bodyAnim: 'NONE' },
       assetVfx: { preset: 'GOLDEN_SPARKLE', color: '#f59e0b', intensity: 1.0, speed: 0.9, radius: 1.45 },

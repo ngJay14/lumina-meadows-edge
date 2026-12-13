@@ -33,6 +33,8 @@ import {
   CREATURE_CATEGORY_META,
   CREATURE_ELEMENT_META,
   CREATURE_ELEMENTS,
+  CREATURE_HABITAT_META,
+  CREATURE_HABITATS,
   CREATURE_PROJECTILE_KINDS,
   CREATURE_TIER_META,
   CREATURE_TIERS,
@@ -40,6 +42,7 @@ import {
   CreatureAssetDefinition,
   CreatureCategory,
   CreatureElement,
+  CreatureHabitat,
   CreatureProjectileKind,
   CreatureTier,
   CreatureWeaponRarity,
@@ -59,6 +62,8 @@ import {
   uploadAdminCreatureAssetGlb,
 } from '../../net/adminClient';
 import { applyLiveCreatureAssets } from '../../store/useCreatureAssetStore';
+import { fetchAndApplyLiveItemCatalog, useItemAssetStore } from '../../store/useItemAssetStore';
+import { ITEM_TYPE_META } from '../../../shared/itemAssetTypes.mjs';
 import { applyLiveSkills, fetchAndApplyLiveSkills, useSkillCatalogStore } from '../../store/useSkillCatalogStore';
 import {
   SKILL_DELIVERY_META,
@@ -141,6 +146,7 @@ function createBlankCreature(category: CreatureCategory = 'MOB'): CreatureAssetD
     animation: {
       idleClip: '',
       walkClip: '',
+      swimClip: '',
       chaseClip: '',
       telegraphClip: '',
       attackClip: '',
@@ -171,6 +177,7 @@ function createBlankCreature(category: CreatureCategory = 'MOB'): CreatureAssetD
       atkPerLevelPct: 8,
     },
     ai: {
+      habitat: 'LAND',
       aggroRange: isBoss ? 15.0 : 9.0,
       leashRange: 22.0,
       patrolRadius: isBoss ? 0 : 5.0,
@@ -248,6 +255,10 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
   const [previewRadiusMode, setPreviewRadiusMode] = useState<'NONE' | 'ATTACK' | 'AGGRO'>('ATTACK');
   const [showTemplatesPanel, setShowTemplatesPanel] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('GENERAL_3D');
+  const liveItems = useItemAssetStore((s) => s.items);
+  useEffect(() => {
+    if (liveItems.length === 0) void fetchAndApplyLiveItemCatalog();
+  }, [liveItems.length]);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -483,6 +494,7 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
             ...prev.animation,
             idleClip: prev.animation.idleClip || anims.find((a) => /idle|breath|stand/i.test(a.name))?.name || anims[0]?.name || '',
             walkClip: prev.animation.walkClip || anims.find((a) => /walk|run|move/i.test(a.name))?.name || '',
+          swimClip: prev.animation.swimClip || anims.find((a) => /swim|paddle|float|glide/i.test(a.name))?.name || '',
             attackClip: prev.animation.attackClip || anims.find((a) => /attack|bite|slam|hit|cast/i.test(a.name))?.name || '',
             deathClip: prev.animation.deathClip || anims.find((a) => /death|die/i.test(a.name))?.name || '',
           },
@@ -508,6 +520,7 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
           ...prev.animation,
           idleClip: prev.animation.idleClip || anims.find((a) => /idle|breath|stand/i.test(a.name))?.name || anims[0]?.name || '',
           walkClip: prev.animation.walkClip || anims.find((a) => /walk|run|move/i.test(a.name))?.name || '',
+          swimClip: prev.animation.swimClip || anims.find((a) => /swim|paddle|float|glide/i.test(a.name))?.name || '',
           attackClip: prev.animation.attackClip || anims.find((a) => /attack|bite|slam|hit|cast/i.test(a.name))?.name || '',
           deathClip: prev.animation.deathClip || anims.find((a) => /death|die/i.test(a.name))?.name || '',
         },
@@ -582,6 +595,7 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
   const clipBindingFields: Array<{ key: keyof CreatureAssetDefinition['animation']; label: string }> = [
     { key: 'idleClip', label: 'Đứng yên (Idle)' },
     { key: 'walkClip', label: 'Đi tuần (Walk)' },
+    { key: 'swimClip', label: 'Bơi dưới nước (Swim — Lưỡng cư / Nước)' },
     { key: 'chaseClip', label: 'Đuổi theo (Chase)' },
     { key: 'telegraphClip', label: 'Cảnh báo (Telegraph)' },
     { key: 'attackClip', label: 'Tấn công thường (Attack)' },
@@ -1654,7 +1668,37 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
               </div>
 
               <div className="rounded-xl border border-stone-800 bg-stone-950/70 p-2.5 space-y-2">
-                <div className="text-xs font-bold text-cyan-300">Hành vi AI &amp; Nhận diện (AI &amp; Aggro)</div>
+                <div className="text-xs font-bold text-cyan-300">Hành vi AI &amp; Môi trường sống (AI &amp; Habitat)</div>
+                <div className="space-y-1">
+                  <FieldHelpLabel label="Môi trường sống (Habitat)" helpKey="creatureHabitat" />
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {CREATURE_HABITATS.map((hab) => {
+                      const meta = CREATURE_HABITAT_META[hab];
+                      const active = (draft.ai.habitat ?? 'LAND') === hab;
+                      return (
+                        <button
+                          key={hab}
+                          type="button"
+                          onClick={() => setDraft((p) => ({ ...p, ai: { ...p.ai, habitat: hab as CreatureHabitat } }))}
+                          className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold transition text-left ${
+                            active
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                              : 'bg-stone-900 border-stone-700 text-stone-300 hover:border-stone-500'
+                          }`}
+                        >
+                          <div className="truncate">{meta.name.vi}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {((draft.ai.habitat ?? 'LAND') === 'AMPHIBIOUS' || (draft.ai.habitat ?? 'LAND') === 'WATER') && (
+                    <div className="text-[10px] text-teal-300/90">
+                      {(draft.ai.habitat ?? 'LAND') === 'AMPHIBIOUS'
+                        ? '💡 Quái Lưỡng Cư sẽ tự chuyển sang clip "swimClip" khi xuống nước và quay về "walkClip" khi lên bờ.'
+                        : '🌊 Quái Dưới Nước chỉ bơi trong sông/hồ, có thể bơi dưới gầm cầu và tấn công người chơi đang đi trên cầu.'}
+                    </div>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <FieldHelpLabel label="Tầm phát hiện (m)" helpKey="creatureAggroRange" />
@@ -2311,7 +2355,7 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                         </div>
 
                         <div className="sm:col-span-2 space-y-1">
-                          <span className="text-[10px] font-semibold text-stone-400">Ngưỡng HP</span>
+                          <FieldHelpLabel label="Ngưỡng HP" helpKey="creatureBossPhaseThreshold" />
                           <AdminNumericInput
                             allowDecimal
                             disabled={!isBoss || pIdx === 0}
@@ -2329,7 +2373,7 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                         </div>
 
                         <div className="sm:col-span-2 space-y-1">
-                          <span className="text-[10px] font-semibold text-stone-400">ATK (×)</span>
+                          <FieldHelpLabel label="ATK (×)" helpKey="creatureBossPhaseAtkMult" />
                           <AdminNumericInput
                             allowDecimal
                             disabled={!isBoss}
@@ -2347,7 +2391,7 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                         </div>
 
                         <div className="sm:col-span-2 space-y-1">
-                          <span className="text-[10px] font-semibold text-stone-400">Tốc độ (×)</span>
+                          <FieldHelpLabel label="Tốc độ (×)" helpKey="creatureBossPhaseSpeedMult" />
                           <AdminNumericInput
                             allowDecimal
                             disabled={!isBoss}
@@ -2620,6 +2664,121 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
                     className="w-full rounded-lg border border-stone-700 bg-stone-900 px-2 py-1 text-xs font-mono text-amber-100"
                   />
                 </div>
+              </div>
+
+              {/* Dynamic Mana Stone & Item Loot Drop Table */}
+              <div className="pt-2.5 border-t border-stone-800 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    <FieldHelpLabel
+                      label="Bảng Ma Thạch & Vật Phẩm Rớt Ra khi bị giết (Set động từng quái)"
+                      helpKey="creatureLootDrops"
+                      showInlineHint
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultItem = liveItems.find((i) => i.itemType === 'MANA_STONE')?.id || 'mana_stone_fragment';
+                      const nextDrops = [
+                        ...(draft.rewards.lootDrops ?? []),
+                        { itemId: defaultItem, dropChance: 1.0, minQty: 1, maxQty: 2 },
+                      ];
+                      setDraft((p) => ({ ...p, rewards: { ...p.rewards, lootDrops: nextDrops } }));
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400 text-[11px] font-bold text-purple-100 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Thêm vật phẩm rớt
+                  </button>
+                </div>
+
+                {(draft.rewards.lootDrops ?? []).length === 0 ? (
+                  <div className="text-[11px] text-stone-500 italic py-2">
+                    Chưa có dòng rớt đồ riêng — sẽ dùng Ma Thạch mặc định theo loại quái.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {(draft.rewards.lootDrops ?? []).map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-12 gap-1.5 items-center p-1.5 rounded-lg bg-stone-900/90 border border-stone-800"
+                      >
+                        <select
+                          value={entry.itemId}
+                          onChange={(e) => {
+                            const next = [...(draft.rewards.lootDrops ?? [])];
+                            next[idx] = { ...next[idx], itemId: e.target.value };
+                            setDraft((p) => ({ ...p, rewards: { ...p.rewards, lootDrops: next } }));
+                          }}
+                          className="col-span-5 rounded bg-stone-950 border border-stone-700 px-2 py-1 text-[11px] text-stone-100"
+                        >
+                          {liveItems.map((it) => (
+                            <option key={it.id} value={it.id}>
+                              [{ITEM_TYPE_META[it.itemType]?.label.vi || it.itemType}] {it.name.vi}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="col-span-2 flex items-center gap-1">
+                          <span className="text-[9px] text-stone-400">%</span>
+                          <AdminNumericInput
+                            allowDecimal
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round(entry.dropChance * 100)}
+                            onChange={(v) => {
+                              const next = [...(draft.rewards.lootDrops ?? [])];
+                              next[idx] = { ...next[idx], dropChance: Math.max(0, Math.min(1, v / 100)) };
+                              setDraft((p) => ({ ...p, rewards: { ...p.rewards, lootDrops: next } }));
+                            }}
+                            className="w-full rounded bg-stone-950 border border-stone-700 px-1.5 py-1 text-[11px] font-mono text-amber-200"
+                          />
+                        </div>
+                        <div className="col-span-2 flex items-center gap-1">
+                          <span className="text-[9px] text-stone-400">Min</span>
+                          <AdminNumericInput
+                            min={1}
+                            max={999}
+                            step={1}
+                            value={entry.minQty}
+                            onChange={(v) => {
+                              const next = [...(draft.rewards.lootDrops ?? [])];
+                              next[idx] = { ...next[idx], minQty: v, maxQty: Math.max(v, next[idx].maxQty) };
+                              setDraft((p) => ({ ...p, rewards: { ...p.rewards, lootDrops: next } }));
+                            }}
+                            className="w-full rounded bg-stone-950 border border-stone-700 px-1.5 py-1 text-[11px] font-mono text-stone-100"
+                          />
+                        </div>
+                        <div className="col-span-2 flex items-center gap-1">
+                          <span className="text-[9px] text-stone-400">Max</span>
+                          <AdminNumericInput
+                            min={entry.minQty}
+                            max={999}
+                            step={1}
+                            value={entry.maxQty}
+                            onChange={(v) => {
+                              const next = [...(draft.rewards.lootDrops ?? [])];
+                              next[idx] = { ...next[idx], maxQty: Math.max(next[idx].minQty, v) };
+                              setDraft((p) => ({ ...p, rewards: { ...p.rewards, lootDrops: next } }));
+                            }}
+                            className="w-full rounded bg-stone-950 border border-stone-700 px-1.5 py-1 text-[11px] font-mono text-stone-100"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = (draft.rewards.lootDrops ?? []).filter((_, i) => i !== idx);
+                            setDraft((p) => ({ ...p, rewards: { ...p.rewards, lootDrops: next } }));
+                          }}
+                          className="col-span-1 p-1 rounded bg-rose-950/70 hover:bg-rose-900/70 text-rose-300 flex items-center justify-center"
+                          title="Xóa dòng"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

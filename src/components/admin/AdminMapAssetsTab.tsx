@@ -1054,6 +1054,47 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                       className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
                     />
                   </div>
+                  {draft.behaviorType === 'SHOP_FORGE' && (
+                    <div className="space-y-1.5 sm:col-span-3 pt-1 border-t border-stone-800">
+                      <FieldHelpLabel
+                        label="Chức năng hoạt động của Trạm này (có thể chọn 1 hoặc nhiều)"
+                        helpKey="mapAssetStationServices"
+                      />
+                      <div className="flex flex-wrap gap-3">
+                        {(
+                          [
+                            { id: 'SHOP', label: 'Mua bán Vật Phẩm & Vũ Khí' },
+                            { id: 'EXCHANGE', label: 'Đổi Ma Thạch → Tiền Tệ' },
+                            { id: 'FORGE', label: 'Cường Hóa & Sửa Độ Bền' },
+                            { id: 'REPAIR', label: 'Sửa Độ Bền Trang Bị' },
+                          ] as const
+                        ).map((svc) => {
+                          const currentServices = Array.isArray(bc.stationServices)
+                            ? (bc.stationServices as string[])
+                            : ['SHOP', 'EXCHANGE', 'FORGE'];
+                          const checked = currentServices.includes(svc.id);
+                          return (
+                            <label
+                              key={svc.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-950 border border-stone-700 text-xs font-semibold text-stone-200 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? Array.from(new Set([...currentServices, svc.id]))
+                                    : currentServices.filter((x) => x !== svc.id);
+                                  setBc('stationServices', next.length > 0 ? next : [svc.id]);
+                                }}
+                              />
+                              {svc.label}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -1457,7 +1498,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
             </div>
 
             <div className="rounded-xl border border-stone-800 bg-stone-950/50 p-2.5 flex flex-col gap-2 text-xs text-stone-200">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+              <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={draft.transform.foliageTintable}
@@ -1469,9 +1510,9 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                   className="accent-amber-400"
                 />
-                <span>Nhuộm màu theo Biome</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <FieldHelpLabel label="Nhuộm màu theo Biome" helpKey="mapAssetFoliageTintable" />
+              </div>
+              <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={draft.transform.randomRotationY}
@@ -1483,9 +1524,9 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                   className="accent-amber-400"
                 />
-                <span>Xoay ngẫu nhiên 360° khi sinh trên map</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <FieldHelpLabel label="Xoay ngẫu nhiên 360° khi sinh trên map" helpKey="mapAssetRandomRotationY" />
+              </div>
+              <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={draft.transform.castShadow}
@@ -1497,8 +1538,8 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                   className="accent-amber-400"
                 />
-                <span>Đổ bóng 3D (Cast Shadow)</span>
-              </label>
+                <FieldHelpLabel label="Đổ bóng 3D (Cast Shadow)" helpKey="mapAssetCastShadow" />
+              </div>
             </div>
           </div>
           )}
@@ -1921,7 +1962,7 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
               </div>
             </div>
             <div className="rounded-xl border border-stone-800 bg-stone-950/50 p-2.5 flex flex-col gap-2 text-xs text-stone-200">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+              <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={draft.placement.allowOnRoad}
@@ -1933,9 +1974,9 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                   className="accent-amber-400"
                 />
-                <span>Cho phép trên đường mòn</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <FieldHelpLabel label="Cho phép trên đường mòn" helpKey="mapAssetAllowOnRoad" />
+              </div>
+              <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={draft.placement.allowNearWater}
@@ -1947,9 +1988,9 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                   className="accent-amber-400"
                 />
-                <span>Cho phép sát bờ nước</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <FieldHelpLabel label="Cho phép sát bờ nước" helpKey="mapAssetAllowNearWater" />
+              </div>
+              <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={draft.placement.showOnMinimap}
@@ -1961,8 +2002,8 @@ export function AdminMapAssetsTab({ pushToast }: AdminMapAssetsTabProps) {
                   }
                   className="accent-amber-400"
                 />
-                <span>Hiện mốc trên Minimap</span>
-              </label>
+                <FieldHelpLabel label="Hiện mốc trên Minimap" helpKey="mapAssetShowOnMinimap" />
+              </div>
             </div>
           </div>
           )}

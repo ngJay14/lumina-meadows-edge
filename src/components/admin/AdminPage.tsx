@@ -59,6 +59,7 @@ import {
 } from '../../data/gameConfig';
 import { PersistentPlayerProfile } from '../../net/dbClient';
 import { AdminNumericInput } from './AdminNumericInput';
+import { FieldHelpLabel } from './FieldHelpLabel';
 
 const AdminSkinsTab = lazy(() =>
   import('./AdminSkinsTab').then((m) => ({ default: m.AdminSkinsTab }))
@@ -81,8 +82,14 @@ const AdminTerrainMaterialsTab = lazy(() =>
 const AdminBlobStorageTab = lazy(() =>
   import('./AdminBlobStorageTab').then((m) => ({ default: m.AdminBlobStorageTab }))
 );
+const AdminItemsTab = lazy(() =>
+  import('./AdminItemsTab').then((m) => ({ default: m.AdminItemsTab }))
+);
+const AdminEconomyTab = lazy(() =>
+  import('./AdminEconomyTab').then((m) => ({ default: m.AdminEconomyTab }))
+);
 
-type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'TERRAIN_MATERIALS' | 'MAP_ASSETS' | 'CREATURE_ASSETS' | 'BOSS_SKILLS' | 'SKINS' | 'STORAGE' | 'ROOMS';
+type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'TERRAIN_MATERIALS' | 'MAP_ASSETS' | 'CREATURE_ASSETS' | 'BOSS_SKILLS' | 'ITEMS' | 'ECONOMY' | 'SKINS' | 'STORAGE' | 'ROOMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 type ConfigGroupFilter = 'WORLD' | 'PLAYER' | 'COMBAT' | 'BOSS_TIMERS' | 'ALL';
 
@@ -91,8 +98,12 @@ const CONFIG_SECTION_GROUP: Record<keyof GameBalanceConfig, Exclude<ConfigGroupF
   mobs: 'WORLD',
   player: 'PLAYER',
   cooldowns: 'PLAYER',
+  stamina: 'PLAYER',
+  inventory: 'PLAYER',
   weapons: 'COMBAT',
   skills: 'COMBAT',
+  durability: 'COMBAT',
+  forge: 'COMBAT',
   enemies: 'BOSS_TIMERS',
   worldTimers: 'BOSS_TIMERS',
 };
@@ -104,6 +115,7 @@ interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
   min: number;
   max: number;
   step: number;
+  usage?: string;
   detail: string;
   example: string;
 }
@@ -392,7 +404,7 @@ export function AdminPage() {
     if (res.ok && res.config) {
       setConfig(res.config);
       setSavedConfig(res.config);
-      applyLiveGameConfig(res.config);
+      applyLiveGameConfig(res.config, { broadcast: true });
       pushToast(
         'ok',
         res.persisted
@@ -412,7 +424,7 @@ export function AdminPage() {
     if (res.ok && res.config) {
       setConfig(res.config);
       setSavedConfig(res.config);
-      applyLiveGameConfig(res.config);
+      applyLiveGameConfig(res.config, { broadcast: true });
       pushToast('ok', 'Đã khôi phục toàn bộ thông số game về mặc định!');
     } else {
       pushToast('err', res.error || 'Khôi phục mặc định thất bại.');
@@ -519,8 +531,9 @@ export function AdminPage() {
                   <div className="rounded-lg bg-sky-950/55 border border-sky-400/45 p-2.5 text-[11px] space-y-1.5 text-sky-100/90">
                     <div className="flex items-start justify-between gap-2">
                       <p className="leading-relaxed">
-                        <span className="font-bold text-sky-300">Tác dụng: </span>
-                        {f.detail}
+                        <span className="font-bold text-emerald-300">Cách dùng: </span>
+                        {f.usage ||
+                          `Nhập giá trị trong khoảng ${f.min} – ${f.max}${f.unit ? ` ${f.unit}` : ''} (bước ${f.step}), sau đó bấm "Lưu & Đồng bộ Live" để áp dụng ngay.`}
                       </p>
                       <button
                         type="button"
@@ -530,6 +543,10 @@ export function AdminPage() {
                         <X className="w-3 h-3" />
                       </button>
                     </div>
+                    <p className="leading-relaxed">
+                      <span className="font-bold text-sky-300">Mô tả chi tiết: </span>
+                      {f.detail}
+                    </p>
                     <p className="leading-relaxed text-amber-200/90 bg-stone-950/55 rounded-md px-2 py-1 border border-sky-500/25">
                       <span className="font-bold text-amber-300">Ví dụ: </span>
                       {f.example}
@@ -869,6 +886,32 @@ export function AdminPage() {
           >
             <Flame className="w-3.5 h-3.5" />
             Kho Kỹ Năng Boss
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ITEMS')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+              activeTab === 'ITEMS'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Sword className="w-3.5 h-3.5" />
+            Kho Vũ Khí &amp; Item
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ECONOMY')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
+              activeTab === 'ECONOMY'
+                ? 'bg-purple-500/20 border-purple-400 text-purple-200 shadow'
+                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Tiền Tệ &amp; Ma Thạch
           </button>
 
           <button
@@ -1972,6 +2015,366 @@ export function AdminPage() {
                   },
                 ]
               )}
+
+              {/* 9. Stamina & Sprint */}
+              {renderSectionCard(
+                'stamina',
+                'Thể Lực (Stamina) & Chạy Nhanh (Sprint)',
+                'Cấu hình giới hạn thể lực, tốc độ hồi, mức tiêu hao khi chạy [Shift], né [Space] và dùng skill [R]',
+                <Activity className="w-4 h-4 text-cyan-300" />,
+                'bg-cyan-500/15 border-cyan-500/40',
+                [
+                  {
+                    key: 'maxStamina',
+                    label: 'Thể lực tối đa (Cấp 1)',
+                    unit: 'STA',
+                    min: 30,
+                    max: 500,
+                    step: 10,
+                    detail: 'Tổng lượng thể lực cơ bản ở cấp 1.',
+                    example: 'Mặc định 100 STA.',
+                  },
+                  {
+                    key: 'maxStaminaPerLevel',
+                    label: 'Thể lực tối đa tăng mỗi cấp',
+                    unit: 'STA/Lv',
+                    min: 0,
+                    max: 50,
+                    step: 2,
+                    detail: 'Mỗi lần lên cấp, tổng thể lực tối đa sẽ tăng thêm lượng này và hồi đầy.',
+                    example: 'Mặc định +10 STA/cấp (Lv.5 = 140 STA).',
+                  },
+                  {
+                    key: 'regenPerSec',
+                    label: 'Tốc độ hồi thể lực / giây',
+                    unit: '/s',
+                    min: 2,
+                    max: 120,
+                    step: 2,
+                    detail: 'Lượng thể lực hồi mỗi giây khi không chạy/né/dùng skill.',
+                    example: 'Mặc định 22/s (~4.5s hồi đầy từ 0).',
+                  },
+                  {
+                    key: 'regenDelayMs',
+                    label: 'Độ trễ bắt đầu hồi thể lực',
+                    unit: 'ms',
+                    min: 0,
+                    max: 5000,
+                    step: 100,
+                    detail: 'Khoảng nghỉ sau khi tiêu thể lực trước khi bắt đầu hồi.',
+                    example: 'Mặc định 900 ms.',
+                  },
+                  {
+                    key: 'exhaustedLockMs',
+                    label: 'Thời gian khóa Kiệt Sức (Exhausted)',
+                    unit: 'ms',
+                    min: 200,
+                    max: 6000,
+                    step: 100,
+                    detail: 'Khi cạn về 0, nhân vật bị khóa chạy/né trong khoảng thời gian này.',
+                    example: 'Mặc định 1600 ms.',
+                  },
+                  {
+                    key: 'sprintSpeedMult',
+                    label: 'Hệ số tốc độ khi Chạy nhanh [Shift]',
+                    unit: '×',
+                    min: 1.05,
+                    max: 2.2,
+                    step: 0.05,
+                    detail: 'Nhân vào tốc độ di chuyển khi giữ Shift / nút Chạy.',
+                    example: 'Mặc định 1.45×.',
+                  },
+                  {
+                    key: 'sprintCostPerSec',
+                    label: 'Tiêu hao thể lực khi Chạy / giây',
+                    unit: '/s',
+                    min: 1,
+                    max: 80,
+                    step: 1,
+                    detail: 'Thể lực tiêu tốn mỗi giây khi chạy nước rút.',
+                    example: 'Mặc định 20/s.',
+                  },
+                  {
+                    key: 'dodgeCost',
+                    label: 'Tiêu hao thể lực khi Né [Space]',
+                    unit: 'STA',
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    detail: 'Thể lực trừ tức thì mỗi lần lộn né.',
+                    example: 'Mặc định 25 STA.',
+                  },
+                  {
+                    key: 'skillCostDefault',
+                    label: 'Tiêu hao thể lực mặc định khi dùng Skill [R]',
+                    unit: 'STA',
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    detail: 'Áp dụng nếu vũ khí không cấu hình riêng.',
+                    example: 'Mặc định 30 STA.',
+                  },
+                ]
+              )}
+
+              {/* 10. Weapon Durability & Unarmed Fallback */}
+              {renderSectionCard(
+                'durability',
+                'Độ Bền Vũ Khí & Đánh Tay Không (Unarmed Fallback)',
+                'Cấu hình độ bền hao mòn khi đánh trúng và chỉ số đánh Tay Không để không bị kẹt khi vỡ vũ khí',
+                <Shield className="w-4 h-4 text-emerald-300" />,
+                'bg-emerald-500/15 border-emerald-500/40',
+                [
+                  {
+                    key: 'defaultLossPerHit',
+                    label: 'Độ bền trừ mặc định mỗi đòn trúng',
+                    unit: 'DUR',
+                    min: 0,
+                    max: 25,
+                    step: 1,
+                    detail: 'Số điểm độ bền giảm khi gây sát thương (đặt 0 để tắt hao mòn).',
+                    example: 'Mặc định 1 điểm/đòn.',
+                  },
+                  {
+                    key: 'lowDurabilityWarnPct',
+                    label: 'Ngưỡng cảnh báo Độ Bền thấp',
+                    unit: '%',
+                    min: 5,
+                    max: 60,
+                    step: 5,
+                    detail: 'Hiện thông báo nhắc sửa vũ khí khi độ bền tụt dưới ngưỡng này.',
+                    example: 'Mặc định 25%.',
+                  },
+                  {
+                    key: 'unarmedBaseDamage',
+                    label: 'Sát thương đánh Tay Không (khi vỡ hết vũ khí)',
+                    unit: 'ATK',
+                    min: 1,
+                    max: 80,
+                    step: 1,
+                    detail: 'Sát thương thấp cộng thêm khi đánh tay không để người chơi vẫn có thể farm mua lại vũ khí.',
+                    example: 'Mặc định 5 ATK.',
+                  },
+                  {
+                    key: 'unarmedAttackRange',
+                    label: 'Tầm đánh Tay Không',
+                    unit: 'm',
+                    min: 1,
+                    max: 3.5,
+                    step: 0.1,
+                    detail: 'Tầm vung tay khi không cầm vũ khí.',
+                    example: 'Mặc định 1.75 m.',
+                  },
+                  {
+                    key: 'unarmedAttackSpeedMult',
+                    label: 'Tốc độ đánh Tay Không',
+                    unit: '×',
+                    min: 0.5,
+                    max: 2,
+                    step: 0.05,
+                    detail: 'Hệ số tốc độ đấm tay không.',
+                    example: 'Mặc định 1.05×.',
+                  },
+                ]
+              )}
+
+              {/* 11. Dynamic Inventory Slots */}
+              {renderSectionCard(
+                'inventory',
+                'Túi Đồ & Số Lượng Slot Theo Cấp (Inventory Slots)',
+                'Cấu hình số ô túi đồ khởi đầu, số ô cộng thêm khi lên cấp và trần tối đa',
+                <Sparkles className="w-4 h-4 text-amber-300" />,
+                'bg-amber-500/15 border-amber-500/40',
+                [
+                  {
+                    key: 'baseSlots',
+                    label: 'Số ô túi đồ khởi đầu (Cấp 1)',
+                    unit: 'ô',
+                    min: 4,
+                    max: 40,
+                    step: 1,
+                    detail: 'Số slot túi đồ khi người chơi ở cấp 1. Khi đầy sẽ chặn nhặt/mua vật phẩm mới.',
+                    example: 'Mặc định 8 ô.',
+                  },
+                  {
+                    key: 'slotsPerLevel',
+                    label: 'Số ô túi đồ tăng thêm mỗi cấp',
+                    unit: 'ô/Lv',
+                    min: 0,
+                    max: 5,
+                    step: 1,
+                    detail: 'Số slot túi đồ tự động mở rộng mỗi khi người chơi lên cấp.',
+                    example: 'Mặc định +1 ô/cấp.',
+                  },
+                  {
+                    key: 'maxSlotsCap',
+                    label: 'Giới hạn trần số ô túi đồ',
+                    unit: 'ô',
+                    min: 6,
+                    max: 60,
+                    step: 2,
+                    detail: 'Số ô túi đồ tối đa không thể vượt quá dù lên cấp cao.',
+                    example: 'Mặc định 24 ô.',
+                  },
+                  {
+                    key: 'dropDespawnSec',
+                    label: 'Thời gian tồn tại vật phẩm rớt trên map',
+                    unit: 'giây',
+                    min: 0,
+                    max: 3600,
+                    step: 5,
+                    usage:
+                      'Nhập số giây tối đa vật phẩm rớt nằm trên mặt đất (0 = không bao giờ tự biến mất). Bấm Lưu để áp dụng Live cho cả Solo và Co-op/PvP.',
+                    detail:
+                      'Áp dụng cho mọi vật phẩm rớt trên map (Ma Thạch, Vũ Khí, Bình Máu, Tiền Tệ từ quái/rương hoặc do người chơi thả ra). Vật phẩm sẽ nhấp nháy cảnh báo ở những giây cuối và tự biến mất khi quá thời gian này.',
+                    example:
+                      'Đặt 120 giây (mặc định) = 2 phút. Đặt 30 giây để dọn map nhanh trong PvP; đặt 0 để vật phẩm tồn tại vĩnh viễn.',
+                  },
+                ]
+              )}
+
+              {/* 12. Weapon Enhancement (Forge) */}
+              {renderSectionCard(
+                'forge',
+                'Cường Hóa Vũ Khí (Ancient Forge Enhancement)',
+                'Cấu hình cấp cường hóa tối đa, chi phí Quang Thạch & Đá Cường Hóa, chỉ số cộng mỗi cấp và tỉ lệ thành công',
+                <Flame className="w-4 h-4 text-orange-300" />,
+                'bg-orange-500/15 border-orange-500/40',
+                [
+                  {
+                    key: 'maxLevel',
+                    label: 'Cấp cường hóa tối đa',
+                    unit: '+Lv',
+                    min: 1,
+                    max: 10,
+                    step: 1,
+                    detail: 'Cấp cường hóa cao nhất cho mọi vũ khí tại Bàn Rèn.',
+                    example: 'Mặc định +5 (tối đa +10).',
+                  },
+                  {
+                    key: 'baseCost',
+                    label: 'Chi phí Quang Thạch gốc (+0 → +1)',
+                    unit: '✦',
+                    min: 5,
+                    max: 500,
+                    step: 5,
+                    detail: 'Chi phí cơ bản cho vũ khí Thường; vũ khí Hiếm/Sử Thi/Huyền Thoại nhân thêm 1.25×/1.5×/2.0×.',
+                    example: 'Mặc định 30 Quang Thạch.',
+                  },
+                  {
+                    key: 'costMultiplier',
+                    label: 'Hệ số tăng giá Quang Thạch mỗi cấp',
+                    unit: '×',
+                    min: 1.0,
+                    max: 3.0,
+                    step: 0.05,
+                    detail: 'Chi phí cấp n = baseCost × (multiplier ^ n) × hệ số độ hiếm.',
+                    example: 'Mặc định 1.65×.',
+                  },
+                  {
+                    key: 'stoneBaseCost',
+                    label: 'Số Đá Cường Hóa gốc (+0 → +1)',
+                    unit: 'viên',
+                    min: 0,
+                    max: 20,
+                    step: 1,
+                    detail: 'Số viên Đá Cường Hóa cần cho lần cường hóa đầu tiên (đặt 0 nếu không yêu cầu đá).',
+                    example: 'Mặc định 1 viên.',
+                  },
+                  {
+                    key: 'stoneCostStep',
+                    label: 'Đá Cường Hóa tăng thêm mỗi cấp',
+                    unit: 'viên/Lv',
+                    min: 0,
+                    max: 10,
+                    step: 1,
+                    detail: 'Số viên đá cộng thêm ở mỗi cấp tiếp theo (cả thành công & thất bại đều tiêu tốn).',
+                    example: 'Mặc định +1 viên/cấp (+1: 1, +2: 2, ..., +5: 5).',
+                  },
+                  {
+                    key: 'damagePctPerLevel',
+                    label: '% Sát thương gốc cộng mỗi cấp',
+                    unit: 'ratio',
+                    min: 0,
+                    max: 0.5,
+                    step: 0.05,
+                    detail: 'Tỉ lệ % cộng theo ATK gốc của vũ khí (nhân thêm với hệ số của Đá Cường Hóa).',
+                    example: 'Mặc định 0.15 (+15% ATK gốc/cấp).',
+                  },
+                  {
+                    key: 'flatDamagePerLevel',
+                    label: 'Sát thương phẳng cộng mỗi cấp',
+                    unit: 'ATK',
+                    min: 0,
+                    max: 30,
+                    step: 1,
+                    detail: 'Điểm ATK cộng thẳng mỗi cấp cường hóa (nhân thêm với hệ số của Đá).',
+                    example: 'Mặc định +2 ATK/cấp.',
+                  },
+                  {
+                    key: 'critBonusPerLevel',
+                    label: 'Tỉ lệ Chí Mạng cộng mỗi cấp',
+                    unit: 'ratio',
+                    min: 0,
+                    max: 0.15,
+                    step: 0.01,
+                    detail: 'Điểm tỉ lệ chí mạng cộng thêm mỗi cấp cường hóa.',
+                    example: 'Mặc định 0.02 (+2% Crit/cấp).',
+                  },
+                  {
+                    key: 'durabilityBonusPerLevel',
+                    label: 'Độ bền tối đa cộng mỗi cấp',
+                    unit: 'DUR',
+                    min: 0,
+                    max: 100,
+                    step: 5,
+                    detail: 'Tăng độ bền tối đa và cộng thêm trực tiếp vào độ bền hiện tại khi cường hóa thành công.',
+                    example: 'Mặc định +10 DUR/cấp.',
+                  },
+                  {
+                    key: 'safeLevel',
+                    label: 'Mốc cấp an toàn (100% thành công)',
+                    unit: '+Lv',
+                    min: 0,
+                    max: 10,
+                    step: 1,
+                    detail: 'Các lần cường hóa đạt cấp <= mốc này luôn thành công 100%.',
+                    example: 'Mặc định +3 (+1, +2, +3 luôn 100%).',
+                  },
+                  {
+                    key: 'successRateDecayPerLevel',
+                    label: 'Tỉ lệ giảm mỗi cấp vượt mốc an toàn',
+                    unit: 'ratio',
+                    min: 0,
+                    max: 0.4,
+                    step: 0.05,
+                    detail: 'Mỗi cấp vượt safeLevel giảm tỉ lệ thành công chừng này (cộng bù bởi Đá Cường Hóa).',
+                    example: 'Mặc định 0.15 (+4: 85%, +5: 70%). Đặt 0 = luôn 100%.',
+                  },
+                ]
+              )}
+              {(configGroup === 'ALL' || configGroup === 'COMBAT') && (
+                <div className="rounded-xl bg-stone-950/75 border border-orange-500/35 px-4 py-3 flex items-start justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <FieldHelpLabel
+                      label="Rớt 1 cấp khi cường hóa thất bại (trên mốc an toàn)"
+                      helpKey="configForgeDowngradeOnFail"
+                      showInlineHint
+                    />
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.forge.downgradeOnFail)}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        forge: { ...prev.forge, downgradeOnFail: e.target.checked },
+                      }))
+                    }
+                    className="w-4 h-4 mt-1 accent-orange-500 cursor-pointer shrink-0"
+                  />
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -2041,6 +2444,32 @@ export function AdminPage() {
               token={getAdminToken() || ''}
               creatures={useCreatureAssetStore.getState().creatures}
             />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 2f: WEAPONS & ITEMS LIBRARY ================= */}
+        {activeTab === 'ITEMS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-emerald-200 font-semibold">
+                Đang tải Kho Vũ Khí &amp; Vật Phẩm...
+              </div>
+            }
+          >
+            <AdminItemsTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 2g: CURRENCY & MANA STONES STUDIO ================= */}
+        {activeTab === 'ECONOMY' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-purple-200 font-semibold">
+                Đang tải Quản lý Tiền Tệ &amp; Ma Thạch...
+              </div>
+            }
+          >
+            <AdminEconomyTab pushToast={pushToast} />
           </Suspense>
         )}
 

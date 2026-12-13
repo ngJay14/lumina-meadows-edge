@@ -6,14 +6,19 @@ import {
   sampleBiomeAt,
   sampleRiverPolyline,
   sampleWaterAt,
+  sampleWaterBodyAt,
   sanitizeWorldRegionsConfig,
+  WaterBodySampleResult,
   WaterSampleResult,
   WorldBridgeConfig,
   WorldRegionsConfig,
 } from '../../shared/worldRegions.mjs';
 import {
   canPlaceSolidPropAt,
+  constrainCreatureToHabitat,
+  CreatureHabitatConstraintResult,
   evaluateWorldSurface,
+  resolveDryShoreLootPosition,
   WorldSurfaceEvaluation,
 } from '../../shared/worldPhysicalRules.mjs';
 
@@ -88,6 +93,46 @@ export function sampleLiveBiomeAt(x: number, z: number) {
 
 export function sampleLiveWaterAt(x: number, z: number): WaterSampleResult {
   return sampleWaterAt(x, z, liveWorldRegions, cachedRiverPolylines, cachedBridges);
+}
+
+export function sampleLiveWaterBodyAt(x: number, z: number): WaterBodySampleResult {
+  return sampleWaterBodyAt(x, z, liveWorldRegions, cachedRiverPolylines);
+}
+
+export function constrainLiveCreatureToHabitat(
+  x: number,
+  z: number,
+  prevX: number,
+  prevZ: number,
+  habitat: 'LAND' | 'WATER' | 'AMPHIBIOUS' | undefined
+): CreatureHabitatConstraintResult {
+  return constrainCreatureToHabitat(
+    x,
+    z,
+    prevX,
+    prevZ,
+    habitat,
+    liveWorldRegions,
+    cachedRiverPolylines,
+    cachedBridges
+  );
+}
+
+export function resolveLiveDryShoreLootPosition(
+  x: number,
+  z: number,
+  preferredX?: number | null,
+  preferredZ?: number | null
+): [number, number, number] {
+  return resolveDryShoreLootPosition(
+    x,
+    z,
+    liveWorldRegions,
+    cachedRiverPolylines,
+    cachedBridges,
+    preferredX,
+    preferredZ
+  );
 }
 
 export function evaluateLiveWorldSurface(x: number, z: number): WorldSurfaceEvaluation {

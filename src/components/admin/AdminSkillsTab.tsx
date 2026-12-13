@@ -936,7 +936,7 @@ export function SkillEditorForm({
             />
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-stone-300">Số điểm nổ P2</span>
+                <FieldHelpLabel label="Số điểm nổ P2" helpKey="skillPhase2TargetCount" />
                 <AdminNumericInput
                   min={0}
                   max={8}
@@ -952,7 +952,7 @@ export function SkillEditorForm({
                 />
               </div>
               <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-stone-300">Số viên đạn P2</span>
+                <FieldHelpLabel label="Số viên đạn P2" helpKey="skillPhase2ProjectileCount" />
                 <AdminNumericInput
                   min={0}
                   max={24}
@@ -968,7 +968,7 @@ export function SkillEditorForm({
                 />
               </div>
               <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-stone-300">Bán kính P2 (m)</span>
+                <FieldHelpLabel label="Bán kính P2 (m)" helpKey="skillPhase2Radius" />
                 <AdminNumericInput
                   allowDecimal
                   min={0}
@@ -985,7 +985,7 @@ export function SkillEditorForm({
                 />
               </div>
               <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-stone-300">Hệ số DMG P2 (×)</span>
+                <FieldHelpLabel label="Hệ số DMG P2 (×)" helpKey="skillPhase2DamageMult" />
                 <AdminNumericInput
                   allowDecimal
                   min={0}
@@ -1002,7 +1002,7 @@ export function SkillEditorForm({
                 />
               </div>
               <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-stone-300">Hệ số hồi chiêu P2</span>
+                <FieldHelpLabel label="Hệ số hồi chiêu P2" helpKey="skillPhase2CooldownMult" />
                 <AdminNumericInput
                   allowDecimal
                   min={0}

@@ -1,13 +1,61 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { DroppedItem, WeaponData } from '../../types/game';
-import { useGameStore } from '../../store/useGameStore';
+import { canPlayerFitDroppedItem, useGameStore } from '../../store/useGameStore';
+import { getLiveGameConfig } from '../../data/gameConfig';
 import { gameRefs } from '../../store/gameRefs';
 import { RARITY_COLORS } from '../../data/weapons';
 import { getWeaponDisplayName } from '../../data/perks';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
+import {
+  getLiveItemAssetById,
+  getLivePrimaryCurrency,
+  resolveItemDefForWeapon,
+} from '../../store/useItemAssetStore';
+import { AmbientVfxRig } from '../canvas/AmbientVfxRig';
+import {
+  cloneWeaponSceneWithMaterials,
+  disposeClonedWeaponMaterials,
+  loadCachedWeaponGlb,
+} from '../../utils/weaponGlbCache';
+
+function CustomDroppedGlb({ url, scale = 0.85, colorHex }: { url: string; scale?: number; colorHex?: string }) {
+  const [loaded, setLoaded] = useState<THREE.Object3D | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let ownedMats: THREE.Material[] = [];
+    loadCachedWeaponGlb(url)
+      .then((s) => {
+        if (!alive) return;
+        const cloned = cloneWeaponSceneWithMaterials(s, { castShadows: true });
+        ownedMats = cloned.materials;
+        setLoaded(cloned.clone);
+      })
+      .catch(() => {
+        if (alive) setLoaded(null);
+      });
+    return () => {
+      alive = false;
+      disposeClonedWeaponMaterials(ownedMats);
+    };
+  }, [url]);
+
+  if (!loaded) {
+    return (
+      <mesh>
+        <octahedronGeometry args={[0.24, 0]} />
+        <meshStandardMaterial color={colorHex || '#c084fc'} emissive={colorHex || '#a855f7'} emissiveIntensity={1.6} />
+      </mesh>
+    );
+  }
+  return (
+    <group scale={scale}>
+      <primitive object={loaded} />
+    </group>
+  );
+}
 
 function DroppedWeaponGlb({ weapon, beamColor }: { weapon: WeaponData; beamColor: string }) {
   const scene = useResolvedAssetScene(weapon.type === 'BOW' ? 'weapon_bow' : 'weapon_sword');
@@ -61,49 +109,87 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
     new THREE.Vector3(...(item.spawnOrigin ?? item.position))
   );
   const pickedRef = useRef(false);
+  const blockedUntilRef = useRef(0);
 
   const nearbyLootId = useGameStore((s) => s.nearbyLootId);
   const language = useGameStore((s) => s.language);
 
+  const itemDef =
+    item.itemId
+      ? getLiveItemAssetById(item.itemId)
+      : item.type === 'WEAPON' && item.weapon
+        ? resolveItemDefForWeapon(item.weapon)
+        : item.type === 'POTION'
+          ? getLiveItemAssetById('item_health_potion')
+          : undefined;
+  const resolvedWeaponModelUrl =
+    item.type === 'WEAPON' && item.weapon
+      ? item.weapon.modelUrl || itemDef?.modelUrl || itemDef?.defaultModelPath || undefined
+      : undefined;
+  const primaryCur = getLivePrimaryCurrency();
   const beamColor =
     item.type === 'WEAPON' && item.weapon
       ? RARITY_COLORS[item.weapon.rarity]
       : item.type === 'POTION'
       ? '#4ade80'
-      : '#fb923c';
+      : item.type === 'MANA_STONE' || item.type === 'ITEM'
+      ? itemDef?.colorHex || item.colorHex || '#c084fc'
+      : primaryCur.colorHex || '#facc15';
 
   useFrame((state, rawDelta) => {
     if (pickedRef.current) return;
     const store = useGameStore.getState();
     if (store.pvpMatchEnded) return;
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const now = performance.now();
     const age = (now - item.createdAt) / 1000;
     const p = gameRefs.playerVisualPosition;
 
     const canMagnet = !store.gameOver && !store.isSpectating && !store.pvpMatchEnded;
+    const isAutoMagnetType =
+      item.type === 'EMBER' ||
+      item.type === 'CURRENCY' ||
+      item.type === 'POTION' ||
+      item.type === 'MANA_STONE' ||
+      item.type === 'ITEM';
 
-    // Parabolic drop arc over first 0.45s
-    if (age < 0.45 && item.spawnOrigin) {
-      const k = age / 0.45;
+    // If inventory slot just freed up (e.g. player dropped an item), clear retry cooldown immediately
+    // so nearby Mana Stones / consumables fly straight into the bag without waiting!
+    if (blockedUntilRef.current > 0 && isAutoMagnetType && canPlayerFitDroppedItem(store.player, item)) {
+      blockedUntilRef.current = 0;
+    }
+
+    // Parabolic drop arc (extends smoothly when drifting from water onto dry shore!)
+    const travelDist = item.spawnOrigin
+      ? Math.hypot(item.position[0] - item.spawnOrigin[0], item.position[2] - item.spawnOrigin[2])
+      : 0;
+    const arcDuration = Math.min(1.25, Math.max(0.45, 0.45 + Math.max(0, travelDist - 1.8) * 0.085));
+    const arcPeakY = 2.1 + Math.min(1.6, Math.max(0, travelDist - 1.8) * 0.14);
+
+    if (age < arcDuration && item.spawnOrigin) {
+      const k = age / arcDuration;
       const x = THREE.MathUtils.lerp(item.spawnOrigin[0], item.position[0], k);
       const z = THREE.MathUtils.lerp(item.spawnOrigin[2], item.position[2], k);
-      const arcY = Math.sin(k * Math.PI) * 2.1 + 0.35;
+      const arcY = Math.sin(k * Math.PI) * arcPeakY + 0.35;
       posRef.current.set(x, arcY, z);
     } else {
-      // Smooth damped magnet pull for Embers & Potions within 2.5m (living player only)
-      if (canMagnet && (item.type === 'EMBER' || item.type === 'POTION')) {
+      // Smooth damped magnet pull for Currency, Mana Stones, Potions & Consumable Items within 2.6m
+      if (canMagnet && isAutoMagnetType && now >= blockedUntilRef.current) {
         const dx = p.x - posRef.current.x;
         const dz = p.z - posRef.current.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 2.5) {
+        if (dist < 2.6) {
           posRef.current.x = THREE.MathUtils.damp(posRef.current.x, p.x, 12, dt);
           posRef.current.z = THREE.MathUtils.damp(posRef.current.z, p.z, 12, dt);
           posRef.current.y = THREE.MathUtils.damp(posRef.current.y, 0.9, 12, dt);
           if (dist < 0.7) {
-            pickedRef.current = true;
-            useGameStore.getState().pickupItem(item.id);
-            return;
+            const picked = store.pickupItem(item.id);
+            if (picked) {
+              pickedRef.current = true;
+              return;
+            }
+            // Inventory full: do NOT permanently lock pickedRef; back off briefly until a slot is freed
+            blockedUntilRef.current = now + 2200;
           }
         } else {
           posRef.current.x = THREE.MathUtils.damp(posRef.current.x, item.position[0], 10, dt);
@@ -121,6 +207,20 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
 
     if (groupRef.current) {
       groupRef.current.position.copy(posRef.current);
+      // Zero-allocation blink warning during final seconds before despawn
+      const despawnSec = getLiveGameConfig().inventory.dropDespawnSec;
+      if (despawnSec > 0) {
+        const remaining = despawnSec - age;
+        const warnWindow = Math.min(10, despawnSec * 0.25);
+        if (remaining > 0 && remaining <= warnWindow) {
+          const freq = remaining < 3 ? 28 : 14;
+          groupRef.current.visible = Math.sin(age * freq) > -0.35;
+        } else {
+          groupRef.current.visible = true;
+        }
+      } else {
+        groupRef.current.visible = true;
+      }
     }
     if (meshRef.current) {
       meshRef.current.rotation.y += dt * 2.1;
@@ -151,40 +251,107 @@ function LootItemMesh({ item }: { item: DroppedItem }) {
       </mesh>
 
       <group ref={meshRef}>
-        {item.type === 'EMBER' && (
-          <mesh>
-            <octahedronGeometry args={[0.22, 0]} />
-            <meshStandardMaterial
-              color="#fb923c"
-              emissive="#f97316"
-              emissiveIntensity={2.2}
-              flatShading
+        {(item.type === 'EMBER' || item.type === 'CURRENCY') && (
+          primaryCur.modelUrl ? (
+            <CustomDroppedGlb
+              url={primaryCur.modelUrl}
+              scale={primaryCur.transform?.defaultScale ?? 0.85}
+              colorHex={primaryCur.colorHex}
             />
-          </mesh>
-        )}
-
-        {item.type === 'POTION' && (
-          <group>
+          ) : (
             <mesh>
-              <dodecahedronGeometry args={[0.24, 0]} />
+              <octahedronGeometry args={[0.24, 0]} />
               <meshStandardMaterial
-                color="#ef4444"
-                emissive="#dc2626"
-                emissiveIntensity={1.2}
+                color={primaryCur.colorHex || '#facc15'}
+                emissive={primaryCur.colorHex || '#f59e0b'}
+                emissiveIntensity={2.0}
                 flatShading
               />
             </mesh>
-            <mesh position={[0, 0.24, 0]}>
-              <cylinderGeometry args={[0.08, 0.1, 0.14, 6]} />
-              <meshStandardMaterial color="#e5e7eb" flatShading />
-            </mesh>
-          </group>
+          )
+        )}
+
+        {(item.type === 'MANA_STONE' || item.type === 'ITEM') && (
+          (itemDef?.modelUrl || item.modelUrl) ? (
+            <CustomDroppedGlb
+              url={itemDef?.modelUrl || item.modelUrl || ''}
+              scale={itemDef?.transform?.defaultScale ?? 0.85}
+              colorHex={beamColor}
+            />
+          ) : item.type === 'MANA_STONE' ? (
+            <group>
+              <mesh>
+                <octahedronGeometry args={[0.26, 0]} />
+                <meshStandardMaterial
+                  color={beamColor}
+                  emissive={beamColor}
+                  emissiveIntensity={1.8}
+                  roughness={0.2}
+                  metalness={0.35}
+                />
+              </mesh>
+            </group>
+          ) : (
+            <group>
+              <mesh>
+                <dodecahedronGeometry args={[0.22, 0]} />
+                <meshStandardMaterial
+                  color={beamColor}
+                  emissive={beamColor}
+                  emissiveIntensity={1.2}
+                  flatShading
+                />
+              </mesh>
+              <mesh position={[0, 0.22, 0]}>
+                <cylinderGeometry args={[0.07, 0.09, 0.12, 6]} />
+                <meshStandardMaterial color="#e5e7eb" flatShading />
+              </mesh>
+            </group>
+          )
+        )}
+
+        {item.type === 'POTION' && (
+          (itemDef?.modelUrl || item.modelUrl) ? (
+            <CustomDroppedGlb
+              url={itemDef?.modelUrl || item.modelUrl || ''}
+              scale={itemDef?.transform?.defaultScale ?? 0.85}
+              colorHex={itemDef?.colorHex || '#ef4444'}
+            />
+          ) : (
+            <group>
+              <mesh>
+                <dodecahedronGeometry args={[0.24, 0]} />
+                <meshStandardMaterial
+                  color="#ef4444"
+                  emissive="#dc2626"
+                  emissiveIntensity={1.2}
+                  flatShading
+                />
+              </mesh>
+              <mesh position={[0, 0.24, 0]}>
+                <cylinderGeometry args={[0.08, 0.1, 0.14, 6]} />
+                <meshStandardMaterial color="#e5e7eb" flatShading />
+              </mesh>
+            </group>
+          )
         )}
 
         {isWeapon && item.weapon && (
-          <DroppedWeaponGlb weapon={item.weapon} beamColor={beamColor} />
+          resolvedWeaponModelUrl ? (
+            <CustomDroppedGlb
+              url={resolvedWeaponModelUrl}
+              scale={itemDef?.transform?.defaultScale ?? (item.weapon.type === 'GREATSWORD' ? 1.05 : 0.88)}
+              colorHex={item.weapon.colorHex || beamColor}
+            />
+          ) : (
+            <DroppedWeaponGlb weapon={item.weapon} beamColor={beamColor} />
+          )
         )}
       </group>
+
+      {itemDef?.ambientVfx && itemDef.ambientVfx.preset !== 'NONE' && (
+        <AmbientVfxRig vfx={itemDef.ambientVfx} scale={0.55} baseYOffset={-0.35} />
+      )}
 
       {/* Pickup Tooltip for nearby weapon (< 2.0m) */}
       {showPrompt && item.weapon && (

@@ -28,9 +28,10 @@ const MESH_VFX_KINDS: MeshVfxKind[] = [
 ];
 
 // Shared normalized GPU ring geometries (allocated ONCE at module load)
-const SHARED_SLASH_OUTER_GEO = new THREE.RingGeometry(0.62, 1.0, 20, 1, -Math.PI * 0.46, Math.PI * 0.92);
-const SHARED_SLASH_CORE_GEO = new THREE.RingGeometry(0.86, 1.03, 20, 1, -Math.PI * 0.42, Math.PI * 0.84);
-const SHARED_SLASH_FINISHER_GEO = new THREE.RingGeometry(0.62, 1.06, 20, 1, -Math.PI * 0.52, Math.PI * 1.04);
+// Centered on theta = -PI/2 so after rotation.x = -PI/2 the arc faces +Z (exact AimTelegraph forward direction!)
+const SHARED_SLASH_OUTER_GEO = new THREE.RingGeometry(0.62, 1.0, 20, 1, -Math.PI * 0.5 - Math.PI * 0.46, Math.PI * 0.92);
+const SHARED_SLASH_CORE_GEO = new THREE.RingGeometry(0.86, 1.03, 20, 1, -Math.PI * 0.5 - Math.PI * 0.42, Math.PI * 0.84);
+const SHARED_SLASH_FINISHER_GEO = new THREE.RingGeometry(0.62, 1.06, 20, 1, -Math.PI * 0.5 - Math.PI * 0.52, Math.PI * 1.04);
 const SHARED_RING_OUTER_GEO = new THREE.RingGeometry(0.84, 1.0, 24);
 const SHARED_RING_INNER_GEO = new THREE.RingGeometry(0.42, 0.86, 20);
 
@@ -140,7 +141,7 @@ const SlashPoolLayer = memo(function SlashPoolLayer() {
       const progress = Math.max(0, Math.min(1, elapsed / dur));
       const eased = 1 - Math.pow(1 - progress, 3);
       const dir = slot.comboStep % 2 === 1 ? 1 : -1;
-      const outerR = slot.range * (isFinisher ? 1.2 : 1.0);
+      const outerR = (slot.range + 0.65) * (isFinisher ? 1.12 : 1.0);
       const targetScale = (0.68 + eased * (isFinisher ? 0.52 : 0.42)) * outerR;
       const sweepZ = THREE.MathUtils.lerp(-0.55 * dir, 0.62 * dir, eased);
       const fade = Math.max(0, 1 - Math.pow(progress, 1.45));

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createInitialStaminaState } from '../../shared/staminaEngine.mjs';
 import {
   EnemyState,
   PlayerState,
@@ -54,7 +55,11 @@ export interface RemotePlayerRuntime {
   meleeColor: string;
   meleeType: WeaponType;
   meleeRarity: Rarity;
+  meleeItemDefId?: string;
+  meleeModelUrl?: string;
   bowColor: string;
+  bowItemDefId?: string;
+  bowModelUrl?: string;
   isAttacking: boolean;
   usingBow: boolean;
   isDodging: boolean;
@@ -112,6 +117,8 @@ export const gameRefs = {
   isInvincible: false,
   isDodgingLocal: false,
   isAttackingLocal: false,
+  isSprintingLocal: false,
+  staminaState: createInitialStaminaState(),
   usingBowLocal: false,
   comboStepLocal: 0,
   attackCooldownUntil: 0,

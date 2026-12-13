@@ -22,6 +22,38 @@ export const CREATURE_ARCHETYPES = [
 
 export const CREATURE_ELEMENTS = ['NONE', 'NATURE', 'FROST', 'FIRE', 'BLIGHT', 'ARCANE'];
 
+export const CREATURE_HABITATS = ['LAND', 'WATER', 'AMPHIBIOUS'];
+
+export const CREATURE_HABITAT_META = {
+  LAND: {
+    id: 'LAND',
+    name: { vi: 'Trên Cạn (Không đi trên nước)', en: 'Land Only (Blocked by Water)' },
+    shortDesc: {
+      vi: 'Chỉ đi trên mặt đất và qua cầu; bị chặn ở mép sông/hồ.',
+      en: 'Walks on dry land and bridges; blocked at river and lake shorelines.',
+    },
+    badgeColor: '#22c55e',
+  },
+  WATER: {
+    id: 'WATER',
+    name: { vi: 'Dưới Nước (Sông & Hồ)', en: 'Aquatic (Rivers & Lakes)' },
+    shortDesc: {
+      vi: 'Bơi trong sông/hồ, có thể bơi dưới gầm cầu và tấn công người chơi đi trên cầu.',
+      en: 'Swims inside rivers and lakes, including beneath bridges, and can attack players crossing bridges.',
+    },
+    badgeColor: '#0ea5e9',
+  },
+  AMPHIBIOUS: {
+    id: 'AMPHIBIOUS',
+    name: { vi: 'Lưỡng Cư (Cạn & Nước)', en: 'Amphibious (Land & Water)' },
+    shortDesc: {
+      vi: 'Đi bộ trên cạn và tự chuyển sang hoạt ảnh bơi (swimClip) khi xuống nước.',
+      en: 'Walks on land and automatically transitions to swimClip animation when entering water.',
+    },
+    badgeColor: '#14b8a6',
+  },
+};
+
 export const CREATURE_PROJECTILE_KINDS = ['WISP_BOLT', 'BOULDER', 'BLIGHT_ORB', 'MUD_GLOB'];
 
 export const BOSS_SKILL_LIST = [
@@ -432,6 +464,20 @@ export const CREATURE_FIELD_HELP = {
   },
 
   // === AI & AGGRO ===
+  creatureHabitat: {
+    shortHint: 'Môi trường sống và quy tắc di chuyển với mặt nước (Trên Cạn / Dưới Nước / Lưỡng Cư).',
+    usage: 'Chọn LAND cho quái trên bờ (chặn không đi trên mặt nước); WATER cho quái bơi dưới sông/hồ (tấn công được lên cầu); AMPHIBIOUS cho quái vừa đi cạn vừa bơi.',
+    logicDetail:
+      'Engine Shared Core dùng constrainCreatureToHabitat() đồng nhất trên cả Client & Server 20Hz. Quái AMPHIBIOUS khi xuống nước tự chuyển sang clip swimClip.',
+    example: 'Slime/Sói → LAND | Hải Xà/Sứa → WATER | Cá Sấu Đầm Lầy → AMPHIBIOUS',
+  },
+  creatureSwimClip: {
+    shortHint: 'Tên AnimationClip nhúng trong .glb dùng khi quái đang bơi dưới nước (bắt buộc khuyến nghị cho Lưỡng Cư / Dưới Nước).',
+    usage: 'Chọn tên clip bơi (ví dụ "swim"). Nếu để trống, engine sẽ tự tìm clip chứa từ khóa swim/paddle/float hoặc dùng hoạt ảnh bơi procedural dự phòng.',
+    logicDetail:
+      'Với quái AMPHIBIOUS, clip này phát tự động mỗi khi vào sông/hồ và crossfade mượt về walk/chase khi lên bờ. Với quái WATER, clip này phát liên tục khi di chuyển trong nước.',
+    example: 'swim | Swim_Forward | Paddle',
+  },
   creatureAggroRange: {
     shortHint: 'Bán kính phát hiện người chơi (mét) để bắt đầu lao vào tấn công.',
     usage: 'Đặt nhỏ (7–9m) cho quái vùng khởi đầu; rộng hơn (11–15m) cho quái canh gác hoặc Pháp sư.',
@@ -729,6 +775,60 @@ export function buildDefaultMobSpawnsForRegion(region = null) {
       eliteChance: lvMin >= 5 ? 0.15 : 0.08,
       scaleMin: 0.92,
       scaleMax: 1.15,
+      fixedPoints: [],
+    },
+    {
+      id: 'mob_rule_river_serpent',
+      creatureId: 'builtin_river_serpent',
+      enabled: true,
+      placementMode: 'PROCEDURAL_REGION',
+      targetCount: clampInt(Math.round(3 * areaFactor * Math.max(0.5, density)), 2, 1, 10),
+      packSizeMin: 1,
+      packSizeMax: 2,
+      minSpacing: 16,
+      levelMinOverride: 0,
+      levelMaxOverride: 0,
+      respawnSecOverride: 0,
+      timeOfDay: 'ALL',
+      eliteChance: lvMin >= 4 ? 0.1 : 0.05,
+      scaleMin: 0.92,
+      scaleMax: 1.18,
+      fixedPoints: [],
+    },
+    {
+      id: 'mob_rule_tide_jelly',
+      creatureId: 'builtin_tide_jelly',
+      enabled: true,
+      placementMode: 'PROCEDURAL_REGION',
+      targetCount: clampInt(Math.round(3 * areaFactor * Math.max(0.5, density)), 2, 1, 10),
+      packSizeMin: 1,
+      packSizeMax: 2,
+      minSpacing: 16,
+      levelMinOverride: 0,
+      levelMaxOverride: 0,
+      respawnSecOverride: 0,
+      timeOfDay: 'ALL',
+      eliteChance: lvMin >= 4 ? 0.1 : 0.05,
+      scaleMin: 0.9,
+      scaleMax: 1.16,
+      fixedPoints: [],
+    },
+    {
+      id: 'mob_rule_mire_croc',
+      creatureId: 'builtin_mire_croc',
+      enabled: true,
+      placementMode: 'PROCEDURAL_REGION',
+      targetCount: clampInt(Math.round(2 * areaFactor * Math.max(0.5, density)), 2, 1, 8),
+      packSizeMin: 1,
+      packSizeMax: 1,
+      minSpacing: 22,
+      levelMinOverride: 0,
+      levelMaxOverride: 0,
+      respawnSecOverride: 0,
+      timeOfDay: 'ALL',
+      eliteChance: lvMin >= 4 ? 0.12 : 0.06,
+      scaleMin: 0.95,
+      scaleMax: 1.2,
       fixedPoints: [],
     },
   ];

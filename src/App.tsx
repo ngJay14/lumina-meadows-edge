@@ -1,12 +1,14 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Component, ErrorInfo, lazy, ReactNode, Suspense, useEffect, useState } from 'react';
 import { GameScene } from './components/canvas/GameScene';
 import { FloatingDamageOverlay } from './components/ui/FloatingDamageOverlay';
 import { HUD } from './components/ui/HUD';
 import { ForgeModal } from './components/ui/ForgeModal';
 import { InventoryModal } from './components/ui/InventoryModal';
+import { ItemInspectModal } from './components/ui/ItemInspectModal';
 import { LandscapeGate } from './components/ui/LandscapeGate';
 import { MobileControls } from './components/ui/MobileControls';
 import { Overlays } from './components/ui/Overlays';
+import { RoomToastStack } from './components/ui/RoomToastStack';
 import { PauseModal } from './components/ui/PauseModal';
 import { PortalTravelModal } from './components/ui/PortalTravelModal';
 import { TutorialOverlay } from './components/ui/TutorialOverlay';
@@ -18,6 +20,7 @@ import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 import { fetchAndApplyLiveMapAssets } from './store/useMapAssetStore';
 import { fetchAndApplyLiveCreatureAssets } from './store/useCreatureAssetStore';
 import { fetchAndApplyLiveSkills } from './store/useSkillCatalogStore';
+import { fetchAndApplyLiveItemCatalog } from './store/useItemAssetStore';
 
 const AdminPage = lazy(() =>
   import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
@@ -28,6 +31,57 @@ function isAdminPath(): boolean {
   const p = window.location.pathname.toLowerCase();
   const h = window.location.hash.toLowerCase();
   return p === '/admin' || p.startsWith('/admin/') || h === '#/admin' || h.startsWith('#/admin/');
+}
+
+class GameErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; errorMsg: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, errorMsg: error?.message || 'Unexpected runtime error' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[Lumina GameErrorBoundary]', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const lang = useGameStore.getState().language;
+      return (
+        <div className="min-h-[100dvh] w-screen bg-stone-950 text-amber-100 flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-2xl bg-stone-900/95 border border-rose-500/60 p-5 shadow-2xl space-y-3 text-center">
+            <h2 className="font-display text-lg font-extrabold text-rose-300">
+              {lang === 'en' ? 'Display Error Detected' : 'Đã xảy ra lỗi hiển thị'}
+            </h2>
+            <p className="text-xs text-stone-300 leading-relaxed">
+              {lang === 'en'
+                ? 'The game encountered an unexpected UI error. Please reload to continue your adventure.'
+                : 'Trò chơi gặp sự cố giao diện ngoài ý muốn. Hãy tải lại trang để tiếp tục cuộc phiêu lưu.'}
+            </p>
+            {this.state.errorMsg && (
+              <pre className="text-[10px] font-mono text-rose-200/85 bg-stone-950/90 border border-stone-800 rounded-lg p-2 overflow-x-auto text-left">
+                {this.state.errorMsg}
+              </pre>
+            )}
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs transition active:scale-95"
+            >
+              {lang === 'en' ? 'Reload Game' : 'Tải lại trò chơi'}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function GameApp() {
@@ -46,6 +100,23 @@ function GameApp() {
     void fetchAndApplyLiveMapAssets();
     void fetchAndApplyLiveCreatureAssets();
     void fetchAndApplyLiveSkills();
+    void fetchAndApplyLiveItemCatalog();
+
+    // Re-sync live GameConfig whenever user switches back to the game tab (covers Solo mode without WebSocket)
+    let lastFocusSyncAt = Date.now();
+    const syncConfigOnResume = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 1500) return;
+      lastFocusSyncAt = now;
+      void fetchAndApplyLiveGameConfig();
+    };
+    window.addEventListener('focus', syncConfigOnResume);
+    document.addEventListener('visibilitychange', syncConfigOnResume);
+    return () => {
+      window.removeEventListener('focus', syncConfigOnResume);
+      document.removeEventListener('visibilitychange', syncConfigOnResume);
+    };
   }, []);
 
   // Dynamically switch strictly mutually-exclusive BGM (Boss > Victory > Night Eerie > Meadow Day)
@@ -81,10 +152,12 @@ function GameApp() {
       <MobileControls />
       <InventoryModal />
       <ForgeModal />
+      <ItemInspectModal />
       <PortalTravelModal />
       <PauseModal />
       <TutorialOverlay />
       <Overlays />
+      <RoomToastStack />
       <LandscapeGate />
     </main>
   );
@@ -117,7 +190,11 @@ export function App() {
     );
   }
 
-  return <GameApp />;
+  return (
+    <GameErrorBoundary>
+      <GameApp />
+    </GameErrorBoundary>
+  );
 }
 
 export default App;

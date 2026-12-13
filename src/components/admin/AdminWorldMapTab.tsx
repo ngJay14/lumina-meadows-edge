@@ -1176,8 +1176,8 @@ export function AdminWorldMapTab({
 
                 {/* Bilingual Names */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Tên Tiếng Việt</span>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Tên Tiếng Việt" helpKey="regionName" />
                     <input
                       type="text"
                       value={selectedRegion.name.vi}
@@ -1188,9 +1188,9 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Tên Tiếng Anh (EN)</span>
+                  </div>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Tên Tiếng Anh (EN)" helpKey="regionName" />
                     <input
                       type="text"
                       value={selectedRegion.name.en}
@@ -1201,9 +1201,9 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Mô tả ngắn (VI)</span>
+                  </div>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Mô tả ngắn (VI)" helpKey="regionSubtitle" />
                     <input
                       type="text"
                       value={selectedRegion.subtitle.vi}
@@ -1214,9 +1214,9 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Mô tả ngắn (EN)</span>
+                  </div>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Mô tả ngắn (EN)" helpKey="regionSubtitle" />
                     <input
                       type="text"
                       value={selectedRegion.subtitle.en}
@@ -1227,15 +1227,15 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
                     />
-                  </label>
+                  </div>
                 </div>
 
                 {/* Position & Dimensions */}
                 <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
                   <div className="font-semibold text-amber-300">Vị Trí, Hình Dạng & Độ Rộng (mét)</div>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Hình dạng</span>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Hình dạng" helpKey="regionShape" />
                       <select
                         value={selectedRegion.shape}
                         onChange={(e) =>
@@ -1249,9 +1249,9 @@ export function AdminWorldMapTab({
                         <option value="CIRCLE">Circle</option>
                         <option value="ROUNDED_RECT">Rounded Rect</option>
                       </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Tâm X (m)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Tâm X (m)" helpKey="regionCenter" />
                       <AdminNumericInput
                         min={-650}
                         max={650}
@@ -1263,9 +1263,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Tâm Z (m)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Tâm Z (m)" helpKey="regionCenter" />
                       <AdminNumericInput
                         min={-650}
                         max={650}
@@ -1277,9 +1277,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-sky-300">Độ rộng X (m)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Độ rộng X (m)" helpKey="regionSize" />
                       <AdminNumericInput
                         min={30}
                         max={1200}
@@ -1291,9 +1291,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-emerald-300">Độ rộng Z (m)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Độ rộng Z (m)" helpKey="regionSize" />
                       <AdminNumericInput
                         min={30}
                         max={1200}
@@ -1305,9 +1305,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Độ mềm viền (m)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Độ mềm viền (m)" helpKey="regionBlendWidth" />
                       <AdminNumericInput
                         min={4}
                         max={150}
@@ -1319,9 +1319,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Góc xoay (°)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Góc xoay (°)" helpKey="regionRotationDeg" />
                       <AdminNumericInput
                         min={-180}
                         max={180}
@@ -1333,9 +1333,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Waypoint X</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Waypoint X" helpKey="regionWaypoint" />
                       <AdminNumericInput
                         min={-650}
                         max={650}
@@ -1347,9 +1347,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Waypoint Z</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Waypoint Z" helpKey="regionWaypoint" />
                       <AdminNumericInput
                         min={-650}
                         max={650}
@@ -1361,7 +1361,7 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                       />
-                    </label>
+                    </div>
                   </div>
                 </div>
 
@@ -1371,8 +1371,8 @@ export function AdminWorldMapTab({
                     Vật Liệu Nền Đất &amp; Cỏ / Đá Cuội (.glb)
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <label className="space-y-1">
-                      <span className="text-slate-300">Nền đất (Ground Material)</span>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Nền đất (Ground Material)" helpKey="regionGroundMaterial" />
                       <select
                         value={selectedRegion.groundMaterialId || 'ground_grass_lush'}
                         onChange={(e) =>
@@ -1390,9 +1390,9 @@ export function AdminWorldMapTab({
                             </option>
                           ))}
                       </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-300">Lớp phủ Cỏ &amp; Đá cuội (Tuỳ chọn)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Lớp phủ Cỏ & Đá cuội (Tuỳ chọn)" helpKey="regionGroundCover" />
                       <select
                         value={selectedRegion.groundCoverId ?? ''}
                         onChange={(e) =>
@@ -1411,13 +1411,13 @@ export function AdminWorldMapTab({
                             </option>
                           ))}
                       </select>
-                    </label>
+                    </div>
                   </div>
                 </div>
 
                 {/* Theme Colors */}
                 <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
-                  <div className="font-semibold text-amber-300">Bảng Màu 3D & Khí Quyển</div>
+                  <FieldHelpLabel label="Bảng Màu 3D & Khí Quyển" helpKey="regionThemeColors" />
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {(
                       [
@@ -1464,8 +1464,8 @@ export function AdminWorldMapTab({
                 <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
                   <div className="font-semibold text-amber-300">Cấp Độ, Mật Độ Quái &amp; Hệ Số Vùng</div>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <label className="space-y-1">
-                      <span className="text-[11px] font-semibold text-stone-200">Lv Min</span>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Lv Min" helpKey="regionLevelRange" />
                       <AdminNumericInput
                         min={1}
                         max={99}
@@ -1478,9 +1478,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] font-semibold text-stone-200">Lv Max</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Lv Max" helpKey="regionLevelRange" />
                       <AdminNumericInput
                         min={selectedRegion.levelMin}
                         max={99}
@@ -1492,7 +1492,7 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
+                    </div>
                     <div className="space-y-1">
                       <FieldHelpLabel label="HP Quái (×)" helpKey="creatureMaxHp" />
                       <AdminNumericInput
@@ -1610,7 +1610,7 @@ export function AdminWorldMapTab({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-4 pt-1">
-                    <label className="inline-flex items-center gap-1.5 text-slate-200">
+                    <div className="inline-flex items-center gap-1.5 text-slate-200">
                       <input
                         type="checkbox"
                         checked={selectedRegion.isSafeZone}
@@ -1620,9 +1620,9 @@ export function AdminWorldMapTab({
                           })
                         }
                       />
-                      Vùng An Toàn (Safe Zone — Không spawn quái)
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-slate-200">
+                      <FieldHelpLabel label="Vùng An Toàn (Safe Zone)" helpKey="regionIsSafeZone" />
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 text-slate-200">
                       <input
                         type="checkbox"
                         checked={selectedRegion.hasBossArena}
@@ -1632,8 +1632,8 @@ export function AdminWorldMapTab({
                           })
                         }
                       />
-                      Có Đấu Trường Boss
-                    </label>
+                      <FieldHelpLabel label="Có Đấu Trường Boss" helpKey="regionHasBossArena" />
+                    </div>
                   </div>
                 </div>
 
@@ -2788,11 +2788,11 @@ export function AdminWorldMapTab({
                   Điều chỉnh tổng độ rộng bản đồ thế giới và độ mượt biên giới chung giữa các vùng.
                 </p>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="space-y-1">
-                    <span className="text-slate-300">
-                      Bán kính Solo (100–600m → {draft.worldBounds.soloHalfSize * 2}×
-                      {draft.worldBounds.soloHalfSize * 2}m)
-                    </span>
+                  <div className="space-y-1">
+                    <FieldHelpLabel
+                      label={`Bán kính Solo (100–600m → ${draft.worldBounds.soloHalfSize * 2}×${draft.worldBounds.soloHalfSize * 2}m)`}
+                      helpKey="worldBoundsSolo"
+                    />
                     <AdminNumericInput
                       min={100}
                       max={600}
@@ -2805,11 +2805,9 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-300">
-                      Bán kính Co-op Cơ Bản (100–600m)
-                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Bán kính Co-op Cơ Bản (100–600m)" helpKey="worldBoundsCoopBase" />
                     <AdminNumericInput
                       min={100}
                       max={600}
@@ -2822,9 +2820,9 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-300">Mở rộng mỗi người chơi Co-op (+m)</span>
+                  </div>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Mở rộng mỗi người chơi Co-op (+m)" helpKey="worldBoundsCoopPerPlayer" />
                     <AdminNumericInput
                       min={0}
                       max={60}
@@ -2837,9 +2835,9 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-300">Độ mềm viền mặc định (m)</span>
+                  </div>
+                  <div className="space-y-1">
+                    <FieldHelpLabel label="Độ mềm viền mặc định (m)" helpKey="worldBoundsBlendWidth" />
                     <AdminNumericInput
                       min={4}
                       max={120}
@@ -2852,11 +2850,12 @@ export function AdminWorldMapTab({
                       }
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
                     />
-                  </label>
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-slate-300">
-                      Độ gợn hữu cơ của đường biên ({draft.worldBounds.defaultBlendNoiseScale})
-                    </span>
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <FieldHelpLabel
+                      label={`Độ gợn hữu cơ của đường biên (${draft.worldBounds.defaultBlendNoiseScale})`}
+                      helpKey="worldBoundsBlendNoise"
+                    />
                     <input
                       type="range"
                       min={0.004}
@@ -2871,7 +2870,7 @@ export function AdminWorldMapTab({
                       }
                       className="w-full accent-amber-400"
                     />
-                  </label>
+                  </div>
                 </div>
               </div>
             )}
@@ -2885,11 +2884,9 @@ export function AdminWorldMapTab({
 
                 {/* Water Animation Controls */}
                 <div className="rounded-lg border border-cyan-500/35 bg-slate-950/80 p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-cyan-300">
-                      Hiệu Ứng Chuyển Động Nước (Water Animation)
-                    </span>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldHelpLabel label="Hiệu Ứng Chuyển Động Nước (Water Animation)" helpKey="waterAnimEnabled" />
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200 shrink-0">
                       <input
                         type="checkbox"
                         checked={draft.waterways.waterAnimation.enabled}
@@ -2904,8 +2901,8 @@ export function AdminWorldMapTab({
                     </label>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Tốc độ dòng chảy (0–3)</span>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Tốc độ dòng chảy (0–3)" helpKey="waterAnimFlowSpeed" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.05}
@@ -2920,9 +2917,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Mật độ sóng (0.3–3)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Mật độ sóng (0.3–3)" helpKey="waterAnimWaveScale" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.05}
@@ -2937,9 +2934,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Độ lấp lánh (0–1.5)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Độ lấp lánh (0–1.5)" helpKey="waterAnimShimmer" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.05}
@@ -2954,9 +2951,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Bọt sóng ven bờ (0–0.35)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Bọt sóng ven bờ (0–0.35)" helpKey="waterAnimFoamWidth" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.01}
@@ -2971,9 +2968,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Độ đục nước sâu (0.4–1)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Độ đục nước sâu (0.4–1)" helpKey="waterAnimDeepOpacity" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.02}
@@ -2988,9 +2985,9 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-slate-400">Độ đục nước nông (0.3–0.95)</span>
+                    </div>
+                    <div className="space-y-1">
+                      <FieldHelpLabel label="Độ đục nước nông (0.3–0.95)" helpKey="waterAnimShallowOpacity" />
                       <AdminNumericInput
                         allowDecimal
                         step={0.02}
@@ -3005,7 +3002,7 @@ export function AdminWorldMapTab({
                         }
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                       />
-                    </label>
+                    </div>
                   </div>
                 </div>
 
@@ -3082,8 +3079,8 @@ export function AdminWorldMapTab({
                         </button>
                       </div>
                       <div className="grid grid-cols-3 gap-2">
-                        <label className="space-y-0.5">
-                          <span className="text-slate-400">Độ sâu</span>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Độ sâu" helpKey="waterBodyDepth" />
                           <select
                             value={rv.depth}
                             onChange={(e) =>
@@ -3096,9 +3093,9 @@ export function AdminWorldMapTab({
                             <option value="SHALLOW">Nông (Lội qua)</option>
                             <option value="DEEP">Sâu (Qua cầu)</option>
                           </select>
-                        </label>
-                        <label className="space-y-0.5">
-                          <span className="text-slate-400">Rộng (m)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Rộng (m)" helpKey="waterBodySize" />
                           <AdminNumericInput
                             min={3}
                             max={45}
@@ -3110,9 +3107,9 @@ export function AdminWorldMapTab({
                             }
                             className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
                           />
-                        </label>
-                        <label className="space-y-0.5">
-                          <span className="text-slate-400">Làm chậm (×)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Làm chậm (×)" helpKey="waterBodySlowFactor" />
                           <AdminNumericInput
                             allowDecimal
                             step={0.05}
@@ -3126,11 +3123,11 @@ export function AdminWorldMapTab({
                             }
                             className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
                           />
-                        </label>
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <label className="block space-y-0.5">
-                          <span className="text-sky-300">Vật liệu mặt nước (.glb / Preset)</span>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Vật liệu mặt nước (.glb / Preset)" helpKey="waterBodyWaterMat" />
                           <select
                             value={rv.waterMaterialId || 'water_default'}
                             onChange={(e) =>
@@ -3148,9 +3145,9 @@ export function AdminWorldMapTab({
                                 </option>
                               ))}
                           </select>
-                        </label>
-                        <label className="block space-y-0.5">
-                          <span className="text-yellow-200">Vật liệu bờ sông (.glb / Preset)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Vật liệu bờ sông (.glb / Preset)" helpKey="waterBodyBankMat" />
                           <select
                             value={rv.bankMaterialId || draft.terrainSurfaces?.bankMaterialId || 'bank_sand'}
                             onChange={(e) =>
@@ -3168,7 +3165,7 @@ export function AdminWorldMapTab({
                                 </option>
                               ))}
                           </select>
-                        </label>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -3247,8 +3244,8 @@ export function AdminWorldMapTab({
                         </button>
                       </div>
                       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        <label className="space-y-0.5">
-                          <span className="text-slate-400">Độ sâu</span>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Độ sâu" helpKey="waterBodyDepth" />
                           <select
                             value={lk.depth}
                             onChange={(e) =>
@@ -3261,9 +3258,9 @@ export function AdminWorldMapTab({
                             <option value="SHALLOW">Nông (Lội qua)</option>
                             <option value="DEEP">Sâu (Chặn)</option>
                           </select>
-                        </label>
-                        <label className="space-y-0.5">
-                          <span className="text-sky-300">Bán kính X (m)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Bán kính X (m)" helpKey="waterBodySize" />
                           <AdminNumericInput
                             min={4}
                             max={240}
@@ -3275,9 +3272,9 @@ export function AdminWorldMapTab({
                             }
                             className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
                           />
-                        </label>
-                        <label className="space-y-0.5">
-                          <span className="text-emerald-300">Bán kính Z (m)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Bán kính Z (m)" helpKey="waterBodySize" />
                           <AdminNumericInput
                             min={4}
                             max={240}
@@ -3289,9 +3286,9 @@ export function AdminWorldMapTab({
                             }
                             className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
                           />
-                        </label>
-                        <label className="space-y-0.5">
-                          <span className="text-slate-400">Làm chậm (×)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Làm chậm (×)" helpKey="waterBodySlowFactor" />
                           <AdminNumericInput
                             allowDecimal
                             step={0.05}
@@ -3305,11 +3302,11 @@ export function AdminWorldMapTab({
                             }
                             className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-white"
                           />
-                        </label>
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <label className="block space-y-0.5">
-                          <span className="text-sky-300">Vật liệu mặt nước (.glb / Preset)</span>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Vật liệu mặt nước (.glb / Preset)" helpKey="waterBodyWaterMat" />
                           <select
                             value={lk.waterMaterialId || 'water_default'}
                             onChange={(e) =>
@@ -3327,9 +3324,9 @@ export function AdminWorldMapTab({
                                 </option>
                               ))}
                           </select>
-                        </label>
-                        <label className="block space-y-0.5">
-                          <span className="text-yellow-200">Vật liệu bờ hồ (.glb / Preset)</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <FieldHelpLabel label="Vật liệu bờ hồ (.glb / Preset)" helpKey="waterBodyBankMat" />
                           <select
                             value={lk.bankMaterialId || draft.terrainSurfaces?.bankMaterialId || 'bank_sand'}
                             onChange={(e) =>
@@ -3347,7 +3344,7 @@ export function AdminWorldMapTab({
                                 </option>
                               ))}
                           </select>
-                        </label>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -3362,8 +3359,8 @@ export function AdminWorldMapTab({
                   <p className="text-[11px] text-emerald-200/80">
                     Hệ thống tự động đặt cầu tại mọi điểm đường mòn cắt qua sông sâu.
                   </p>
-                  <label className="block space-y-0.5">
-                    <span className="text-emerald-200 font-medium">Vật liệu / Kiểu cầu (.glb)</span>
+                  <div className="space-y-0.5">
+                    <FieldHelpLabel label="Vật liệu / Kiểu cầu (.glb)" helpKey="terrainDefaultBridge" />
                     <select
                       value={draft.terrainSurfaces?.bridgeMaterialId || 'bridge_timber'}
                       onChange={(e) =>
@@ -3382,7 +3379,7 @@ export function AdminWorldMapTab({
                           </option>
                         ))}
                     </select>
-                  </label>
+                  </div>
                 </div>
               </div>
             )}

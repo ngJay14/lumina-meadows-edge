@@ -793,6 +793,40 @@ export function MobileControls() {
             </span>
           </button>
 
+          {/* Mobile Sprint Hold Button (44px+ touch target) */}
+          <button
+            type="button"
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              mobileInput.sprinting = true;
+            }}
+            onTouchEnd={(e) => {
+              e.stopPropagation();
+              mobileInput.sprinting = false;
+            }}
+            onTouchCancel={() => {
+              mobileInput.sprinting = false;
+            }}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'touch') return;
+              e.stopPropagation();
+              mobileInput.sprinting = true;
+            }}
+            onPointerUp={() => {
+              mobileInput.sprinting = false;
+            }}
+            onPointerLeave={() => {
+              mobileInput.sprinting = false;
+            }}
+            style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
+            className="absolute bottom-[134px] right-2 w-11 h-11 rounded-full bg-stone-950/82 border-2 border-cyan-400/80 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none"
+          >
+            <Zap className="w-4 h-4 text-cyan-300 pointer-events-none" />
+            <span className="text-[7px] font-bold text-cyan-200 leading-none mt-0.5 pointer-events-none">
+              {tr(language, 'CHẠY', 'RUN')}
+            </span>
+          </button>
+
           {/* Dodge Roll Button (locked while on CD!) */}
           <button
             type="button"

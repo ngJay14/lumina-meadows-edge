@@ -61,3 +61,36 @@ export function canPlaceSolidPropAt(
   cachedPolylines?: [number, number][][],
   cachedBridges?: WorldBridgeConfig[]
 ): boolean;
+
+export interface CreatureHabitatConstraintResult {
+  x: number;
+  z: number;
+  isSwimming: boolean;
+  onBridge: boolean;
+  underBridge: boolean;
+  elevationY: number;
+  clamped?: boolean;
+  normalX?: number;
+  normalZ?: number;
+}
+
+export function constrainCreatureToHabitat(
+  x: number,
+  z: number,
+  prevX: number,
+  prevZ: number,
+  habitat: 'LAND' | 'WATER' | 'AMPHIBIOUS' | undefined,
+  config: WorldRegionsConfig,
+  cachedPolylines?: [number, number][][],
+  cachedBridges?: WorldBridgeConfig[]
+): CreatureHabitatConstraintResult;
+
+export function resolveDryShoreLootPosition(
+  x: number,
+  z: number,
+  config: WorldRegionsConfig,
+  cachedPolylines?: [number, number][][],
+  cachedBridges?: WorldBridgeConfig[],
+  preferredX?: number | null,
+  preferredZ?: number | null
+): [number, number, number];

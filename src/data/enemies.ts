@@ -7,10 +7,15 @@ import {
   getActiveWorldHalfSize,
   isInShrine,
 } from './worldLayout';
-import { getLiveWorldRegions } from './worldRegionsStore';
+import {
+  getCachedWorldBridges,
+  getCachedRiverPolylines,
+  getLiveWorldRegions,
+  sampleLiveWaterBodyAt,
+} from './worldRegionsStore';
 import { getLiveCreatureAssetById } from '../store/useCreatureAssetStore';
 import { archetypeToLegacyEnemyKind } from '../../shared/creatureAssetTypes.mjs';
-import { signedDistanceToRegion } from '../../shared/worldRegions.mjs';
+import { isPointOnBridge, signedDistanceToRegion } from '../../shared/worldRegions.mjs';
 import { isNearWater } from '../../shared/worldPhysicalRules.mjs';
 
 export const START_CLEARING_SAFE_CENTER: [number, number] = [0, 27.5];
@@ -133,6 +138,12 @@ export function computeScaledEnemyStats(
   };
 }
 
+const BUILTIN_CREATURE_ID_BY_KIND: Record<EnemyKind, string> = {
+  SLIME: 'builtin_shadow_slime',
+  WISP: 'builtin_stone_wisp',
+  WOLF: 'builtin_blight_wolf',
+};
+
 export function createEnemyFromSpawn(
   spawn: SpawnPoint,
   isMinion = false,
@@ -145,6 +156,7 @@ export function createEnemyFromSpawn(
   return {
     id: spawn.id,
     kind: spawn.kind,
+    creatureId: BUILTIN_CREATURE_ID_BY_KIND[spawn.kind],
     name: tpl.name,
     level: scaled.level,
     spawnPos: [...spawn.position],
@@ -213,14 +225,25 @@ export function createDistributedEnemies({
   // Dynamic Poisson-Disc minimum spacing proportional to cell width (~10.2m..12.4m)
   const baseMinDist = Math.max(10.0, ((span * 2) / Math.sqrt(targetCount)) * 0.66);
 
-  const isPositionValid = (x: number, z: number, placed: [number, number][], minDist: number): boolean => {
+  const isPositionValid = (
+    x: number,
+    z: number,
+    placed: [number, number][],
+    minDist: number,
+    habitat: 'LAND' | 'WATER' | 'AMPHIBIOUS' = 'LAND'
+  ): boolean => {
     if (Math.abs(x) > span || Math.abs(z) > span) return false;
 
     // Stay clear of ALL Boss Spirit Shrine Arenas
     if (isInShrine(x, z, 4.2)) return false;
 
-    // Stay clear of rivers and lakes
-    if (isNearWater(x, z, getLiveWorldRegions(), undefined, 1.6)) return false;
+    // Enforce habitat water rules at spawn time
+    if (habitat === 'LAND') {
+      if (isNearWater(x, z, getLiveWorldRegions(), getCachedRiverPolylines(), 1.6)) return false;
+    } else if (habitat === 'WATER') {
+      if (!sampleLiveWaterBodyAt(x, z).inWater) return false;
+      if (isPointOnBridge(x, z, getCachedWorldBridges(), 1.25)) return false;
+    }
 
     // Keep Start Clearing sanctuary safe in Solo & Co-op (while allowing SW/SE forest flanks!)
     if (mode !== 'PVP') {
@@ -388,9 +411,11 @@ export function createDistributedEnemies({
             attackRange: cDef?.combat.attackRange,
             leashRange: cDef?.ai.leashRange,
             respawnSec: Math.max(5, Math.round(baseRespawn * (region.mobRespawnMult ?? 1.0))),
+            habitat: cDef?.ai?.habitat ?? 'LAND',
           });
         };
 
+        const ruleHabitat = cDef?.ai?.habitat ?? 'LAND';
         if (rule.placementMode === 'FIXED_PLACEMENTS') {
           for (const pt of rule.fixedPoints || []) {
             if (spawnedInRegion >= maxInRegion) break;
@@ -406,6 +431,181 @@ export function createDistributedEnemies({
               }
             }
           }
+        } else if (ruleHabitat === 'WATER') {
+          // Sample directly from rivers & lakes intersecting this region so aquatic mobs reliably populate waterways!
+          const desiredNests = Math.max(0, Math.round(rule.targetCount * densityMult));
+          const minSpacing = Math.max(5, rule.minSpacing || 14);
+          const waterAnchors: [number, number, number][] = [];
+          const wCfg = getLiveWorldRegions();
+          const polylines = getCachedRiverPolylines();
+          const rivers = wCfg.waterways?.rivers || [];
+          for (let rIdx = 0; rIdx < rivers.length; rIdx++) {
+            const rv = rivers[rIdx];
+            const poly = polylines[rIdx];
+            if (!poly) continue;
+            const halfW = Math.max(2, (rv.width || 12) * 0.35);
+            for (let pi = 0; pi < poly.length; pi++) {
+              const [rx, rz] = poly[pi];
+              if (signedDistanceToRegion(rx, rz, region) <= 4) {
+                waterAnchors.push([rx, rz, halfW]);
+              }
+            }
+          }
+          const lakes = wCfg.waterways?.lakes || [];
+          for (let li = 0; li < lakes.length; li++) {
+            const lk = lakes[li];
+            if (signedDistanceToRegion(lk.x, lk.z, region) <= Math.max(lk.radiusX, lk.radiusZ) * 0.6) {
+              for (let k = 0; k < 10; k++) {
+                const a = (k / 10) * Math.PI * 2 + rng() * 0.5;
+                const rr = 0.25 + rng() * 0.55;
+                const rad = (lk.rotationDeg || 0) * (Math.PI / 180);
+                const lx = Math.cos(a) * lk.radiusX * rr;
+                const lz = Math.sin(a) * lk.radiusZ * rr;
+                const wx = lk.x + lx * Math.cos(rad) - lz * Math.sin(rad);
+                const wz = lk.z + lx * Math.sin(rad) + lz * Math.cos(rad);
+                waterAnchors.push([wx, wz, 2.5]);
+              }
+            }
+          }
+          let nestsPlaced = 0;
+          let attempts = 0;
+          const maxAttempts = desiredNests * 24 + 24;
+          while (
+            waterAnchors.length > 0 &&
+            nestsPlaced < desiredNests &&
+            spawnedInRegion < maxInRegion &&
+            attempts < maxAttempts
+          ) {
+            attempts++;
+            const anchor = waterAnchors[Math.floor(rng() * waterAnchors.length)];
+            const ang = rng() * Math.PI * 2;
+            const rad = rng() * anchor[2];
+            const x = Number((anchor[0] + Math.cos(ang) * rad).toFixed(2));
+            const z = Number((anchor[1] + Math.sin(ang) * rad).toFixed(2));
+            if (
+              !isPositionValid(
+                x,
+                z,
+                globalPlaced,
+                minSpacing * (attempts > maxAttempts * 0.65 ? 0.65 : 1.0),
+                'WATER'
+              )
+            ) {
+              continue;
+            }
+            nestsPlaced++;
+            const packCount =
+              rule.packSizeMin +
+              Math.floor(rng() * (Math.max(rule.packSizeMin, rule.packSizeMax) - rule.packSizeMin + 1));
+            spawnOneAt(x, z);
+            for (let p = 1; p < packCount && spawnedInRegion < maxInRegion; p++) {
+              const pAng = rng() * Math.PI * 2;
+              const dist = 2.0 + rng() * 2.2;
+              const mx = Number((x + Math.cos(pAng) * dist).toFixed(2));
+              const mz = Number((z + Math.sin(pAng) * dist).toFixed(2));
+              if (isPositionValid(mx, mz, globalPlaced, 2.0, 'WATER')) {
+                spawnOneAt(mx, mz);
+              }
+            }
+          }
+        } else if (ruleHabitat === 'AMPHIBIOUS') {
+          // Prioritize spawning AMPHIBIOUS mobs along riverbanks & lakeshores so they naturally move between land and water!
+          const desiredNests = Math.max(0, Math.round(rule.targetCount * densityMult));
+          const minSpacing = Math.max(4, rule.minSpacing || 14);
+          const shoreAnchors: [number, number, number][] = [];
+          const wCfg = getLiveWorldRegions();
+          const polylines = getCachedRiverPolylines();
+          const rivers = wCfg.waterways?.rivers || [];
+          for (let rIdx = 0; rIdx < rivers.length; rIdx++) {
+            const rv = rivers[rIdx];
+            const poly = polylines[rIdx];
+            if (!poly || poly.length < 2) continue;
+            const halfW = (rv.width || 12) * 0.5;
+            for (let pi = 0; pi < poly.length - 1; pi++) {
+              const [ax, az] = poly[pi];
+              const [bx, bz] = poly[pi + 1];
+              const mx = (ax + bx) * 0.5;
+              const mz = (az + bz) * 0.5;
+              if (signedDistanceToRegion(mx, mz, region) > 10) continue;
+              const vx = bx - ax;
+              const vz = bz - az;
+              const len = Math.hypot(vx, vz) || 1;
+              const nx = -vz / len;
+              const nz = vx / len;
+              for (const side of [-1, 1]) {
+                const bankDist = halfW + 1.8;
+                shoreAnchors.push([mx + nx * side * bankDist, mz + nz * side * bankDist, 5.2]);
+              }
+            }
+          }
+          const lakes = wCfg.waterways?.lakes || [];
+          for (let li = 0; li < lakes.length; li++) {
+            const lk = lakes[li];
+            if (signedDistanceToRegion(lk.x, lk.z, region) <= Math.max(lk.radiusX, lk.radiusZ) + 12) {
+              const rad = (lk.rotationDeg || 0) * (Math.PI / 180);
+              const cosR = Math.cos(rad);
+              const sinR = Math.sin(rad);
+              for (let k = 0; k < 14; k++) {
+                const a = (k / 14) * Math.PI * 2 + rng() * 0.3;
+                const rr = 0.88 + rng() * 0.28;
+                const lx = Math.cos(a) * lk.radiusX * rr;
+                const lz = Math.sin(a) * lk.radiusZ * rr;
+                const wx = lk.x + lx * cosR - lz * sinR;
+                const wz = lk.z + lx * sinR + lz * cosR;
+                if (signedDistanceToRegion(wx, wz, region) <= 4) {
+                  shoreAnchors.push([wx, wz, 4.8]);
+                }
+              }
+            }
+          }
+
+          let nestsPlaced = 0;
+          let attempts = 0;
+          const maxAttempts = desiredNests * 30 + 24;
+          while (nestsPlaced < desiredNests && spawnedInRegion < maxInRegion && attempts < maxAttempts) {
+            attempts++;
+            let x: number;
+            let z: number;
+            const useShore = shoreAnchors.length > 0 && attempts < maxAttempts * 0.72 && rng() < 0.88;
+            if (useShore) {
+              const anchor = shoreAnchors[Math.floor(rng() * shoreAnchors.length)];
+              const ang = rng() * Math.PI * 2;
+              const rad = rng() * anchor[2];
+              x = Number((anchor[0] + Math.cos(ang) * rad).toFixed(2));
+              z = Number((anchor[1] + Math.sin(ang) * rad).toFixed(2));
+            } else {
+              x = Number((region.centerX + (rng() * 2 - 1) * halfW).toFixed(2));
+              z = Number((region.centerZ + (rng() * 2 - 1) * halfH).toFixed(2));
+            }
+            if (signedDistanceToRegion(x, z, region) > -2) continue;
+            if (
+              !isPositionValid(
+                x,
+                z,
+                globalPlaced,
+                minSpacing * (attempts > maxAttempts * 0.65 ? 0.7 : 1.0),
+                'AMPHIBIOUS'
+              )
+            ) {
+              continue;
+            }
+            nestsPlaced++;
+            const packCount =
+              rule.packSizeMin + Math.floor(rng() * (Math.max(rule.packSizeMin, rule.packSizeMax) - rule.packSizeMin + 1));
+            spawnOneAt(x, z);
+            for (let p = 1; p < packCount && spawnedInRegion < maxInRegion; p++) {
+              const ang = rng() * Math.PI * 2;
+              const dist = 2.2 + rng() * 2.6;
+              const mx = Number((x + Math.cos(ang) * dist).toFixed(2));
+              const mz = Number((z + Math.sin(ang) * dist).toFixed(2));
+              if (
+                signedDistanceToRegion(mx, mz, region) <= -1.5 &&
+                isPositionValid(mx, mz, globalPlaced, 2.0, 'AMPHIBIOUS')
+              ) {
+                spawnOneAt(mx, mz);
+              }
+            }
+          }
         } else {
           const desiredNests = Math.max(0, Math.round(rule.targetCount * densityMult));
           const minSpacing = Math.max(4, rule.minSpacing || 14);
@@ -417,7 +617,15 @@ export function createDistributedEnemies({
             const x = Number((region.centerX + (rng() * 2 - 1) * halfW).toFixed(2));
             const z = Number((region.centerZ + (rng() * 2 - 1) * halfH).toFixed(2));
             if (signedDistanceToRegion(x, z, region) > -3) continue;
-            if (!isPositionValid(x, z, globalPlaced, minSpacing * (attempts > maxAttempts * 0.65 ? 0.75 : 1.0))) {
+            if (
+              !isPositionValid(
+                x,
+                z,
+                globalPlaced,
+                minSpacing * (attempts > maxAttempts * 0.65 ? 0.75 : 1.0),
+                ruleHabitat
+              )
+            ) {
               continue;
             }
             nestsPlaced++;
@@ -429,7 +637,10 @@ export function createDistributedEnemies({
               const dist = 2.2 + rng() * 2.5;
               const mx = Number((x + Math.cos(ang) * dist).toFixed(2));
               const mz = Number((z + Math.sin(ang) * dist).toFixed(2));
-              if (signedDistanceToRegion(mx, mz, region) <= -2 && isPositionValid(mx, mz, globalPlaced, 2.0)) {
+              if (
+                signedDistanceToRegion(mx, mz, region) <= -2 &&
+                isPositionValid(mx, mz, globalPlaced, 2.0, ruleHabitat)
+              ) {
                 spawnOneAt(mx, mz);
               }
             }

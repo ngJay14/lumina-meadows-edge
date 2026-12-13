@@ -7,6 +7,7 @@ import type {
 } from './mapAssetTypes.mjs';
 import type { BossPhaseConfig, BossSkillSlot } from './bossSkillTypes.mjs';
 import type { EmbeddedBossSkill } from './bossSkillFromModel.mjs';
+import type { CreatureLootDropEntry } from './itemAssetTypes.mjs';
 
 export type { AssetFieldHelpEntry, LocalizedText };
 
@@ -23,6 +24,7 @@ export type CreatureArchetype =
   | 'BOSS_CASTER'
   | 'BOSS_SUMMONER';
 export type CreatureElement = 'NONE' | 'NATURE' | 'FROST' | 'FIRE' | 'BLIGHT' | 'ARCANE';
+export type CreatureHabitat = 'LAND' | 'WATER' | 'AMPHIBIOUS';
 export type CreatureProjectileKind = 'WISP_BOLT' | 'BOULDER' | 'BLIGHT_ORB' | 'MUD_GLOB';
 export type BossSkillType =
   | 'GROUND_SLAM'
@@ -38,6 +40,11 @@ export const CREATURE_CATEGORIES: CreatureCategory[];
 export const CREATURE_TIERS: CreatureTier[];
 export const CREATURE_ARCHETYPES: CreatureArchetype[];
 export const CREATURE_ELEMENTS: CreatureElement[];
+export const CREATURE_HABITATS: CreatureHabitat[];
+export const CREATURE_HABITAT_META: Record<
+  CreatureHabitat,
+  { id: CreatureHabitat; name: LocalizedText; shortDesc: LocalizedText; badgeColor: string }
+>;
 export const CREATURE_PROJECTILE_KINDS: CreatureProjectileKind[];
 export const BOSS_SKILL_LIST: BossSkillType[];
 export const FALLBACK_PROCEDURAL_RIGS: FallbackProceduralRig[];
@@ -95,6 +102,7 @@ export interface CreatureTransformConfig {
 export interface CreatureAnimationConfig {
   idleClip: string;
   walkClip: string;
+  swimClip?: string;
   chaseClip: string;
   telegraphClip: string;
   attackClip: string;
@@ -127,6 +135,7 @@ export interface CreatureCombatStats {
 }
 
 export interface CreatureAiBehavior {
+  habitat?: CreatureHabitat;
   aggroRange: number;
   leashRange: number;
   patrolRadius: number;
@@ -162,6 +171,8 @@ export interface CreatureRewardsConfig {
   weaponDropChance: number;
   minWeaponRarity: CreatureWeaponRarity;
   respawnSec: number;
+  /** Data-driven Mana Stone & Item drop table */
+  lootDrops?: CreatureLootDropEntry[];
 }
 
 export interface CreatureVfxConfig {

@@ -1541,6 +1541,155 @@ export function sampleWaterAt(x, z, config, cachedPolylines, cachedBridges) {
   return { inWater: false, onBridge: false, depth: 'NONE', slowFactor: 1.0, pushOutX: 0, pushOutZ: 0 };
 }
 
+/**
+ * Samples raw water body geometry at (x, z) IGNORING bridges.
+ * Used by aquatic/amphibious creature AI so:
+ * - WATER creatures can swim underneath bridges and stay clamped inside rivers/lakes
+ * - LAND creatures are cleanly pushed out of both SHALLOW and DEEP water (except when on a bridge)
+ */
+export function sampleWaterBodyAt(x, z, config, cachedPolylines, edgeInset = 0) {
+  const rivers = config?.waterways?.rivers || [];
+  let inWater = false;
+  let depth = 'NONE';
+  let slowFactor = 1.0;
+  let pushOutX = 0;
+  let pushOutZ = 0;
+  let bestOutsideDist = Infinity;
+  let pushInX = 0;
+  let pushInZ = 0;
+  let inwardNx = 0;
+  let inwardNz = 0;
+
+  for (let rIdx = 0; rIdx < rivers.length; rIdx++) {
+    const rv = rivers[rIdx];
+    const poly = cachedPolylines ? cachedPolylines[rIdx] : sampleRiverPolyline(rv.points, 8);
+    if (!poly || poly.length < 2) continue;
+    const rawHalfW = (rv.width || 12) * 0.5;
+    const halfW = Math.max(1.2, rawHalfW - edgeInset);
+    let bestD = Infinity;
+    let bestNx = 0;
+    let bestNz = 0;
+
+    for (let i = 0; i < poly.length - 1; i++) {
+      const ax = poly[i][0];
+      const az = poly[i][1];
+      const bx = poly[i + 1][0];
+      const bz = poly[i + 1][1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      const t = lenSq > 1e-6 ? clamp(((x - ax) * vx + (z - az) * vz) / lenSq, 0, 1) : 0;
+      const px = ax + vx * t;
+      const pz = az + vz * t;
+      const dx = x - px;
+      const dz = z - pz;
+      const d = Math.hypot(dx, dz);
+      if (d < bestD) {
+        bestD = d;
+        if (d > 1e-4) {
+          bestNx = dx / d;
+          bestNz = dz / d;
+        } else {
+          const len = Math.hypot(vx, vz) || 1;
+          bestNx = -vz / len;
+          bestNz = vx / len;
+        }
+      }
+    }
+
+    if (bestD < halfW) {
+      inWater = true;
+      const push = rawHalfW - bestD + 0.05;
+      if (rv.depth === 'DEEP' || depth !== 'DEEP') {
+        depth = rv.depth === 'DEEP' ? 'DEEP' : 'SHALLOW';
+        pushOutX = bestNx * push;
+        pushOutZ = bestNz * push;
+      }
+      if (rv.depth !== 'DEEP') {
+        slowFactor = Math.min(slowFactor, rv.slowFactor || 0.72);
+      }
+    } else {
+      const outside = bestD - halfW;
+      if (outside < bestOutsideDist) {
+        bestOutsideDist = outside;
+        const inward = outside + 0.02;
+        pushInX = -bestNx * inward;
+        pushInZ = -bestNz * inward;
+        inwardNx = -bestNx;
+        inwardNz = -bestNz;
+      }
+    }
+  }
+
+  const lakes = config?.waterways?.lakes || [];
+  for (let i = 0; i < lakes.length; i++) {
+    const lk = lakes[i];
+    const dx = x - lk.x;
+    const dz = z - lk.z;
+    const rad = -(lk.rotationDeg || 0) * (Math.PI / 180);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    const rawRx = Math.max(4, lk.radiusX || 15);
+    const rawRz = Math.max(4, lk.radiusZ || 15);
+    const rx = Math.max(2.0, rawRx - edgeInset);
+    const rz = Math.max(2.0, rawRz - edgeInset);
+    const norm = Math.hypot(lx / rx, lz / rz);
+    const cosBack = Math.cos(-rad);
+    const sinBack = Math.sin(-rad);
+
+    if (norm < 1.0) {
+      inWater = true;
+      const rawNorm = Math.hypot(lx / rawRx, lz / rawRz);
+      const targetNorm = 1.005;
+      const outLx = rawNorm < 0.001 ? -rawRx * targetNorm : (lx / rawNorm) * targetNorm;
+      const outLz = rawNorm < 0.001 ? 0 : (lz / rawNorm) * targetNorm;
+      const outDx = outLx * cosBack - outLz * sinBack;
+      const outDz = outLx * sinBack + outLz * cosBack;
+      if (lk.depth === 'DEEP' || depth !== 'DEEP') {
+        depth = lk.depth === 'DEEP' ? 'DEEP' : 'SHALLOW';
+        pushOutX = outDx - dx;
+        pushOutZ = outDz - dz;
+      }
+      if (lk.depth !== 'DEEP') {
+        slowFactor = Math.min(slowFactor, lk.slowFactor || 0.74);
+      }
+    } else {
+      const avgR = (rx + rz) * 0.5;
+      const approxOutside = (norm - 1.0) * avgR;
+      if (approxOutside < bestOutsideDist) {
+        bestOutsideDist = approxOutside;
+        const targetNorm = 0.998;
+        const inLx = (lx / norm) * targetNorm;
+        const inLz = (lz / norm) * targetNorm;
+        const inDx = inLx * cosBack - inLz * sinBack;
+        const inDz = inLx * sinBack + inLz * cosBack;
+        pushInX = inDx - dx;
+        pushInZ = inDz - dz;
+        const pLen = Math.hypot(pushInX, pushInZ);
+        if (pLen > 1e-5) {
+          inwardNx = pushInX / pLen;
+          inwardNz = pushInZ / pLen;
+        }
+      }
+    }
+  }
+
+  return {
+    inWater,
+    depth,
+    slowFactor,
+    pushOutX,
+    pushOutZ,
+    pushInX,
+    pushInZ,
+    inwardNx,
+    inwardNz,
+    nearestWaterDist: inWater ? 0 : bestOutsideDist,
+  };
+}
+
 export function validateWorldRegionsConfig(config) {
   const errors = [];
   if (!config || typeof config !== 'object') {

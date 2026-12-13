@@ -460,6 +460,32 @@ class SoundEngine {
     if (!bank) return;
     void this.playSfxUrl(bank.bearTrapSnap, 0.88, 80);
   }
+
+  public playPlayerLeave(isDisconnect = false): void {
+    if (this.muted) return;
+    const ctx = this.ensureAudioContext();
+    if (!ctx || ctx.state !== 'running') return;
+    try {
+      const now = ctx.currentTime;
+      const notes = isDisconnect ? [520, 340] : [460, 390];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = isDisconnect ? 'triangle' : 'sine';
+        const start = now + idx * 0.095;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(isDisconnect ? 0.085 : 0.06, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.15);
+      });
+    } catch {
+      // Ignore WebAudio scheduling errors on suspended/closed context
+    }
+  }
 }
 
 export const soundEngine = new SoundEngine();

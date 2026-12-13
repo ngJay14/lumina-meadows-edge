@@ -14,12 +14,14 @@ import {
   CREATURE_ARCHETYPES,
   CREATURE_CATEGORIES,
   CREATURE_ELEMENTS,
+  CREATURE_HABITATS,
   CREATURE_PROJECTILE_KINDS,
   CREATURE_TIERS,
   FALLBACK_PROCEDURAL_RIGS,
   WEAPON_RARITY_OPTIONS,
 } from '../shared/creatureAssetTypes.mjs';
 import { sanitizeBossPhases, sanitizeBossSkillSlots } from '../shared/bossSkillTypes.mjs';
+import { sanitizeCreatureLootDrops } from '../shared/itemAssetTypes.mjs';
 import {
   isEmbeddedSkillId,
   rekeyEmbeddedSkills,
@@ -65,6 +67,7 @@ function makeSeedCreature(overrides) {
     animation: {
       idleClip: '',
       walkClip: '',
+      swimClip: '',
       chaseClip: '',
       telegraphClip: '',
       attackClip: '',
@@ -97,6 +100,7 @@ function makeSeedCreature(overrides) {
       ...(overrides.combat || {}),
     },
     ai: {
+      habitat: 'LAND',
       aggroRange: isBoss ? 15.0 : 9.0,
       leashRange: isBoss ? 22.0 : 22.0,
       patrolRadius: isBoss ? 0 : 5.0,
@@ -204,6 +208,12 @@ export const DEFAULT_SEED_CREATURE_ASSETS = [
       weaponDropChance: 0.06,
       minWeaponRarity: 'COMMON',
       respawnSec: 20,
+      lootDrops: [
+        { itemId: 'mana_stone_fragment', dropChance: 1.0, minQty: 1, maxQty: 2 },
+        { itemId: 'mana_stone_moss', dropChance: 0.35, minQty: 1, maxQty: 1 },
+        { itemId: 'item_health_potion', dropChance: 0.18, minQty: 1, maxQty: 1 },
+        { itemId: 'item_stamina_tonic', dropChance: 0.16, minQty: 1, maxQty: 1 },
+      ],
     },
   }),
   makeSeedCreature({
@@ -265,6 +275,12 @@ export const DEFAULT_SEED_CREATURE_ASSETS = [
       weaponDropChance: 0.09,
       minWeaponRarity: 'COMMON',
       respawnSec: 24,
+      lootDrops: [
+        { itemId: 'mana_stone_forest', dropChance: 1.0, minQty: 1, maxQty: 2 },
+        { itemId: 'mana_stone_dew', dropChance: 0.4, minQty: 1, maxQty: 2 },
+        { itemId: 'item_whetstone', dropChance: 0.15, minQty: 1, maxQty: 1 },
+        { itemId: 'item_stamina_tonic', dropChance: 0.18, minQty: 1, maxQty: 1 },
+      ],
     },
     vfx: {
       ambientVfx: {
@@ -338,6 +354,12 @@ export const DEFAULT_SEED_CREATURE_ASSETS = [
       weaponDropChance: 0.12,
       minWeaponRarity: 'RARE',
       respawnSec: 28,
+      lootDrops: [
+        { itemId: 'mana_stone_ember', dropChance: 0.85, minQty: 1, maxQty: 2 },
+        { itemId: 'mana_stone_amber', dropChance: 0.55, minQty: 1, maxQty: 2 },
+        { itemId: 'item_stamina_elixir', dropChance: 0.18, minQty: 1, maxQty: 1 },
+        { itemId: 'item_whetstone', dropChance: 0.2, minQty: 1, maxQty: 1 },
+      ],
     },
   }),
   makeSeedCreature({
@@ -412,6 +434,12 @@ export const DEFAULT_SEED_CREATURE_ASSETS = [
       weaponDropChance: 1.0,
       minWeaponRarity: 'EPIC',
       respawnSec: 0,
+      lootDrops: [
+        { itemId: 'mana_stone_ancient', dropChance: 1.0, minQty: 2, maxQty: 4 },
+        { itemId: 'mana_stone_bloodmoon', dropChance: 0.6, minQty: 1, maxQty: 2 },
+        { itemId: 'item_repair_dust', dropChance: 1.0, minQty: 1, maxQty: 2 },
+        { itemId: 'item_stamina_elixir', dropChance: 0.8, minQty: 1, maxQty: 2 },
+      ],
     },
     vfx: {
       ambientVfx: {
@@ -424,6 +452,270 @@ export const DEFAULT_SEED_CREATURE_ASSETS = [
       hurtFlashColor: '#ffffff',
       telegraphColor: '#ef4444',
       enrageAuraColor: '#dc2626',
+    },
+  }),
+  makeSeedCreature({
+    id: 'builtin_river_serpent',
+    slug: 'builtin_river_serpent',
+    category: 'MOB',
+    tier: 'NORMAL',
+    archetype: 'ASSASSIN_LUNGER',
+    element: 'FROST',
+    name: { vi: 'Hải Xà Sông Sâu', en: 'Deep-River Serpent' },
+    title: { vi: 'Thợ Săn Dòng Chảy', en: 'Current Stalker' },
+    description: {
+      vi: 'Rắn nước vây phát sáng ẩn mình dưới sông sâu và hồ băng, có thể lao lên cắn người chơi đang đi qua cầu.',
+      en: 'Bioluminescent water serpent prowling deep rivers and lakes; strikes players crossing bridges from below.',
+    },
+    lore: {
+      vi: 'Sinh trưởng dọc các mạch nước ngầm hấp thụ tinh thể băng tuyết, Hải Xà thường phục kích gần các cây cầu gỗ cổ.',
+      en: 'Born along glacial river currents, Deep-River Serpents ambush travelers crossing timber bridges.',
+    },
+    tags: ['water', 'aquatic', 'serpent', 'bridge_ambush'],
+    defaultModelPath: '/models/enemy_river_serpent.glb',
+    transform: {
+      defaultScale: 1.05,
+      scaleMin: 0.9,
+      scaleMax: 1.2,
+      offsetY: 0,
+      colliderRadius: 0.85,
+      colliderHeight: 1.15,
+      hpBarHeightOffset: 1.65,
+    },
+    animation: {
+      idleClip: 'idle',
+      walkClip: 'swim',
+      swimClip: 'swim',
+      chaseClip: 'swim',
+      attackClip: 'attack',
+      deathClip: 'death',
+      animSpeed: 1.1,
+      crossfadeSec: 0.14,
+      hitTriggerMs: 240,
+      fallbackProceduralRig: 'AUTO',
+    },
+    combat: {
+      maxHp: 78,
+      attack: 16,
+      defense: 2,
+      moveSpeed: 4.5,
+      chaseSpeedMult: 1.28,
+      attackRange: 3.1,
+      attackCooldownSec: 1.5,
+      telegraphSec: 0.45,
+      critChance: 0.1,
+      knockbackResist: 0.2,
+    },
+    ai: {
+      habitat: 'WATER',
+      aggroRange: 11.5,
+      leashRange: 26.0,
+      patrolRadius: 6.5,
+      callForHelpRadius: 7.0,
+    },
+    skills: {
+      lungeSpeed: 14.5,
+    },
+    rewards: {
+      expReward: 48,
+      emberMin: 0,
+      emberMax: 0,
+      potionDropChance: 0.18,
+      weaponDropChance: 0.12,
+      minWeaponRarity: 'COMMON',
+      respawnSec: 26,
+      lootDrops: [
+        { itemId: 'mana_stone_forest', dropChance: 0.9, minQty: 1, maxQty: 2 },
+        { itemId: 'item_health_potion', dropChance: 0.18, minQty: 1, maxQty: 1 },
+      ],
+    },
+    vfx: {
+      ambientVfx: {
+        preset: 'FROST_MIST',
+        color: '#38bdf8',
+        intensity: 0.85,
+        speed: 1.1,
+        radius: 1.1,
+      },
+      hurtFlashColor: '#ffffff',
+      telegraphColor: '#38bdf8',
+      enrageAuraColor: '#0284c7',
+    },
+  }),
+  makeSeedCreature({
+    id: 'builtin_tide_jelly',
+    slug: 'builtin_tide_jelly',
+    category: 'MOB',
+    tier: 'NORMAL',
+    archetype: 'RANGED_CASTER',
+    element: 'ARCANE',
+    name: { vi: 'Sứa Ma Thạch', en: 'Arcane Tide Jelly' },
+    title: { vi: 'Đèn Lồng Vực Nước', en: 'Lantern of the Shallows' },
+    description: {
+      vi: 'Sứa phát sáng trôi nổi trên sông hồ, bắn tia năng lượng bí thuật lên bờ và lên cầu.',
+      en: 'Luminous jellyfish drifting in rivers and lakes, firing arcane water bolts at targets on banks and bridges.',
+    },
+    lore: {
+      vi: 'Những khối ma thạch chìm đáy hồ lâu năm hòa vào sinh vật phù du tạo nên loài Sứa Ma Thạch rực sáng trong đêm.',
+      en: 'Sunken mana crystals fused with lake polyps, giving rise to glowing Tide Jellies that illuminate dark waters.',
+    },
+    tags: ['water', 'aquatic', 'jelly', 'ranged'],
+    defaultModelPath: '/models/enemy_tide_jelly.glb',
+    transform: {
+      defaultScale: 1.0,
+      scaleMin: 0.88,
+      scaleMax: 1.18,
+      offsetY: 0.05,
+      colliderRadius: 0.78,
+      colliderHeight: 1.4,
+      hpBarHeightOffset: 2.1,
+    },
+    animation: {
+      idleClip: 'idle',
+      walkClip: 'swim',
+      swimClip: 'swim',
+      chaseClip: 'swim',
+      attackClip: 'attack',
+      deathClip: 'death',
+      animSpeed: 1.0,
+      crossfadeSec: 0.18,
+      hitTriggerMs: 280,
+      fallbackProceduralRig: 'WISP',
+    },
+    combat: {
+      maxHp: 64,
+      attack: 15,
+      defense: 2,
+      moveSpeed: 3.1,
+      chaseSpeedMult: 1.12,
+      attackRange: 10.5,
+      attackCooldownSec: 1.9,
+      telegraphSec: 0.55,
+      critChance: 0.08,
+      knockbackResist: 0.15,
+    },
+    ai: {
+      habitat: 'WATER',
+      aggroRange: 12.5,
+      leashRange: 25.0,
+      patrolRadius: 5.5,
+      preferredRange: 6.5,
+      callForHelpRadius: 6.0,
+    },
+    skills: {
+      projectileKind: 'WISP_BOLT',
+      projectileSpeed: 13.0,
+      projectileColor: '#38bdf8',
+    },
+    rewards: {
+      expReward: 44,
+      emberMin: 0,
+      emberMax: 0,
+      potionDropChance: 0.2,
+      weaponDropChance: 0.1,
+      minWeaponRarity: 'COMMON',
+      respawnSec: 25,
+      lootDrops: [
+        { itemId: 'mana_stone_forest', dropChance: 0.92, minQty: 1, maxQty: 2 },
+        { itemId: 'mana_stone_fragment', dropChance: 0.45, minQty: 1, maxQty: 2 },
+      ],
+    },
+    vfx: {
+      ambientVfx: {
+        preset: 'ARCANE_ORBS',
+        color: '#a855f7',
+        intensity: 0.9,
+        speed: 1.0,
+        radius: 1.1,
+      },
+      hurtFlashColor: '#ffffff',
+      telegraphColor: '#c084fc',
+      enrageAuraColor: '#9333ea',
+    },
+  }),
+  makeSeedCreature({
+    id: 'builtin_mire_croc',
+    slug: 'builtin_mire_croc',
+    category: 'MOB',
+    tier: 'ELITE',
+    archetype: 'MELEE_BRUISER',
+    element: 'NATURE',
+    name: { vi: 'Cá Sấu Đầm Lầy', en: 'Mire Snapper' },
+    title: { vi: 'Kẻ Thống Trị Bờ Sông', en: 'Riverbank Juggernaut' },
+    description: {
+      vi: 'Quái vật lưỡng cư giáp rêu dày, đi bộ 4 chân trên cạn và khép chân uốn đuôi bơi cực nhanh khi xuống nước.',
+      en: 'Armored mossy amphibious brute that stalks riverbanks on four legs and switches to a streamlined tail-swim in water.',
+    },
+    lore: {
+      vi: 'Lớp vảy cổ phủ rêu xanh giúp Cá Sấu Đầm Lầy ngụy trang hoàn hảo giữa bờ bùn và lòng sông sâu.',
+      en: 'Moss-crusted osteoderms let Mire Snappers vanish seamlessly between muddy banks and deep riverbeds.',
+    },
+    tags: ['amphibious', 'croc', 'bruiser', 'swamp'],
+    defaultModelPath: '/models/enemy_mire_croc.glb',
+    transform: {
+      defaultScale: 1.1,
+      scaleMin: 0.95,
+      scaleMax: 1.25,
+      offsetY: 0,
+      colliderRadius: 0.98,
+      colliderHeight: 1.25,
+      hpBarHeightOffset: 1.75,
+    },
+    animation: {
+      idleClip: 'idle',
+      walkClip: 'walk',
+      swimClip: 'swim',
+      chaseClip: 'walk',
+      attackClip: 'attack',
+      deathClip: 'death',
+      animSpeed: 1.05,
+      crossfadeSec: 0.16,
+      hitTriggerMs: 260,
+      fallbackProceduralRig: 'AUTO',
+    },
+    combat: {
+      maxHp: 115,
+      attack: 20,
+      defense: 5,
+      moveSpeed: 3.6,
+      chaseSpeedMult: 1.22,
+      attackRange: 2.6,
+      attackCooldownSec: 1.7,
+      telegraphSec: 0.5,
+      critChance: 0.08,
+      knockbackResist: 0.55,
+    },
+    ai: {
+      habitat: 'AMPHIBIOUS',
+      aggroRange: 10.5,
+      leashRange: 26.0,
+      patrolRadius: 6.0,
+      callForHelpRadius: 6.0,
+    },
+    rewards: {
+      expReward: 68,
+      emberMin: 0,
+      emberMax: 0,
+      potionDropChance: 0.25,
+      weaponDropChance: 0.18,
+      minWeaponRarity: 'RARE',
+      respawnSec: 30,
+      lootDrops: [
+        { itemId: 'mana_stone_ember', dropChance: 0.9, minQty: 1, maxQty: 2 },
+        { itemId: 'item_health_potion', dropChance: 0.25, minQty: 1, maxQty: 1 },
+      ],
+    },
+    vfx: {
+      ambientVfx: {
+        preset: 'TOXIC_SPORES',
+        color: '#22c55e',
+        intensity: 0.65,
+        speed: 0.9,
+        radius: 1.15,
+      },
+      hurtFlashColor: '#ffffff',
+      telegraphColor: '#ef4444',
+      enrageAuraColor: '#16a34a',
     },
   }),
 ];
@@ -568,6 +860,7 @@ export function sanitizeCreatureAssetInput(raw, existing = null) {
   const animation = {
     idleClip: an.idleClip !== undefined ? sanitizeClipName(an.idleClip) : sanitizeClipName(exAn.idleClip),
     walkClip: an.walkClip !== undefined ? sanitizeClipName(an.walkClip) : sanitizeClipName(exAn.walkClip),
+    swimClip: an.swimClip !== undefined ? sanitizeClipName(an.swimClip) : sanitizeClipName(exAn.swimClip),
     chaseClip: an.chaseClip !== undefined ? sanitizeClipName(an.chaseClip) : sanitizeClipName(exAn.chaseClip),
     telegraphClip: an.telegraphClip !== undefined ? sanitizeClipName(an.telegraphClip) : sanitizeClipName(exAn.telegraphClip),
     attackClip: an.attackClip !== undefined ? sanitizeClipName(an.attackClip) : sanitizeClipName(exAn.attackClip),
@@ -606,6 +899,11 @@ export function sanitizeCreatureAssetInput(raw, existing = null) {
   const aiSrc = src.ai && typeof src.ai === 'object' ? src.ai : {};
   const exAi = existing?.ai || {};
   const ai = {
+    habitat: CREATURE_HABITATS.includes(aiSrc.habitat)
+      ? aiSrc.habitat
+      : CREATURE_HABITATS.includes(exAi.habitat)
+        ? exAi.habitat
+        : 'LAND',
     aggroRange: clampNum(aiSrc.aggroRange, exAi.aggroRange ?? (isBoss ? 15.0 : 9.0), 2.0, 40.0, 1),
     leashRange: clampNum(aiSrc.leashRange, exAi.leashRange ?? 22.0, 6.0, 80.0, 1),
     patrolRadius: clampNum(aiSrc.patrolRadius, exAi.patrolRadius ?? (isBoss ? 0 : 5.0), 0, 30.0, 1),
@@ -709,6 +1007,11 @@ export function sanitizeCreatureAssetInput(raw, existing = null) {
       ? rw.minWeaponRarity
       : exRw.minWeaponRarity || (isBoss ? 'EPIC' : 'COMMON'),
     respawnSec: clampInt(rw.respawnSec, exRw.respawnSec ?? (isBoss ? 0 : 22), 0, 7200),
+    lootDrops: Array.isArray(rw.lootDrops)
+      ? sanitizeCreatureLootDrops(rw.lootDrops)
+      : Array.isArray(exRw.lootDrops)
+        ? sanitizeCreatureLootDrops(exRw.lootDrops)
+        : [],
   };
 
   const vf = src.vfx && typeof src.vfx === 'object' ? src.vfx : {};

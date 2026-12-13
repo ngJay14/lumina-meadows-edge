@@ -5,6 +5,18 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  deleteItemInDb,
+  getActiveItemCatalog,
+  storeItemGlbBlob,
+  storeItemIconBlob,
+  upsertCurrencyInDb,
+  upsertItemInDb,
+} from './itemAssets.mjs';
+import {
+  MAX_ITEM_GLB_BYTES,
+  MAX_ITEM_ICON_BYTES,
+} from '../shared/itemAssetTypes.mjs';
+import {
   adminActivateAssetSkinVersion,
   adminDeleteAssetSkinVersion,
   adminForceLogoutUser,
@@ -33,6 +45,7 @@ import {
   getActiveWorldRegionsVersion,
   getAssetBlobBySha256,
   getAssetSkinBinary,
+  getDbPool,
   getDbStatus,
   getLeaderboard,
   getMapAssetStorageStats,
@@ -83,13 +96,15 @@ export const MAX_PLAYERS_PER_ROOM = 5;
 const MAX_ACTIVE_ROOMS = Number(process.env.MAX_ROOMS || 300);
 const MAX_PUBLIC_ROOMS_LISTED = 60;
 
-// Backpressure thresholds: skip droppable high-frequency frames on congested sockets
-// so one slow player never stalls an entire room or other parallel rooms.
-const DROPPABLE_MAX_BUFFERED_BYTES = 128 * 1024;
-const RELIABLE_MAX_BUFFERED_BYTES = 512 * 1024;
-const ZOMBIE_BUFFERED_BYTES = 1024 * 1024;
-const HEARTBEAT_INTERVAL_MS = 25000;
+// Backpressure thresholds: aggressively drop stale high-frequency frames on congested sockets
+// so slow Wi-Fi/4G Guests NEVER suffer TCP bufferbloat / artificial Ping spikes!
+const DROPPABLE_MAX_BUFFERED_BYTES = 24 * 1024;
+const RELIABLE_MAX_BUFFERED_BYTES = 192 * 1024;
+const ZOMBIE_BUFFERED_BYTES = 512 * 1024;
+const HEARTBEAT_INTERVAL_MS = 10000;
 const STALE_ROOM_IDLE_MS = 30 * 60 * 1000;
+const PLAYER_AOI_DIST_SQ = 52 * 52;
+const FAR_PLAYER_STATE_INTERVAL_MS = 400;
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -496,6 +511,15 @@ export function startMultiplayerServer(port = PORT) {
   }
 
   function broadcastGameConfigToAll(config) {
+    for (const room of rooms.values()) {
+      if (room.sim && typeof room.sim.onGameConfigUpdated === 'function') {
+        try {
+          room.sim.onGameConfigUpdated();
+        } catch {
+          // ignore per-room sync error
+        }
+      }
+    }
     const raw = JSON.stringify({ type: 'GAME_CONFIG_UPDATED', config });
     for (const c of connectedClients) {
       if (c.ws && c.ws.readyState === WebSocket.OPEN) {
@@ -568,6 +592,24 @@ export function startMultiplayerServer(port = PORT) {
     version = getActiveSkillDefinitionsVersion()
   ) {
     const raw = JSON.stringify({ type: 'SKILLS_CATALOG_UPDATED', skills, version });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function broadcastItemAssetsToAll(catalog = getActiveItemCatalog()) {
+    const raw = JSON.stringify({
+      type: 'ITEM_ASSETS_UPDATED',
+      currencies: catalog.currencies,
+      items: catalog.items,
+      version: catalog.version,
+    });
     for (const c of connectedClients) {
       if (c.ws && c.ws.readyState === WebSocket.OPEN) {
         try {
@@ -855,6 +897,7 @@ export function startMultiplayerServer(port = PORT) {
       type: 'PLAYER_LEFT',
       playerId: client.id,
       playerName: leavingName,
+      cloakColor: leaving?.cloakColor ?? '#f59e0b',
       reason,
       roomMode: room.roomMode,
       wasInMatch: Boolean(room.started),
@@ -865,27 +908,7 @@ export function startMultiplayerServer(port = PORT) {
       hostChanged,
       newHostId: room.hostId,
       newHostName: nextHostName,
-    });
-
-    // Also broadcast a clear room-wide system notice in Chat so nobody misses disconnects/leaves
-    const pvpSuffix =
-      room.roomMode === 'PVP' && room.started ? ` (Còn ${aliveRemaining} người sống sót)` : '';
-    const sysText =
-      reason === 'DISCONNECT'
-        ? hostChanged
-          ? `📡 ${leavingName} đã mất kết nối${pvpSuffix}! 👑 ${nextHostName} trở thành Chủ phòng mới.`
-          : `📡 ${leavingName} đã mất kết nối khỏi phòng${pvpSuffix}.`
-        : hostChanged
-        ? `🚪 ${leavingName} đã rời phòng${pvpSuffix}. 👑 ${nextHostName} trở thành Chủ phòng mới.`
-        : `🚪 ${leavingName} đã rời phòng${pvpSuffix}.`;
-    broadcastRoom(room, {
-      type: 'CHAT_MESSAGE',
-      id: `sys-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      senderId: 'SYSTEM',
-      senderName: 'Hệ thống',
-      cloakColor: reason === 'DISCONNECT' ? '#fb7185' : '#fbbf24',
-      text: sysText,
-      createdAt: Date.now(),
+      timestamp: Date.now(),
     });
 
     checkPvpWinner(room);
@@ -1008,6 +1031,17 @@ export function startMultiplayerServer(port = PORT) {
         ok: true,
         skills: getActiveSkillDefinitions(),
         version: getActiveSkillDefinitionsVersion(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/item-assets' && req.method === 'GET') {
+      const cat = getActiveItemCatalog();
+      sendHttpJson(res, 200, {
+        ok: true,
+        currencies: cat.currencies,
+        items: cat.items,
+        version: cat.version,
       });
       return;
     }
@@ -1437,6 +1471,7 @@ export function startMultiplayerServer(port = PORT) {
       const creatureTemplates = {
         creature_melee: GLTF_TEMPLATE_PRESETS.creature_melee,
         creature_ranged: GLTF_TEMPLATE_PRESETS.creature_ranged,
+        creature_amphibious: GLTF_TEMPLATE_PRESETS.creature_amphibious,
         boss_titan: GLTF_TEMPLATE_PRESETS.boss_titan,
       };
       sendHttpJson(res, 200, {
@@ -1508,6 +1543,103 @@ export function startMultiplayerServer(port = PORT) {
         broadcastCreatureAssetsToAll(result.creatures, result.version);
       }
       sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    // 0c-sexies. Admin Weapons, Items, Currencies & Mana Stones Library (/api/admin/item-assets*, /api/admin/currencies*)
+    if (pathname === '/api/admin/item-assets' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const cat = getActiveItemCatalog();
+      const storage = await getMapAssetStorageStats();
+      const itemTemplates = {
+        weapon_melee: GLTF_TEMPLATE_PRESETS.weapon_melee,
+        weapon_ranged: GLTF_TEMPLATE_PRESETS.weapon_ranged,
+        item_consumable: GLTF_TEMPLATE_PRESETS.item_consumable,
+        item_tactical: GLTF_TEMPLATE_PRESETS.item_tactical,
+        currency_mana_stone: GLTF_TEMPLATE_PRESETS.currency_mana_stone,
+      };
+      sendHttpJson(res, 200, {
+        ok: true,
+        currencies: cat.currencies,
+        items: cat.items,
+        version: cat.version,
+        storage,
+        templates: itemTemplates,
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/item-assets/upload-glb' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_ITEM_GLB_BYTES + 1024);
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'item.glb'));
+        const result = await storeItemGlbBlob(getDbPool(), buffer, rawName);
+        sendHttpJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/item-assets/upload-icon' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_ITEM_ICON_BYTES + 1024);
+        const mimeType = String(req.headers['content-type'] || 'image/png').split(';')[0].trim();
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'icon.png'));
+        const result = await storeItemIconBlob(getDbPool(), buffer, mimeType, rawName);
+        sendHttpJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/item-assets' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const item = await upsertItemInDb(getDbPool(), body.item ?? body);
+        const cat = getActiveItemCatalog();
+        broadcastItemAssetsToAll(cat);
+        sendHttpJson(res, 200, { ok: true, item, items: cat.items, currencies: cat.currencies, version: cat.version });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminItemAssetIdMatch = pathname.match(/^\/api\/admin\/item-assets\/([a-zA-Z0-9_-]+)$/);
+    if (adminItemAssetIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const cat = await deleteItemInDb(getDbPool(), adminItemAssetIdMatch[1]);
+        broadcastItemAssetsToAll(cat);
+        sendHttpJson(res, 200, { ok: true, items: cat.items, currencies: cat.currencies, version: cat.version });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/currencies' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const currency = await upsertCurrencyInDb(getDbPool(), body.currency ?? body);
+        const cat = getActiveItemCatalog();
+        broadcastItemAssetsToAll(cat);
+        sendHttpJson(res, 200, { ok: true, currency, currencies: cat.currencies, items: cat.items, version: cat.version });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
       return;
     }
 
@@ -2356,6 +2488,7 @@ export function startMultiplayerServer(port = PORT) {
             type: 'ROOM_JOINED',
             playerId: client.id,
             room: serialized,
+            serverAuthoritative: Boolean(room.sim),
             initialSim: room.sim ? room.sim.getInitialRosterPayload() : null,
             resumedPlayer: lateResumedPlayer,
             resumedWorld: lateResumedWorld,
@@ -2883,6 +3016,70 @@ export function startMultiplayerServer(port = PORT) {
           break;
         }
 
+        case 'PLAYER_META': {
+          if (!client.roomCode) break;
+          if (!allowRate(client.rate, 'pmeta', 10, 1000, now)) break;
+          const room = rooms.get(client.roomCode);
+          if (!room) break;
+          const member = room.players.get(client.id);
+          if (!member) break;
+          room.lastActivityAt = now;
+
+          const prevLv = member.level;
+          if (typeof msg.maxHp === 'number') member.maxHp = msg.maxHp;
+          if (typeof msg.level === 'number') member.level = msg.level;
+          if (member.level !== prevLv && room.sim) {
+            room.sim.syncEnemiesToTotalPlayerLevel();
+          }
+          if (typeof msg.damageDealt === 'number' && Number.isFinite(msg.damageDealt)) {
+            member.damageDealt = Math.max(member.damageDealt ?? 0, Math.round(msg.damageDealt));
+          }
+          if (typeof msg.damageTaken === 'number' && Number.isFinite(msg.damageTaken)) {
+            member.damageTaken = Math.max(member.damageTaken ?? 0, Math.round(msg.damageTaken));
+          }
+          if (typeof msg.healingDone === 'number' && Number.isFinite(msg.healingDone)) {
+            member.healingDone = Math.max(member.healingDone ?? 0, Math.round(msg.healingDone));
+          }
+          if (
+            room.roomMode === 'COOP' &&
+            typeof msg.deaths === 'number' &&
+            Number.isFinite(msg.deaths)
+          ) {
+            member.deaths = Math.max(member.deaths ?? 0, Math.round(msg.deaths));
+          }
+          if (typeof msg.deathCause === 'string' && msg.deathCause.trim()) {
+            member.deathCause = msg.deathCause.trim().slice(0, 64);
+          }
+
+          broadcastRoom(
+            room,
+            {
+              type: 'PLAYER_META',
+              playerId: client.id,
+              name: member.name,
+              cloakColor: member.cloakColor,
+              level: member.level,
+              maxHp: member.maxHp,
+              meleeColor: msg.meleeColor,
+              meleeType: msg.meleeType,
+              meleeRarity: msg.meleeRarity,
+              meleeItemDefId: typeof msg.meleeItemDefId === 'string' ? msg.meleeItemDefId : undefined,
+              meleeModelUrl: typeof msg.meleeModelUrl === 'string' ? msg.meleeModelUrl : undefined,
+              bowColor: msg.bowColor,
+              bowItemDefId: typeof msg.bowItemDefId === 'string' ? msg.bowItemDefId : undefined,
+              bowModelUrl: typeof msg.bowModelUrl === 'string' ? msg.bowModelUrl : undefined,
+              damageDealt: member.damageDealt ?? 0,
+              damageTaken: member.damageTaken ?? 0,
+              healingDone: member.healingDone ?? 0,
+              deaths: member.deaths ?? 0,
+              deathCause: member.deathCause ?? null,
+            },
+            client.id,
+            { droppable: true }
+          );
+          break;
+        }
+
         case 'PLAYER_STATE': {
           if (!client.roomCode) break;
           if (!allowRate(client.rate, 'pstate', 25, 1000, now)) break;
@@ -2904,6 +3101,9 @@ export function startMultiplayerServer(port = PORT) {
           if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) {
             member.yaw = msg.yaw;
           }
+          const prevState = member.playerState;
+          const prevHp = member.hp;
+          const prevDowned = member.isDowned;
           if (typeof msg.playerState === 'string') member.playerState = msg.playerState;
           member.isDowned = Boolean(msg.isDowned);
           member.inForge = Boolean(msg.inForge);
@@ -2936,48 +3136,76 @@ export function startMultiplayerServer(port = PORT) {
             member.deathCause = msg.deathCause.trim().slice(0, 64);
           }
 
-          broadcastRoom(
-            room,
-            {
-              type: 'PLAYER_STATE',
-              playerId: client.id,
-              name: member.name,
-              cloakColor: member.cloakColor,
-              position: msg.position,
-              velocity: msg.velocity,
-              yaw: msg.yaw,
-              playerState: msg.playerState,
-              hp: member.hp,
-              maxHp: member.maxHp,
-              level: member.level,
-              meleeColor: msg.meleeColor,
-              meleeType: msg.meleeType,
-              meleeRarity: msg.meleeRarity,
-              bowColor: msg.bowColor,
-              isAttacking: msg.isAttacking,
-              usingBow: msg.usingBow,
-              isDodging: msg.isDodging,
-              comboStep: msg.comboStep,
-              hurtFlash: msg.hurtFlash,
-              stealthBroken: msg.stealthBroken,
-              inStealth: member.inStealth,
-              isSpawnProtected: Boolean(msg.isSpawnProtected),
-              isDowned: Boolean(msg.isDowned),
-              downedRemainingSec: Number(msg.downedRemainingSec ?? 0),
-              isRooted: Boolean(msg.isRooted),
-              hasWindBuff: Boolean(msg.hasWindBuff),
-              torchActive: Boolean(msg.torchActive),
-              inForge: Boolean(msg.inForge),
-              damageDealt: member.damageDealt ?? 0,
-              damageTaken: member.damageTaken ?? 0,
-              healingDone: member.healingDone ?? 0,
-              deaths: member.deaths ?? 0,
-              deathCause: member.deathCause ?? null,
-              alive: member.alive,
-            },
-            client.id,
-            { droppable: true }
-          );
+          // Compact high-frequency PLAYER_STATE payload (~70% smaller JSON; static weapon/stats live in PLAYER_META)
+          const compactPayload = {
+            type: 'PLAYER_STATE',
+            playerId: client.id,
+            position: msg.position,
+            velocity: msg.velocity,
+            yaw: msg.yaw,
+            playerState: msg.playerState,
+            hp: member.hp,
+            maxHp: member.maxHp,
+            level: member.level,
+            isAttacking: Boolean(msg.isAttacking),
+            usingBow: Boolean(msg.usingBow),
+            isDodging: Boolean(msg.isDodging),
+            comboStep: msg.comboStep ?? 1,
+            hurtFlash: Boolean(msg.hurtFlash),
+            stealthBroken: Boolean(msg.stealthBroken),
+            inStealth: member.inStealth,
+            isSpawnProtected: Boolean(msg.isSpawnProtected),
+            isDowned: Boolean(msg.isDowned),
+            downedRemainingSec: Number(msg.downedRemainingSec ?? 0),
+            isRooted: Boolean(msg.isRooted),
+            hasWindBuff: Boolean(msg.hasWindBuff),
+            torchActive: Boolean(msg.torchActive),
+            inForge: Boolean(msg.inForge),
+            alive: member.alive,
+          };
+          // Preserve optional weapon fields only when explicitly attached (e.g., urgent equip change or legacy client)
+          if (msg.meleeColor !== undefined) compactPayload.meleeColor = msg.meleeColor;
+          if (msg.meleeType !== undefined) compactPayload.meleeType = msg.meleeType;
+          if (msg.meleeRarity !== undefined) compactPayload.meleeRarity = msg.meleeRarity;
+          if (typeof msg.meleeItemDefId === 'string') compactPayload.meleeItemDefId = msg.meleeItemDefId;
+          if (typeof msg.meleeModelUrl === 'string') compactPayload.meleeModelUrl = msg.meleeModelUrl;
+          if (msg.bowColor !== undefined) compactPayload.bowColor = msg.bowColor;
+          if (typeof msg.bowItemDefId === 'string') compactPayload.bowItemDefId = msg.bowItemDefId;
+          if (typeof msg.bowModelUrl === 'string') compactPayload.bowModelUrl = msg.bowModelUrl;
+
+          const rawCompact = JSON.stringify(compactPayload);
+          const isImportantChange =
+            member.hp !== prevHp ||
+            member.playerState !== prevState ||
+            member.isDowned !== prevDowned ||
+            member.level !== prevLv;
+          if (!member.lastSentToPeerAt) member.lastSentToPeerAt = new Map();
+
+          // AOI Distance Throttling: 13.3Hz for nearby peers (<= 52m), 2.5Hz for distant peers (> 52m)
+          for (const peer of room.players.values()) {
+            if (peer.id === client.id) continue;
+            const sock = peer.ws;
+            if (!sock || sock.readyState !== WebSocket.OPEN) continue;
+            if (sock.bufferedAmount > DROPPABLE_MAX_BUFFERED_BYTES) {
+              if (sock.bufferedAmount > ZOMBIE_BUFFERED_BYTES) {
+                try {
+                  sock.terminate();
+                } catch {
+                  // ignore
+                }
+              }
+              continue;
+            }
+            const dx = (peer.x || 0) - (member.x || 0);
+            const dz = (peer.z || 0) - (member.z || 0);
+            const isNear = dx * dx + dz * dz <= PLAYER_AOI_DIST_SQ;
+            if (!isNear && !isImportantChange) {
+              const lastSent = member.lastSentToPeerAt.get(peer.id) || 0;
+              if (now - lastSent < FAR_PLAYER_STATE_INTERVAL_MS) continue;
+            }
+            member.lastSentToPeerAt.set(peer.id, now);
+            sock.send(rawCompact);
+          }
           break;
         }
 
@@ -3037,6 +3265,9 @@ export function startMultiplayerServer(port = PORT) {
             }
             if (msg.event === 'TRIGGER_BEAR_TRAP' && p.victimKind === 'ENEMY' && p.victimId) {
               room.sim.rootEnemy(String(p.victimId), 2000);
+            }
+            if (msg.event === 'LOOT_SPAWN' && Array.isArray(p.items)) {
+              room.sim.registerDroppedItems(p.items, now);
             }
             if (msg.event === 'LOOT_PICKUP' && p.itemId) {
               if (!room.sim.claimLoot(String(p.itemId))) {

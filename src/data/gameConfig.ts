@@ -76,6 +76,46 @@ export interface GameBalanceConfig {
     pvpFogLateShrinkSec: number;
     pvpFogDamageScale: number;
   };
+  stamina: {
+    maxStamina: number;
+    maxStaminaPerLevel: number;
+    regenPerSec: number;
+    regenDelayMs: number;
+    exhaustedLockMs: number;
+    sprintSpeedMult: number;
+    sprintCostPerSec: number;
+    dodgeCost: number;
+    skillCostDefault: number;
+    minStaminaToSprint: number;
+  };
+  durability: {
+    enabled: boolean;
+    defaultLossPerHit: number;
+    lowDurabilityWarnPct: number;
+    unarmedBaseDamage: number;
+    unarmedAttackRange: number;
+    unarmedAttackSpeedMult: number;
+  };
+  inventory: {
+    baseSlots: number;
+    slotsPerLevel: number;
+    maxSlotsCap: number;
+    dropDespawnSec: number;
+  };
+  forge: {
+    maxLevel: number;
+    baseCost: number;
+    costMultiplier: number;
+    stoneBaseCost: number;
+    stoneCostStep: number;
+    damagePctPerLevel: number;
+    flatDamagePerLevel: number;
+    critBonusPerLevel: number;
+    durabilityBonusPerLevel: number;
+    safeLevel: number;
+    successRateDecayPerLevel: number;
+    downgradeOnFail: boolean;
+  };
 }
 
 export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
@@ -151,6 +191,46 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
     pvpFogLateShrinkSec: 22,
     pvpFogDamageScale: 1.0,
   },
+  stamina: {
+    maxStamina: 100,
+    maxStaminaPerLevel: 10,
+    regenPerSec: 22,
+    regenDelayMs: 900,
+    exhaustedLockMs: 1600,
+    sprintSpeedMult: 1.45,
+    sprintCostPerSec: 20,
+    dodgeCost: 25,
+    skillCostDefault: 30,
+    minStaminaToSprint: 12,
+  },
+  durability: {
+    enabled: true,
+    defaultLossPerHit: 1,
+    lowDurabilityWarnPct: 25,
+    unarmedBaseDamage: 5,
+    unarmedAttackRange: 1.75,
+    unarmedAttackSpeedMult: 1.05,
+  },
+  inventory: {
+    baseSlots: 8,
+    slotsPerLevel: 1,
+    maxSlotsCap: 24,
+    dropDespawnSec: 120,
+  },
+  forge: {
+    maxLevel: 5,
+    baseCost: 30,
+    costMultiplier: 1.65,
+    stoneBaseCost: 1,
+    stoneCostStep: 1,
+    damagePctPerLevel: 0.15,
+    flatDamagePerLevel: 2,
+    critBonusPerLevel: 0.02,
+    durabilityBonusPerLevel: 10,
+    safeLevel: 3,
+    successRateDecayPerLevel: 0.15,
+    downgradeOnFail: false,
+  },
 };
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -183,6 +263,10 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
   const skills = src.skills ?? {};
   const enemies = src.enemies ?? {};
   const worldTimers = src.worldTimers ?? {};
+  const stamina = src.stamina ?? {};
+  const durability = src.durability ?? {};
+  const inventory = src.inventory ?? {};
+  const forge = src.forge ?? {};
 
   return {
     map: {
@@ -284,11 +368,93 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
         2
       ),
     },
+    stamina: {
+      maxStamina: clampInt(stamina.maxStamina, d.stamina.maxStamina, 30, 500),
+      maxStaminaPerLevel: clampInt(stamina.maxStaminaPerLevel, d.stamina.maxStaminaPerLevel, 0, 50),
+      regenPerSec: clampFloat(stamina.regenPerSec, d.stamina.regenPerSec, 2, 120, 1),
+      regenDelayMs: clampInt(stamina.regenDelayMs, d.stamina.regenDelayMs, 0, 5000),
+      exhaustedLockMs: clampInt(stamina.exhaustedLockMs, d.stamina.exhaustedLockMs, 200, 6000),
+      sprintSpeedMult: clampFloat(stamina.sprintSpeedMult, d.stamina.sprintSpeedMult, 1.05, 2.2, 2),
+      sprintCostPerSec: clampFloat(stamina.sprintCostPerSec, d.stamina.sprintCostPerSec, 1, 80, 1),
+      dodgeCost: clampInt(stamina.dodgeCost, d.stamina.dodgeCost, 0, 100),
+      skillCostDefault: clampInt(stamina.skillCostDefault, d.stamina.skillCostDefault, 0, 100),
+      minStaminaToSprint: clampInt(stamina.minStaminaToSprint, d.stamina.minStaminaToSprint, 1, 80),
+    },
+    durability: {
+      enabled: durability.enabled !== false,
+      defaultLossPerHit: clampInt(durability.defaultLossPerHit, d.durability.defaultLossPerHit, 0, 25),
+      lowDurabilityWarnPct: clampInt(durability.lowDurabilityWarnPct, d.durability.lowDurabilityWarnPct, 5, 60),
+      unarmedBaseDamage: clampInt(durability.unarmedBaseDamage, d.durability.unarmedBaseDamage, 1, 80),
+      unarmedAttackRange: clampFloat(durability.unarmedAttackRange, d.durability.unarmedAttackRange, 1.0, 3.5, 2),
+      unarmedAttackSpeedMult: clampFloat(durability.unarmedAttackSpeedMult, d.durability.unarmedAttackSpeedMult, 0.5, 2.0, 2),
+    },
+    inventory: {
+      baseSlots: clampInt(inventory.baseSlots, d.inventory.baseSlots, 4, 40),
+      slotsPerLevel: clampInt(inventory.slotsPerLevel, d.inventory.slotsPerLevel, 0, 5),
+      maxSlotsCap: clampInt(inventory.maxSlotsCap, d.inventory.maxSlotsCap, 6, 60),
+      dropDespawnSec: clampInt(inventory.dropDespawnSec, d.inventory.dropDespawnSec, 0, 3600),
+    },
+    forge: {
+      maxLevel: clampInt(forge.maxLevel, d.forge.maxLevel, 1, 10),
+      baseCost: clampInt(forge.baseCost, d.forge.baseCost, 5, 500),
+      costMultiplier: clampFloat(forge.costMultiplier, d.forge.costMultiplier, 1.0, 3.0, 2),
+      stoneBaseCost: clampInt(forge.stoneBaseCost, d.forge.stoneBaseCost, 0, 20),
+      stoneCostStep: clampInt(forge.stoneCostStep, d.forge.stoneCostStep, 0, 10),
+      damagePctPerLevel: clampFloat(forge.damagePctPerLevel, d.forge.damagePctPerLevel, 0, 0.5, 2),
+      flatDamagePerLevel: clampInt(forge.flatDamagePerLevel, d.forge.flatDamagePerLevel, 0, 30),
+      critBonusPerLevel: clampFloat(forge.critBonusPerLevel, d.forge.critBonusPerLevel, 0, 0.15, 2),
+      durabilityBonusPerLevel: clampInt(forge.durabilityBonusPerLevel, d.forge.durabilityBonusPerLevel, 0, 100),
+      safeLevel: clampInt(forge.safeLevel, d.forge.safeLevel, 0, 10),
+      successRateDecayPerLevel: clampFloat(forge.successRateDecayPerLevel, d.forge.successRateDecayPerLevel, 0, 0.4, 2),
+      downgradeOnFail: Boolean(forge.downgradeOnFail),
+    },
   };
 }
 
 let liveGameConfig: GameBalanceConfig = cloneDefaultGameConfig();
 const configListeners = new Set<(cfg: GameBalanceConfig) => void>();
+const CONFIG_BROADCAST_CHANNEL = 'lumina-game-config-v1';
+const CONFIG_STORAGE_KEY = 'lumina_live_game_config_v1';
+
+let configChannel: BroadcastChannel | null = null;
+
+function notifyConfigListeners(cfg: GameBalanceConfig): void {
+  for (const fn of configListeners) {
+    try {
+      fn(cfg);
+    } catch {
+      // keep other listeners running
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  try {
+    if ('BroadcastChannel' in window) {
+      configChannel = new BroadcastChannel(CONFIG_BROADCAST_CHANNEL);
+      configChannel.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data as { type?: string; config?: unknown } | null;
+        if (msg?.type === 'GAME_CONFIG_UPDATED' && msg.config) {
+          applyLiveGameConfig(msg.config, { broadcast: false });
+        }
+      };
+    }
+  } catch {
+    configChannel = null;
+  }
+
+  window.addEventListener('storage', (ev: StorageEvent) => {
+    if (ev.key !== CONFIG_STORAGE_KEY || !ev.newValue) return;
+    try {
+      const parsed = JSON.parse(ev.newValue) as { config?: unknown };
+      if (parsed?.config) {
+        applyLiveGameConfig(parsed.config, { broadcast: false });
+      }
+    } catch {
+      // ignore malformed storage payload
+    }
+  });
+}
 
 export function getLiveGameConfig(): GameBalanceConfig {
   return liveGameConfig;
@@ -301,11 +467,29 @@ export function subscribeGameConfig(listener: (cfg: GameBalanceConfig) => void):
   };
 }
 
-export function applyLiveGameConfig(raw: unknown): GameBalanceConfig {
+export function applyLiveGameConfig(
+  raw: unknown,
+  options?: { broadcast?: boolean }
+): GameBalanceConfig {
   liveGameConfig = sanitizeGameConfig(raw);
-  for (const fn of configListeners) {
-    fn(liveGameConfig);
+  notifyConfigListeners(liveGameConfig);
+
+  if (options?.broadcast && typeof window !== 'undefined') {
+    try {
+      configChannel?.postMessage({ type: 'GAME_CONFIG_UPDATED', config: liveGameConfig });
+    } catch {
+      // ignore channel errors
+    }
+    try {
+      window.localStorage.setItem(
+        CONFIG_STORAGE_KEY,
+        JSON.stringify({ ts: Date.now(), config: liveGameConfig })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
   }
+
   return liveGameConfig;
 }
 

@@ -209,4 +209,22 @@ export function sampleWaterAt(
   cachedPolylines?: [number, number][][],
   cachedBridges?: WorldBridgeConfig[]
 ): WaterSampleResult;
+
+export interface WaterBodySampleResult {
+  inWater: boolean;
+  depth: 'NONE' | 'SHALLOW' | 'DEEP';
+  slowFactor: number;
+  pushOutX: number;
+  pushOutZ: number;
+  pushInX: number;
+  pushInZ: number;
+  nearestWaterDist: number;
+}
+
+export function sampleWaterBodyAt(
+  x: number,
+  z: number,
+  config: WorldRegionsConfig,
+  cachedPolylines?: [number, number][][]
+): WaterBodySampleResult;
 export function validateWorldRegionsConfig(config: unknown): { valid: boolean; errors: string[] };

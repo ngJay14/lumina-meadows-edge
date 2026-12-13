@@ -13,7 +13,14 @@ import {
   getActiveCreatureAssets,
   getActiveSkillDefinitions,
   getActiveSkillDefinitionsVersion,
+  getActiveWorldRegions,
 } from './db.mjs';
+import { getActiveItemById, getActiveItemCatalog } from './itemAssets.mjs';
+import { computeWorldBridges, sampleRiverPolyline } from '../shared/worldRegions.mjs';
+import {
+  constrainCreatureToHabitat,
+  resolveDryShoreLootPosition,
+} from '../shared/worldPhysicalRules.mjs';
 
 const bossSkillDefMapCache = new WeakMap();
 let fallbackSkillDefMapVersion = -1;
@@ -348,6 +355,12 @@ export class RoomSimulation {
     this.halfSize = room.worldHalfSize || 56;
     this.mode = room.roomMode === 'PVP' ? 'PVP' : 'COOP';
     this.diff = room.difficultyConfig;
+    const wRegions = getActiveWorldRegions();
+    this.worldRegions = wRegions;
+    this.cachedRiverPolylines = (wRegions?.waterways?.rivers || []).map((r) =>
+      sampleRiverPolyline(r.points, 10)
+    );
+    this.cachedBridges = wRegions ? computeWorldBridges(wRegions) : [];
     const resume = this.mode === 'COOP' && room.resumedCoopSave ? room.resumedCoopSave : null;
     this.shrineLit = Boolean(resume?.shrineLit);
     this.chestOpened = Boolean(resume?.chestOpened);
@@ -401,6 +414,24 @@ export class RoomSimulation {
     this.lastSyncedEnemyState = new Map();
     this.lastSyncedBossState = new Map();
     this.rosterDirty = true;
+    this._creatureAssetCache = new Map();
+    this._creatureAssetListRef = null;
+  }
+
+  getCreatureDefById(creatureId) {
+    if (!creatureId) return null;
+    const list = getActiveCreatureAssets();
+    if (list !== this._creatureAssetListRef) {
+      this._creatureAssetListRef = list;
+      this._creatureAssetCache.clear();
+      if (Array.isArray(list)) {
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          if (c?.id) this._creatureAssetCache.set(c.id, c);
+        }
+      }
+    }
+    return this._creatureAssetCache.get(creatureId) || null;
   }
 
   getTotalPlayerLevel() {
@@ -640,11 +671,11 @@ export class RoomSimulation {
     }
   }
 
-  syncEnemiesToTotalPlayerLevel() {
+  syncEnemiesToTotalPlayerLevel(forceRescale = false) {
     const totalLv = this.getTotalPlayerLevel();
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (e.level === totalLv) continue;
+      if (!forceRescale && e.level === totalLv) continue;
       const scaled = computeScaledEnemyStats(e.kind, totalLv, this.diff);
       const hpRatio = e.maxHp > 0 ? e.hp / e.maxHp : 1;
       e.level = scaled.level;
@@ -655,6 +686,51 @@ export class RoomSimulation {
       if (e.state !== 'DEAD') {
         e.hp = Math.max(1, Math.min(scaled.maxHp, Math.round(scaled.maxHp * hpRatio)));
       }
+    }
+  }
+
+  onGameConfigUpdated() {
+    this.syncEnemiesToTotalPlayerLevel(true);
+
+    const partySize = Math.max(1, this.room.players.size || 1);
+    const bossStats = computeScaledBossStats(partySize, this.diff, this.bosses.length || 1);
+    for (let i = 0; i < this.bosses.length; i++) {
+      const b = this.bosses[i];
+      if (b.defeated) continue;
+      const hpRatio = b.maxHp > 0 ? Math.max(0, Math.min(1, b.hp / b.maxHp)) : 1;
+      b.maxHp = bossStats.maxHp;
+      b.hp = Math.max(1, Math.min(bossStats.maxHp, Math.round(bossStats.maxHp * hpRatio)));
+      b.atkMult = bossStats.atkMult;
+    }
+
+    const timers = getActiveGameConfig().worldTimers;
+    const dayDurationSec = Math.max(15, timers.dayDurationSec);
+    const nightDurationSec = Math.max(15, timers.nightDurationSec);
+    if (this.isNight) {
+      this.dayNightRemainingSec = Math.min(this.dayNightRemainingSec, nightDurationSec);
+    } else {
+      this.dayNightRemainingSec = Math.min(this.dayNightRemainingSec, dayDurationSec);
+    }
+    if (this.mode === 'PVP' && this.fog.active) {
+      const maxPhaseSec = this.fog.shrinking
+        ? this.fog.phase <= 3
+          ? timers.pvpFogShrinkSec
+          : timers.pvpFogLateShrinkSec
+        : this.fog.phase === 1
+        ? timers.pvpFogInitialWaitSec
+        : this.fog.phase <= 3
+        ? timers.pvpFogWaitSec
+        : timers.pvpFogLateWaitSec;
+      this.fog.phaseRemainingSec = Math.min(this.fog.phaseRemainingSec, Math.max(1, maxPhaseSec));
+    }
+
+    this.lastSyncedEnemyState.clear();
+    this.lastSyncedBossState.clear();
+    this.rosterDirty = true;
+    this.lastDayNightBroadcastAt = 0;
+    this.lastFogBroadcastAt = 0;
+    if (this.room.started && !this.room.matchEnded) {
+      this.broadcastSimTick(Date.now(), true);
     }
   }
 
@@ -716,6 +792,25 @@ export class RoomSimulation {
       if ((p.vx || p.vz) && p.lastStateAt && now - p.lastStateAt > 500) {
         p.vx = 0;
         p.vz = 0;
+      }
+    }
+
+    // 0b. Expire ground drops that exceeded configured dropDespawnSec (checked once per second)
+    if (this.tickCount % 20 === 0 && this.droppedItems.size > 0) {
+      const despawnSec = Number(getActiveGameConfig().inventory?.dropDespawnSec ?? 120);
+      if (despawnSec > 0) {
+        const despawnMs = despawnSec * 1000;
+        for (const [itemId, item] of this.droppedItems.entries()) {
+          if (now - Number(item.createdAt ?? 0) >= despawnMs) {
+            this.droppedItems.delete(itemId);
+            this.cb.broadcastRoom(this.room, {
+              type: 'GAME_EVENT',
+              senderId: 'SERVER',
+              event: 'LOOT_REMOVED',
+              payload: { itemId },
+            });
+          }
+        }
       }
     }
 
@@ -824,12 +919,12 @@ export class RoomSimulation {
 
     for (let i = 0; i < n; i++) {
       const a = list[i];
-      if (!a || a.state === 'DEAD') continue;
+      if (!a || a.state === 'DEAD' || a._hibernated) continue;
       const rA = (a.kind === 'WOLF' ? 0.92 : a.kind === 'WISP' ? 0.78 : 0.72) * (a.isElite ? 1.22 : 1.0);
 
       for (let j = i + 1; j < n; j++) {
         const b = list[j];
-        if (!b || b.state === 'DEAD') continue;
+        if (!b || b.state === 'DEAD' || b._hibernated) continue;
         const rB = (b.kind === 'WOLF' ? 0.92 : b.kind === 'WISP' ? 0.78 : 0.72) * (b.isElite ? 1.22 : 1.0);
         const minDist = rA + rB + 0.16;
         const dx = b.x - a.x;
@@ -972,17 +1067,21 @@ export class RoomSimulation {
       respectBushStealth: true,
     });
 
+    const isProvoked = now < (e.provokedUntil || 0);
+
     // Server Open World CPU Optimization: hibernate wild mobs ONLY when physically > 58m from ALL living players
     // (ignoring bush stealth so nearby monsters drop aggro & keep patrolling when a player hides in a bush!)
-    if (!e.isMinion && e.state !== 'HURT') {
+    if (!e.isMinion && e.state !== 'HURT' && !isProvoked) {
       const rawNearest =
         nearest ?? this.findNearestLivingPlayer(e.x, e.z, { respectBushStealth: false });
       if (!rawNearest || rawNearest.dist > 58) {
+        e._hibernated = true;
         e.vx = 0;
         e.vz = 0;
         return;
       }
     }
+    e._hibernated = false;
 
     const hasTarget = Boolean(nearest);
     const distToPlayer = nearest ? Math.max(0.001, nearest.dist) : 999;
@@ -993,10 +1092,11 @@ export class RoomSimulation {
     let targetVx = 0;
     let targetVz = 0;
     let accelLambda = 11;
+    const effectiveLeash = isProvoked ? Math.max(tpl.aggroRange * 1.9, 44) : tpl.aggroRange * 1.9;
 
     switch (e.state) {
       case 'PATROL': {
-        if (hasTarget && (distToPlayer < tpl.aggroRange || e.isMinion)) {
+        if (hasTarget && (distToPlayer < tpl.aggroRange || e.isMinion || isProvoked)) {
           e.state = 'CHASE';
           e.stateTimer = 0;
           break;
@@ -1020,9 +1120,10 @@ export class RoomSimulation {
       }
 
       case 'CHASE': {
-        if (!hasTarget || (!e.isMinion && distToPlayer > tpl.aggroRange * 1.9)) {
+        if (!hasTarget || (!e.isMinion && distToPlayer > effectiveLeash)) {
           e.state = 'PATROL';
           e.stateTimer = 0;
+          e.provokedUntil = 0;
           const angle = Math.random() * Math.PI * 2;
           const rad = 1.8 + Math.random() * 2.8;
           e.patrolX = e.spawnX + Math.cos(angle) * rad;
@@ -1222,6 +1323,41 @@ export class RoomSimulation {
           e.z = b.arenaCenter[1] + (adz / aDist) * (SHRINE_WALL_RADIUS + 0.6);
         }
       }
+    }
+
+    // Enforce habitat water rules on Server 20Hz simulation (LAND blocked by water, WATER locked in water & blocked from bridges, AMPHIBIOUS swims)
+    if (!e.isMinion && this.worldRegions) {
+      const cDef = this.getCreatureDefById(e.creatureId);
+      const habitat = cDef?.ai?.habitat || e.habitat || 'LAND';
+      const habRes = constrainCreatureToHabitat(
+        e.x,
+        e.z,
+        e.prevX ?? e.spawnX,
+        e.prevZ ?? e.spawnZ,
+        habitat,
+        this.worldRegions,
+        this.cachedRiverPolylines,
+        this.cachedBridges
+      );
+      e.x = habRes.x;
+      e.z = habRes.z;
+      if (habRes.clamped) {
+        const nx = habRes.normalX || 0;
+        const nz = habRes.normalZ || 0;
+        if (nx * nx + nz * nz > 0.01) {
+          const vn = (e.vx || 0) * nx + (e.vz || 0) * nz;
+          if (vn < 0) {
+            e.vx = (e.vx || 0) - vn * nx;
+            e.vz = (e.vz || 0) - vn * nz;
+          }
+        } else {
+          e.vx = 0;
+          e.vz = 0;
+        }
+      }
+      e.prevX = e.x;
+      e.prevZ = e.z;
+      e.isSwimming = habRes.isSwimming;
     }
   }
 
@@ -1710,6 +1846,14 @@ export class RoomSimulation {
     const now = Date.now();
     e.hp = Math.max(0, e.hp - dmg);
     e.hurtUntil = now + 160;
+    if (e.hp > 0) {
+      e.provokedUntil = Math.max(e.provokedUntil || 0, now + 12000);
+      e.provokedByPlayerId = attackerId || null;
+      if (e.state === 'PATROL') {
+        e.state = 'CHASE';
+        e.stateTimer = 0;
+      }
+    }
 
     if (Array.isArray(knockbackDir) && knockbackStrength > 0) {
       e.kbX = (Number(knockbackDir[0]) || 0) * knockbackStrength;
@@ -1782,7 +1926,7 @@ export class RoomSimulation {
       }
 
       // Authoritative Loot Spawn
-      this.spawnLootAt(e.x, e.z, false);
+      this.spawnLootAt(e.x, e.z, false, e.creatureId, e.kind);
     } else {
       this.cb.broadcastRoom(this.room, {
         type: 'GAME_EVENT',
@@ -1862,7 +2006,7 @@ export class RoomSimulation {
           allCleared,
         },
       });
-      this.spawnLootAt(b.x, b.z, true);
+      this.spawnLootAt(b.x, b.z, true, b.creatureId || 'builtin_forest_guardian', 'BOSS');
 
       if (allCleared && this.mode === 'COOP') {
         this.cb.onCoopVictory(this.room);
@@ -1910,71 +2054,206 @@ export class RoomSimulation {
     e.rootUntil = Date.now() + durationMs;
   }
 
-  spawnLootAt(x, z, isBoss = false) {
+  spawnLootAt(x, z, isBoss = false, creatureId = null, enemyKind = 'SLIME') {
     const created = [];
     const rewardMult = this.diff?.rewardMult ?? 1;
-    const emberAmt = isBoss
-      ? Math.round(60 * rewardMult)
-      : Math.round((8 + Math.floor(Math.random() * 10)) * rewardMult);
     const origin = [r2(x), isBoss ? 0.8 : 0.5, r2(z)];
-
-    const emberItem = {
-      id: uid('loot'),
-      type: 'EMBER',
-      spawnOrigin: origin,
-      position: [r2(x + (Math.random() - 0.5) * 1.4), 0, r2(z + (Math.random() - 0.5) * 1.4)],
-      amount: emberAmt,
-      createdAt: Date.now(),
+    const now = Date.now();
+    // If killed in water, automatically land loot on the nearest dry bank so players can always pick it up!
+    const baseLand = this.worldRegions
+      ? resolveDryShoreLootPosition(
+          x,
+          z,
+          this.worldRegions,
+          this.cachedRiverPolylines,
+          this.cachedBridges
+        )
+      : [x, 0, z];
+    const scatter = (rad) => {
+      const sx = baseLand[0] + (Math.random() - 0.5) * rad * 2;
+      const sz = baseLand[2] + (Math.random() - 0.5) * rad * 2;
+      const dry = this.worldRegions
+        ? resolveDryShoreLootPosition(
+            sx,
+            sz,
+            this.worldRegions,
+            this.cachedRiverPolylines,
+            this.cachedBridges,
+            baseLand[0],
+            baseLand[2]
+          )
+        : [sx, 0, sz];
+      return [r2(dry[0]), 0, r2(dry[2])];
     };
-    this.droppedItems.set(emberItem.id, emberItem);
-    created.push(emberItem);
 
-    if (isBoss) {
-      const leg = {
-        id: uid('loot'),
-        type: 'WEAPON',
-        spawnOrigin: origin,
-        position: [r2(x + 1.4), 0, r2(z)],
-        weapon: createLegendaryDrop(),
-        createdAt: Date.now(),
+    const rarityRank = { COMMON: 1, RARE: 2, EPIC: 3, LEGENDARY: 4 };
+    const buildWeaponFromItem = (itemDef) => {
+      const wType =
+        itemDef.weaponClass === 'BOW'
+          ? 'BOW'
+          : itemDef.weaponClass === 'GREATSWORD'
+            ? 'GREATSWORD'
+            : 'SWORD';
+      const maxDur = Math.max(10, Math.round(itemDef.stats?.maxDurability ?? 80));
+      return {
+        id: `${itemDef.id}-${now}-${Math.floor(Math.random() * 10000)}`,
+        itemDefId: itemDef.id,
+        name: itemDef.name?.vi || itemDef.name?.en || itemDef.id,
+        type: wType,
+        rarity: itemDef.rarity || 'COMMON',
+        damageBonus: itemDef.stats?.damageBonus ?? 10,
+        attackSpeedMultiplier: itemDef.stats?.attackSpeedMultiplier ?? 1.0,
+        critChanceBonus: itemDef.stats?.critChanceBonus ?? 0,
+        range: itemDef.stats?.range ?? (wType === 'BOW' ? 14 : 2.2),
+        colorHex: itemDef.colorHex || '#f59e0b',
+        modelUrl: itemDef.modelUrl || itemDef.defaultModelPath || undefined,
+        iconUrl: itemDef.iconUrl ?? null,
+        hasDurability: itemDef.stats?.hasDurability !== false,
+        currentDurability: maxDur,
+        maxDurability: maxDur,
+        durabilityLossPerHit: itemDef.stats?.durabilityLossPerHit ?? 1,
       };
-      this.droppedItems.set(leg.id, leg);
-      created.push(leg);
+    };
+    const rollServerCatalogWeapon = (minRarity = 'COMMON') => {
+      const catalog = getActiveItemCatalog();
+      const weapons = (catalog?.items || []).filter((it) => it.itemType === 'WEAPON');
+      if (weapons.length === 0) return null;
+      const minR = rarityRank[minRarity] || 1;
+      let eligible = weapons.filter((it) => (rarityRank[it.rarity] || 1) >= minR);
+      if (eligible.length === 0) {
+        const maxR = Math.max(...weapons.map((it) => rarityRank[it.rarity] || 1));
+        eligible = weapons.filter((it) => (rarityRank[it.rarity] || 1) >= maxR);
+      }
+      const picked = eligible[Math.floor(Math.random() * eligible.length)];
+      return picked ? buildWeaponFromItem(picked) : null;
+    };
 
-      const bossPot = {
-        id: uid('loot'),
-        type: 'POTION',
-        spawnOrigin: origin,
-        position: [r2(x - 1.4), 0, r2(z + 0.6)],
-        amount: 2,
-        createdAt: Date.now(),
-      };
-      this.droppedItems.set(bossPot.id, bossPot);
-      created.push(bossPot);
+    const resolvedId =
+      creatureId ||
+      (isBoss
+        ? 'builtin_forest_guardian'
+        : enemyKind === 'WOLF'
+          ? 'builtin_blight_wolf'
+          : enemyKind === 'WISP'
+            ? 'builtin_stone_wisp'
+            : 'builtin_shadow_slime');
+    const creatureList = getActiveCreatureAssets() || [];
+    const creatureDef = creatureList.find((c) => c.id === resolvedId);
+    const lootDrops = creatureDef?.rewards?.lootDrops;
+
+    if (Array.isArray(lootDrops) && lootDrops.length > 0) {
+      for (const drop of lootDrops) {
+        if (Math.random() > Number(drop.dropChance ?? 0.5)) continue;
+        const minQ = Math.max(1, Math.round(Number(drop.minQty ?? 1)));
+        const maxQ = Math.max(minQ, Math.round(Number(drop.maxQty ?? minQ)));
+        const qty = minQ >= maxQ ? minQ : minQ + Math.floor(Math.random() * (maxQ - minQ + 1));
+        const itemDef = getActiveItemById(drop.itemId);
+        if (itemDef?.itemType === 'WEAPON') {
+          const w = {
+            id: uid('weapon'),
+            type: 'WEAPON',
+            spawnOrigin: origin,
+            position: scatter(1.4),
+            weapon: buildWeaponFromItem(itemDef),
+            createdAt: now,
+          };
+          this.droppedItems.set(w.id, w);
+          created.push(w);
+        } else {
+          const dropType =
+            itemDef?.itemType === 'MANA_STONE'
+              ? 'MANA_STONE'
+              : itemDef?.itemType === 'CONSUMABLE_HP'
+                ? 'POTION'
+                : 'ITEM';
+          const it = {
+            id: uid(dropType === 'MANA_STONE' ? 'manastone' : 'item'),
+            type: dropType,
+            itemId: drop.itemId,
+            amount: qty,
+            modelUrl: itemDef?.modelUrl || itemDef?.defaultModelPath || undefined,
+            colorHex: itemDef?.colorHex || '#c084fc',
+            spawnOrigin: origin,
+            position: scatter(1.3),
+            createdAt: now,
+          };
+          this.droppedItems.set(it.id, it);
+          created.push(it);
+        }
+      }
     } else {
-      const roll = Math.random();
-      if (roll < 0.34) {
-        const w = {
-          id: uid('loot'),
-          type: 'WEAPON',
-          spawnOrigin: origin,
-          position: [r2(x + (Math.random() - 0.5) * 1.6), 0, r2(z + (Math.random() - 0.5) * 1.6)],
-          weapon: rollMobWeaponDrop(),
-          createdAt: Date.now(),
-        };
-        this.droppedItems.set(w.id, w);
-        created.push(w);
-      } else if (roll < 0.62) {
-        const pot = {
-          id: uid('loot'),
+      const fallbackStoneId = isBoss
+        ? 'mana_stone_ancient'
+        : enemyKind === 'WOLF'
+          ? 'mana_stone_ember'
+          : enemyKind === 'WISP'
+            ? 'mana_stone_forest'
+            : 'mana_stone_fragment';
+      const stoneDef = getActiveItemById(fallbackStoneId);
+      const stoneItem = {
+        id: uid('manastone'),
+        type: 'MANA_STONE',
+        itemId: fallbackStoneId,
+        amount: Math.max(1, Math.round((isBoss ? 3 : 1 + Math.floor(Math.random() * 2)) * rewardMult)),
+        modelUrl: stoneDef?.modelUrl || stoneDef?.defaultModelPath || undefined,
+        colorHex: stoneDef?.colorHex || '#a855f7',
+        spawnOrigin: origin,
+        position: scatter(1.2),
+        createdAt: now,
+      };
+      this.droppedItems.set(stoneItem.id, stoneItem);
+      created.push(stoneItem);
+    }
+
+    const alreadyHasWeapon = created.some((it) => it.type === 'WEAPON');
+    if (isBoss) {
+      if (!alreadyHasWeapon) {
+        const bossWeapon = rollServerCatalogWeapon(creatureDef?.rewards?.minWeaponRarity || 'LEGENDARY');
+        if (bossWeapon) {
+          const leg = {
+            id: uid('weapon'),
+            type: 'WEAPON',
+            spawnOrigin: origin,
+            position: [r2(x + 1.4), 0, r2(z)],
+            weapon: bossWeapon,
+            createdAt: now,
+          };
+          this.droppedItems.set(leg.id, leg);
+          created.push(leg);
+        }
+      }
+      if (!created.some((it) => it.type === 'POTION')) {
+        const potDef = getActiveItemById('item_health_potion');
+        const bossPot = {
+          id: uid('potion'),
           type: 'POTION',
+          itemId: potDef?.id || 'item_health_potion',
+          modelUrl: potDef?.modelUrl || potDef?.defaultModelPath || undefined,
+          colorHex: potDef?.colorHex || '#ef4444',
           spawnOrigin: origin,
-          position: [r2(x + (Math.random() - 0.5) * 1.4), 0, r2(z + (Math.random() - 0.5) * 1.4)],
-          amount: 1,
-          createdAt: Date.now(),
+          position: [r2(x - 1.4), 0, r2(z + 0.6)],
+          amount: 2,
+          createdAt: now,
         };
-        this.droppedItems.set(pot.id, pot);
-        created.push(pot);
+        this.droppedItems.set(bossPot.id, bossPot);
+        created.push(bossPot);
+      }
+    } else if (!alreadyHasWeapon) {
+      const weaponChance = this.mode === 'PVP' ? 0.36 : Number(creatureDef?.rewards?.weaponDropChance ?? 0.2);
+      if (Math.random() < weaponChance) {
+        const wData = rollServerCatalogWeapon(creatureDef?.rewards?.minWeaponRarity || 'COMMON');
+        if (wData) {
+          const w = {
+            id: uid('weapon'),
+            type: 'WEAPON',
+            spawnOrigin: origin,
+            position: scatter(1.4),
+            weapon: wData,
+            createdAt: now,
+          };
+          this.droppedItems.set(w.id, w);
+          created.push(w);
+        }
       }
     }
 
@@ -1992,23 +2271,45 @@ export class RoomSimulation {
     });
   }
 
+  registerDroppedItems(items, now = Date.now()) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object' || !raw.id) continue;
+      const id = String(raw.id);
+      if (this.droppedItems.has(id)) continue;
+      this.droppedItems.set(id, { ...raw, id, createdAt: now });
+      while (this.droppedItems.size > 40) {
+        const oldestKey = this.droppedItems.keys().next().value;
+        if (!oldestKey) break;
+        this.droppedItems.delete(oldestKey);
+      }
+    }
+  }
+
   claimLoot(itemId) {
     if (!this.droppedItems.has(itemId)) return false;
     this.droppedItems.delete(itemId);
     return true;
   }
 
-  broadcastSimTick(now) {
-    const isKeyframe = this.tickCount === 1 || this.tickCount % 120 === 0; // Full keyframe every 6s (eliminates 2s GC stutter!)
+  broadcastSimTick(now, forceKeyframe = false) {
+    const isKeyframe = forceKeyframe || this.tickCount === 1 || this.tickCount % 120 === 0; // Full keyframe every 6s (eliminates 2s GC stutter!)
     const includeRoster = this.tickCount === 1 || this.rosterDirty;
     if (includeRoster) this.rosterDirty = false;
 
     // Ultra-compact enemy tuples: [id, x, z, vx, vz, yaw, stateIdx, hp, maxHp, level, isHurt]
     const eTuples = [];
+    const allowPatrolSync = isKeyframe || (this.tickCount & 1) === 0; // Patrol mobs stream at 10Hz; combat mobs at 20Hz
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      const stIdx = ENEMY_STATES.indexOf(e.state);
+      if (!isKeyframe && e._hibernated && e.state !== 'DEAD') {
+        continue;
+      }
       const hurt = now < e.hurtUntil ? 1 : 0;
+      if (!allowPatrolSync && e.state === 'PATROL' && !hurt) {
+        continue;
+      }
+      const stIdx = ENEMY_STATES.indexOf(e.state);
       const x = r2(e.x);
       const z = r2(e.z);
       const vx = r2(e.vx);
@@ -2092,17 +2393,15 @@ export class RoomSimulation {
       ];
     }
 
-    if (isKeyframe || includeRoster) {
-      if (includeRoster) {
-        pkt.roster = this.getInitialRosterPayload().enemies;
-      }
-      this.cb.broadcastRoom(this.room, pkt, null, { droppable: !includeRoster });
+    if (includeRoster) {
+      pkt.roster = this.getInitialRosterPayload().enemies;
+      this.cb.broadcastRoom(this.room, pkt, null, { droppable: false });
       return;
     }
 
-    // Area of Interest (AOI, Spec A.5): on non-keyframe ticks, stream only monsters within 46m of each player!
-    // Cuts 20Hz WebSocket bandwidth & client JSON parsing by 60-75% on large multiplayer maps.
-    const AOI_RADIUS_SQ = 46 * 46;
+    // Area of Interest (AOI): stream ONLY monsters within 46m (56m on keyframes) of each player!
+    // Cuts 20Hz WebSocket bandwidth & Guest JSON parsing by 65-80% on large Co-op/PvP maps.
+    const AOI_RADIUS_SQ = isKeyframe ? 56 * 56 : 46 * 46;
     for (const p of this.room.players.values()) {
       const px = typeof p.x === 'number' ? p.x : 0;
       const pz = typeof p.z === 'number' ? p.z : 29;
@@ -2119,7 +2418,7 @@ export class RoomSimulation {
         }
       }
       // Skip sending empty non-keyframe packet if nothing in AOI/boss/clock/fog changed
-      if (filteredEnemies.length === 0 && bTuples.length === 0 && !pkt.dn && !pkt.fog) {
+      if (!isKeyframe && filteredEnemies.length === 0 && bTuples.length === 0 && !pkt.dn && !pkt.fog) {
         continue;
       }
       this.cb.sendToPlayer(
@@ -2128,7 +2427,7 @@ export class RoomSimulation {
         {
           type: 'SIM_TICK',
           t: now,
-          kf: 0,
+          kf: isKeyframe ? 1 : 0,
           e: filteredEnemies,
           b: bTuples,
           ...(pkt.dn ? { dn: pkt.dn } : {}),

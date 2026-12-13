@@ -642,6 +642,8 @@ def build_ruin_arch():
         parts.append(cap)
 
     # Arched Voussoir Stone Blocks spanning between columns (x = -1.65 .. +1.65)
+    # Stagger alternating Y depths (0.80 vs 0.72, keystone 0.88) and keep clean tangential spacing
+    # so adjacent voussoir front/back faces are NEVER coplanar (eliminates upper-arch Z-fighting!)
     arch_r = 1.65
     arch_z0 = 2.95
     num_stones = 9
@@ -650,22 +652,23 @@ def build_ruin_arch():
         ax = math.cos(ang) * arch_r
         az = arch_z0 + math.sin(ang) * 1.18
         is_keystone = idx == num_stones // 2
+        depth_y = 0.88 if is_keystone else (0.80 if idx % 2 == 0 else 0.72)
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(ax, 0, az))
         stone = bpy.context.active_object
         stone.scale = (
-            0.54 if is_keystone else 0.56,
-            0.84 if is_keystone else 0.76,
-            0.64 if is_keystone else 0.48,
+            0.52 if is_keystone else 0.48,
+            depth_y,
+            0.66 if is_keystone else 0.47,
         )
         stone.rotation_euler = (0, -(ang - math.pi / 2) * 0.72, 0)
         set_mat(stone, mat_stone_warm if is_keystone else (mat_stone if idx % 2 == 0 else mat_stone_dark))
         apply_bevel_and_autosmooth(stone, 0.032, 2, 42)
         parts.append(stone)
 
-    # Glowing ancient seal inlaid on both sides of the keystone
-    for ys in (-0.42, 0.42):
+    # Glowing ancient seal set proud of both sides of the keystone (keystone front/back is y = ±0.44)
+    for ys in (-0.465, 0.465):
         bpy.ops.mesh.primitive_cylinder_add(
-            vertices=6, radius=0.14, depth=0.05, location=(0, ys, arch_z0 + 1.18), rotation=(math.pi / 2, 0, 0)
+            vertices=6, radius=0.14, depth=0.045, location=(0, ys, arch_z0 + 1.18), rotation=(math.pi / 2, 0, 0)
         )
         seal = bpy.context.active_object
         set_mat(seal, mat_rune_seal)
@@ -1000,10 +1003,17 @@ def build_mountain_ridge():
 
 
 if __name__ == "__main__":
-    build_teleport_portal()
-    build_oak_tree()
-    build_ruin_arch()
-    build_mushroom_cluster()
-    build_flower_bush()
-    build_mountain_ridge()
-    print("[Blender OpenWorld] All 6 Open World assets exported successfully!")
+    import sys
+    argv = sys.argv
+    only = argv[argv.index("--only") + 1] if "--only" in argv and argv.index("--only") + 1 < len(argv) else None
+    if only == "ruin_arch":
+        build_ruin_arch()
+        print("[Blender OpenWorld] prop_ruin_arch.glb exported successfully!")
+    else:
+        build_teleport_portal()
+        build_oak_tree()
+        build_ruin_arch()
+        build_mushroom_cluster()
+        build_flower_bush()
+        build_mountain_ridge()
+        print("[Blender OpenWorld] All 6 Open World assets exported successfully!")

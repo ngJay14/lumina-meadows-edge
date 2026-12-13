@@ -965,7 +965,10 @@ export function InteractiveWorldEntities() {
   const mode = useGameStore((s) => s.mode);
   const tutorialMode = useGameStore((s) => s.tutorialMode);
   const bossArenas = useGameStore((s) => s.bossArenas);
-  const bosses = useGameStore((s) => s.bosses);
+  // Primitive selector: only re-render world entities when a boss is defeated (portal unlock), NEVER on boss HP ticks!
+  const defeatedBossIdsKey = useGameStore((s) =>
+    s.bosses.filter((b) => b.defeated).map((b) => b.id).join(',')
+  );
   const unlockedPortals = useGameStore((s) => s.unlockedPortals);
   const nearbyForge = useGameStore((s) => s.nearbyForge);
   const nearbyPortalId = useGameStore((s) => s.nearbyPortalId);
@@ -990,10 +993,14 @@ export function InteractiveWorldEntities() {
   const forgeAltars = useMemo(() => getActiveForgeAltars(), [worldVersion, mapSeed]);
   const activePortals = useMemo(
     () =>
-      buildOpenWorldPortals(mode, tutorialMode, bossArenas, bosses, unlockedPortals).filter(
-        (p) => p.visibleInWorld
-      ),
-    [mode, tutorialMode, bossArenas, bosses, unlockedPortals]
+      buildOpenWorldPortals(
+        mode,
+        tutorialMode,
+        bossArenas,
+        useGameStore.getState().bosses,
+        unlockedPortals
+      ).filter((p) => p.visibleInWorld),
+    [mode, tutorialMode, bossArenas, defeatedBossIdsKey, unlockedPortals]
   );
 
   return (

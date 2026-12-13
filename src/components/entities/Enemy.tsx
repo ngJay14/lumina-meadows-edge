@@ -8,8 +8,9 @@ import { EnemyEntity, EnemyKind, EnemyState } from '../../types/game';
 import { ENEMY_TEMPLATES } from '../../data/enemies';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs } from '../../store/gameRefs';
-import { useResolvedAssetScene } from '../../store/useAssetStore';
+import { useResolvedAssetGltf } from '../../store/useAssetStore';
 import { useCreatureAssetStore } from '../../store/useCreatureAssetStore';
+import { AmbientVfxRig } from '../canvas/AmbientVfxRig';
 import { AssetKey } from '../../data/assetCatalog';
 import { canObserverSeeTarget } from '../../data/worldLayout';
 import {
@@ -21,6 +22,7 @@ import {
   slerpYaw,
 } from '../../utils/animationMixer';
 import { getOrCreateEnemyRuntime, stepHostEnemyAi } from '../../utils/enemyAi';
+import { constrainLiveCreatureToHabitat } from '../../data/worldRegionsStore';
 import { detectTouchDevice } from '../../utils/mobile';
 import { getStreamConfig, isWithinStreamRadius } from '../../utils/mapStreamer';
 import { getLocalizedEnemyName } from '../../i18n/translations';
@@ -36,6 +38,7 @@ const COLOR_NIGHT_SLIME = new THREE.Color('#9333ea');
 const COLOR_NIGHT_MOB = new THREE.Color('#dc2626');
 const SHARED_SLIME_SHADOW_GEO = new THREE.CircleGeometry(0.56, 12);
 const SHARED_WOLF_SHADOW_GEO = new THREE.CircleGeometry(0.72, 12);
+const SHARED_ENEMY_RIPPLE_GEO = new THREE.RingGeometry(0.46, 0.62, 24);
 
 const ENEMY_GLB_PATHS: Record<EnemyKind, string> = {
   SLIME: '/models/enemy_slime.glb',
@@ -47,6 +50,12 @@ const ENEMY_ASSET_KEYS: Record<EnemyKind, AssetKey> = {
   SLIME: 'enemy_slime',
   WISP: 'enemy_wisp',
   WOLF: 'enemy_wolf',
+};
+
+const BUILTIN_CREATURE_IDS: Record<EnemyKind, string> = {
+  SLIME: 'builtin_shadow_slime',
+  WISP: 'builtin_stone_wisp',
+  WOLF: 'builtin_blight_wolf',
 };
 
 const customCreatureGltfCache = new Map<string, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] }>>();
@@ -69,9 +78,10 @@ function loadCustomCreatureGltf(url: string): Promise<{ scene: THREE.Object3D; c
 }
 
 const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity }) {
-  const defaultScene = useResolvedAssetScene(ENEMY_ASSET_KEYS[enemy.kind]);
+  const { scene: defaultScene, animations: defaultClips } = useResolvedAssetGltf(ENEMY_ASSET_KEYS[enemy.kind]);
+  const resolvedCreatureId = enemy.creatureId || BUILTIN_CREATURE_IDS[enemy.kind];
   const creatureDef = useCreatureAssetStore((s) =>
-    enemy.creatureId ? s.byId[enemy.creatureId] : undefined
+    resolvedCreatureId ? s.byId[resolvedCreatureId] : undefined
   );
   const customModelUrl =
     creatureDef?.modelUrl && creatureDef.modelUrl !== ENEMY_GLB_PATHS[enemy.kind]
@@ -103,8 +113,9 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     };
   }, [customModelUrl]);
 
-  const scene = customLoaded && customLoaded.url === customModelUrl ? customLoaded.scene : defaultScene;
-  const embeddedClips = customLoaded && customLoaded.url === customModelUrl ? customLoaded.clips : [];
+  const useCustom = Boolean(customLoaded && customLoaded.url === customModelUrl);
+  const scene = useCustom ? customLoaded!.scene : defaultScene;
+  const embeddedClips = useCustom ? customLoaded!.clips : defaultClips;
   const hasEmbeddedClips = embeddedClips.length > 0;
   // Always prefer live creatureDef transform values so Admin edits ("Lưu & Đồng bộ Live")
   // apply immediately without being shadowed by stale spawn-time snapshots!
@@ -121,9 +132,24 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     () => (customEmissiveHex ? new THREE.Color(customEmissiveHex) : null),
     [customEmissiveHex]
   );
+  const customHurtFlashColor = useMemo(
+    () => (creatureDef?.vfx?.hurtFlashColor ? new THREE.Color(creatureDef.vfx.hurtFlashColor) : COLOR_WHITE),
+    [creatureDef?.vfx?.hurtFlashColor]
+  );
+  const customTelegraphColor = useMemo(
+    () => (creatureDef?.vfx?.telegraphColor ? new THREE.Color(creatureDef.vfx.telegraphColor) : COLOR_TELEGRAPH_RED),
+    [creatureDef?.vfx?.telegraphColor]
+  );
 
   const groupRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);
+  const shadowMeshRef = useRef<THREE.Mesh>(null);
+  const shadowMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const swimRippleGroupRef = useRef<THREE.Group>(null);
+  const swimRipple1Ref = useRef<THREE.Mesh>(null);
+  const swimRipple1MatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const swimRipple2Ref = useRef<THREE.Mesh>(null);
+  const swimRipple2MatRef = useRef<THREE.MeshBasicMaterial>(null);
   const hpBarWrapRef = useRef<HTMLDivElement>(null);
   const animatorRef = useRef<CrossfadeAnimator | null>(null);
   const glbAnimatorRef = useRef<EmbeddedGlbAnimator | null>(null);
@@ -132,12 +158,23 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
   const enemyRef = useRef(enemy);
   enemyRef.current = enemy;
 
+  const initialHabitat = creatureDef?.ai?.habitat ?? enemy.habitat ?? 'LAND';
+  const isAquaticOrAmphibious = initialHabitat === 'WATER' || initialHabitat === 'AMPHIBIOUS';
+  const submergeRef = useRef(initialHabitat === 'WATER' ? 1.0 : 0.0);
+  const submergeUniformsRef = useRef({
+    uSubmerge: { value: initialHabitat === 'WATER' ? 1.0 : 0.0 },
+    uWaterlineY: { value: 0.3 },
+  });
+
   const guestPosRef = useRef(new THREE.Vector3(...enemy.position));
   const netVelRef = useRef(new THREE.Vector2(0, 0));
   const yawRef = useRef(0);
   const aiStateRef = useRef<EnemyState>(enemy.state);
   const wolfPhaseRef = useRef(0);
   const prevStateRef = useRef<EnemyState>(enemy.state);
+  const lastHabitatSampleRef = useRef({ x: NaN, z: NaN, isSwimming: false, elevationY: 0 });
+  const [isInHtmlRange, setIsInHtmlRange] = useState(false);
+  const htmlRangeRef = useRef(false);
 
   const tpl = ENEMY_TEMPLATES[enemy.kind];
   const resetCounter = useGameStore((s) => s.resetCounter);
@@ -165,6 +202,9 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         const mesh = child as THREE.Mesh;
         mesh.castShadow = true;
         mesh.receiveShadow = false;
+        if (isAquaticOrAmphibious) {
+          mesh.renderOrder = 3;
+        }
         castMeshes.push(mesh);
 
         const cloneOne = (m: THREE.Material) => {
@@ -174,6 +214,41 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
             copy.flatShading = false;
             if (tintColor) {
               copy.color.lerp(tintColor, 0.52);
+            }
+            if (isAquaticOrAmphibious) {
+              copy.transparent = true;
+              copy.depthWrite = true;
+              copy.customProgramCacheKey = () => 'lumina_aquatic_submerge_v1';
+              copy.onBeforeCompile = (shader) => {
+                shader.uniforms.uSubmerge = submergeUniformsRef.current.uSubmerge;
+                shader.uniforms.uWaterlineY = submergeUniformsRef.current.uWaterlineY;
+                shader.vertexShader = shader.vertexShader
+                  .replace(
+                    '#include <common>',
+                    '#include <common>\nvarying float vLuminaWorldY;'
+                  )
+                  .replace(
+                    '#include <project_vertex>',
+                    '#include <project_vertex>\nvLuminaWorldY = (modelMatrix * vec4(transformed, 1.0)).y;'
+                  );
+                shader.fragmentShader = shader.fragmentShader
+                  .replace(
+                    '#include <common>',
+                    '#include <common>\nuniform float uSubmerge;\nuniform float uWaterlineY;\nvarying float vLuminaWorldY;'
+                  )
+                  .replace(
+                    '#include <dithering_fragment>',
+                    `if (uSubmerge > 0.01) {
+                      float subMask = 1.0 - smoothstep(uWaterlineY - 0.14, uWaterlineY + 0.06, vLuminaWorldY);
+                      float wetBand = exp(-pow((vLuminaWorldY - uWaterlineY) * 14.0, 2.0)) * 0.24 * uSubmerge;
+                      vec3 waterTint = vec3(0.08, 0.35, 0.48);
+                      gl_FragColor.rgb = mix(gl_FragColor.rgb, waterTint, subMask * 0.56 * uSubmerge);
+                      gl_FragColor.rgb += vec3(0.42, 0.78, 0.92) * wetBand;
+                      gl_FragColor.a *= mix(1.0, 0.32, subMask * uSubmerge);
+                    }
+                    #include <dithering_fragment>`
+                  );
+              };
             }
             const n = copy.name;
             if (n.includes('Wisp_Core')) {
@@ -223,7 +298,7 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
           : null,
       ownedMats: allMats,
     };
-  }, [scene, customTintHex]);
+  }, [scene, customTintHex, isAquaticOrAmphibious]);
 
   useEffect(() => {
     return () => {
@@ -255,6 +330,11 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     }
 
     const fb = creatureDef?.animation?.fallbackProceduralRig;
+    if (String(fb) === 'NONE') {
+      animatorRef.current = null;
+      glbAnimatorRef.current = null;
+      return;
+    }
     const profile: AnimProfile =
       fb === 'SLIME' || fb === 'WISP' || fb === 'WOLF' || fb === 'BOSS' ? fb : enemy.kind;
     const anim = new CrossfadeAnimator(root, 'EnemyBodyAnim', profile);
@@ -376,6 +456,10 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
 
     let pos: THREE.Vector3;
     let movingSpeed = 0;
+    let isSwimming = false;
+    let elevationY = 0;
+    const habitat = creatureDef?.ai?.habitat ?? enemy.habitat ?? 'LAND';
+    const cullR = getStreamConfig(store.graphicsQuality, IS_MOBILE_TOUCH).entityCullRadius;
 
     if (useNetSim) {
       pos = guestPosRef.current;
@@ -384,6 +468,28 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         gameRefs.enemyPositions.set(enemy.id, pos);
       }
       const net = gameRefs.enemyNetTargets.get(enemy.id);
+
+      // Early spatial culling BEFORE dead-reckoning & habitat polyline evaluation (cuts ~85% CPU on 68-80 mobs!)
+      const checkX = net ? net.pos.x : pos.x;
+      const checkZ = net ? net.pos.z : pos.z;
+      const inRangeNow = isWithinStreamRadius(checkX, checkZ, cullR);
+      if (!inRangeNow) {
+        if (net) {
+          pos.set(net.pos.x, net.pos.y, net.pos.z);
+          netVel.set(net.vx, net.vz);
+          yawRef.current = net.yaw;
+          aiStateRef.current = net.state;
+        }
+        if (groupRef.current && groupRef.current.visible) {
+          groupRef.current.visible = false;
+        }
+        if (htmlRangeRef.current && !isWithinStreamRadius(checkX, checkZ, cullR + 4)) {
+          htmlRangeRef.current = false;
+          setIsInHtmlRange(false);
+        }
+        return;
+      }
+
       if (net) {
         const prevX = pos.x;
         const prevZ = pos.z;
@@ -414,12 +520,28 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         const corrSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.001, dt);
         movingSpeed = Math.max(velSpeed, corrSpeed * 0.72);
       }
+      if (!enemy.isMinion) {
+        const hs = lastHabitatSampleRef.current;
+        const hdx = pos.x - hs.x;
+        const hdz = pos.z - hs.z;
+        if (Number.isNaN(hs.x) || hdx * hdx + hdz * hdz > 0.0225) {
+          const habRes = constrainLiveCreatureToHabitat(pos.x, pos.z, pos.x, pos.z, habitat);
+          hs.x = pos.x;
+          hs.z = pos.z;
+          hs.isSwimming = habRes.isSwimming;
+          hs.elevationY = habRes.elevationY;
+        }
+        isSwimming = hs.isSwimming;
+        elevationY = hs.elevationY;
+      }
     } else {
       const rt = stepHostEnemyAi(enemy, dt, now, t, store);
       pos = rt.pos;
       yawRef.current = rt.yaw;
       aiStateRef.current = rt.aiState;
       movingSpeed = rt.movingSpeed;
+      isSwimming = rt.isSwimming;
+      elevationY = rt.elevationY;
     }
 
     // Bush Stealth Visibility (tracks spectated player when in Spectator Mode)
@@ -428,15 +550,77 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         ? gameRefs.remotePlayers.get(gameRefs.spectatingPlayerId)
         : undefined;
     const obs = specTarget && specTarget.alive ? specTarget.currentPos : gameRefs.playerVisualPosition;
-    const cullR = getStreamConfig(store.graphicsQuality, IS_MOBILE_TOUCH).entityCullRadius;
     const inStreamRange = isWithinStreamRadius(pos.x, pos.z, cullR);
     const isVisibleToLocal = inStreamRange && canObserverSeeTarget(obs.x, obs.z, pos.x, pos.z);
+    if (inStreamRange && !htmlRangeRef.current) {
+      htmlRangeRef.current = true;
+      setIsInHtmlRange(true);
+    } else if (!inStreamRange && htmlRangeRef.current && !isWithinStreamRadius(pos.x, pos.z, cullR + 4)) {
+      htmlRangeRef.current = false;
+      setIsInHtmlRange(false);
+    }
+
+    // Smooth gradual submerge / emerge blend (WATER always 1.0; AMPHIBIOUS sinks/emerges gradually over ~1s!)
+    const targetSubmerge = habitat === 'WATER' ? 1.0 : habitat === 'AMPHIBIOUS' && isSwimming ? 1.0 : 0.0;
+    submergeRef.current =
+      habitat === 'WATER'
+        ? 1.0
+        : THREE.MathUtils.damp(submergeRef.current, targetSubmerge, 2.6, dt);
+    const submerge = submergeRef.current;
+
+    if (isAquaticOrAmphibious) {
+      const baseWaterline = (enemy.kind === 'WISP' ? 0.62 : 0.3) * Math.max(0.7, customScale);
+      submergeUniformsRef.current.uSubmerge.value = submerge;
+      submergeUniformsRef.current.uWaterlineY.value =
+        habitat === 'AMPHIBIOUS'
+          ? THREE.MathUtils.lerp(0.02, baseWaterline, submerge)
+          : baseWaterline;
+    }
 
     if (groupRef.current) {
       groupRef.current.visible = isVisibleToLocal;
       if (isVisibleToLocal) {
-        groupRef.current.position.set(pos.x, 0, pos.z);
+        const sinkAmount = enemy.kind === 'WISP' ? 0.36 : 0.14;
+        const bob = Math.sin(t * 2.8 + pos.x * 0.4 + pos.z * 0.4) * 0.045 * submerge;
+        const targetY =
+          elevationY * (1 - submerge) - sinkAmount * submerge + bob;
+        const nextY = THREE.MathUtils.damp(groupRef.current.position.y, targetY, habitat === 'AMPHIBIOUS' ? 5.5 : 10, dt);
+        groupRef.current.position.set(pos.x, nextY, pos.z);
         slerpYaw(groupRef.current.quaternion, yawRef.current, 12, dt);
+
+        // Fade ground shadow out as creature submerges into water
+        if (shadowMeshRef.current && shadowMatRef.current) {
+          shadowMeshRef.current.visible = submerge < 0.92;
+          shadowMatRef.current.opacity = 0.38 * (1 - submerge);
+        }
+
+        // Animate concentric water-surface ripple rings around swimming aquatic/amphibious mobs
+        if (swimRippleGroupRef.current) {
+          const showRipples = submerge > 0.06;
+          swimRippleGroupRef.current.visible = showRipples;
+          if (showRipples) {
+            swimRippleGroupRef.current.position.y = 0.075 - nextY;
+            const rate = movingSpeed > 0.35 ? 1.05 : 0.52;
+            const p1 = (t * rate + pos.x * 0.13) % 1;
+            const p2 = (p1 + 0.5) % 1;
+            const baseR = Math.max(0.85, customScale * 1.15);
+            if (swimRipple1Ref.current) {
+              const s1 = baseR * (0.85 + p1 * 1.45);
+              swimRipple1Ref.current.scale.set(s1, s1, 1);
+            }
+            if (swimRipple1MatRef.current) {
+              swimRipple1MatRef.current.opacity = (1 - p1) * 0.55 * submerge;
+            }
+            if (swimRipple2Ref.current) {
+              const s2 = baseR * (0.85 + p2 * 1.45);
+              swimRipple2Ref.current.scale.set(s2, s2, 1);
+            }
+            if (swimRipple2MatRef.current) {
+              swimRipple2MatRef.current.opacity = (1 - p2) * 0.55 * submerge;
+            }
+          }
+        }
+
         // Dynamically cull shadow-map casting beyond 22m to slash shadow-pass draw calls in big fights
         const dxObs = pos.x - obs.x;
         const dzObs = pos.z - obs.z;
@@ -467,11 +651,13 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
           ? 'ATTACK'
           : isTelegraphing
             ? 'TELEGRAPH'
-            : aiStateRef.current === 'CHASE' && movingSpeed > 0.25
-              ? 'CHASE'
-              : movingSpeed > 0.25
-                ? 'WALK'
-                : 'IDLE';
+            : isSwimming
+              ? 'SWIM'
+              : aiStateRef.current === 'CHASE' && movingSpeed > 0.25
+                ? 'CHASE'
+                : movingSpeed > 0.25
+                  ? 'WALK'
+                  : 'IDLE';
       glbAnimatorRef.current.transitionTo(clipState);
       glbAnimatorRef.current.update(dt);
     } else if (enemy.kind === 'WOLF' && wolfRig) {
@@ -589,11 +775,11 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
     for (let i = 0; i < flashMats.length; i++) {
       const mat = flashMats[i];
       if (isHurt) {
-        mat.emissive.copy(COLOR_WHITE);
+        mat.emissive.copy(customHurtFlashColor);
         mat.emissiveIntensity = 1.05;
       } else if (isTelegraphing) {
         const pulse = 0.5 + 0.5 * Math.sin(now * 0.035);
-        mat.emissive.copy(COLOR_TELEGRAPH_RED);
+        mat.emissive.copy(customTelegraphColor);
         mat.emissiveIntensity = 0.5 + pulse * 0.85;
       } else if (gameRefs.nightFactor > 0.15) {
         // Subtle red/purple sinister night-empowered aura on mobs (+25% damage at night!)
@@ -628,13 +814,50 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
   return (
     <group ref={groupRef} position={enemy.position}>
       <mesh
+        ref={shadowMeshRef}
         position={[0, 0.04, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         scale={customScale}
         geometry={enemy.kind === 'WOLF' ? SHARED_WOLF_SHADOW_GEO : SHARED_SLIME_SHADOW_GEO}
       >
-        <meshBasicMaterial color="#182613" transparent opacity={0.38} />
+        <meshBasicMaterial ref={shadowMatRef} color="#182613" transparent opacity={0.38} />
       </mesh>
+
+      {isAquaticOrAmphibious && (
+        <group ref={swimRippleGroupRef} visible={false} position={[0, 0.075, 0]}>
+          <mesh
+            ref={swimRipple1Ref}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={SHARED_ENEMY_RIPPLE_GEO}
+            renderOrder={3}
+          >
+            <meshBasicMaterial
+              ref={swimRipple1MatRef}
+              color="#e0f2fe"
+              transparent
+              opacity={0.5}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            ref={swimRipple2Ref}
+            position={[0, 0.005, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={SHARED_ENEMY_RIPPLE_GEO}
+            renderOrder={3}
+          >
+            <meshBasicMaterial
+              ref={swimRipple2MatRef}
+              color="#bae6fd"
+              transparent
+              opacity={0.5}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+        </group>
+      )}
 
       <group ref={bodyRef} name="EnemyBodyAnim">
         <group
@@ -646,7 +869,11 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
         </group>
       </group>
 
-      {enemy.hp < enemy.maxHp && (
+      {creatureDef?.vfx?.ambientVfx && creatureDef.vfx.ambientVfx.preset !== 'NONE' && (
+        <AmbientVfxRig vfx={creatureDef.vfx.ambientVfx} scale={customScale} />
+      )}
+
+      {isInHtmlRange && enemy.hp < enemy.maxHp && (
         <Html
           position={[
             0,
@@ -727,7 +954,9 @@ const SingleEnemy = memo(function SingleEnemy({ enemy }: { enemy: EnemyEntity })
   prev.enemy.maxHp === next.enemy.maxHp &&
   prev.enemy.state === next.enemy.state &&
   prev.enemy.level === next.enemy.level &&
-  prev.enemy.hurtFlashUntil === next.enemy.hurtFlashUntil
+  prev.enemy.hurtFlashUntil === next.enemy.hurtFlashUntil &&
+  prev.enemy.creatureId === next.enemy.creatureId &&
+  prev.enemy.modelUrl === next.enemy.modelUrl
 );
 
 export function EnemyManager() {

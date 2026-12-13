@@ -34,6 +34,7 @@ import {
   Sun,
   Sword,
   Swords,
+  Trash2,
   Users,
   Video,
   Volume2,
@@ -47,7 +48,13 @@ import {
   ZoomOut,
   MapPin,
 } from 'lucide-react';
-import { PVP_MAX_LEVEL, useGameStore } from '../../store/useGameStore';
+import {
+  getMaxInventorySlots,
+  getUsedInventorySlots,
+  PVP_MAX_LEVEL,
+  useGameStore,
+} from '../../store/useGameStore';
+import { useItemAssetStore } from '../../store/useItemAssetStore';
 import { gameRefs } from '../../store/gameRefs';
 import { RARITY_COLORS } from '../../data/weapons';
 import {
@@ -76,7 +83,6 @@ import { multiplayerClient } from '../../net/multiplayerClient';
 import { soundEngine } from '../../utils/audio';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import {
-  getCurrencyLabel,
   getLocalizedBossName,
   PERK_TEXT_I18N,
   TACTICAL_TEXT_I18N,
@@ -2236,6 +2242,73 @@ const DesktopMeleeLiveOverlay = memo(function DesktopMeleeLiveOverlay() {
   );
 });
 
+const HudStaminaBar = memo(function HudStaminaBar({
+  isCompactLandscape,
+  language,
+  isExhausted,
+  maxStamina,
+}: {
+  isCompactLandscape: boolean;
+  language: 'vi' | 'en';
+  isExhausted: boolean;
+  maxStamina: number;
+}) {
+  const fillRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    let rafId = 0;
+    let lastText = '';
+    let lastPct = -1;
+    const tick = () => {
+      const st = gameRefs.staminaState;
+      const maxS = Math.max(1, Math.round(st.max || maxStamina || 100));
+      const curS = Math.max(0, Math.min(maxS, Math.round(st.current)));
+      const pct = Math.max(0, Math.min(100, (st.current / maxS) * 100));
+      if (fillRef.current && Math.abs(pct - lastPct) >= 0.35) {
+        lastPct = pct;
+        fillRef.current.style.width = `${pct.toFixed(1)}%`;
+      }
+      const nextText = st.isExhausted ? (language === 'en' ? 'EXHAUST' : 'KIỆT SỨC') : `${curS}/${maxS}`;
+      if (textRef.current && nextText !== lastText) {
+        lastText = nextText;
+        textRef.current.textContent = nextText;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [language, maxStamina]);
+
+  return (
+    <div className="mt-1 flex items-center gap-1.5">
+      <div
+        className={`flex-1 rounded-full bg-stone-900 border overflow-hidden ${
+          isExhausted ? 'border-rose-400 animate-pulse' : 'border-stone-700/80'
+        } ${isCompactLandscape ? 'h-1.5' : 'h-2'}`}
+      >
+        <div
+          ref={fillRef}
+          className={`h-full ${
+            isExhausted
+              ? 'bg-gradient-to-r from-rose-600 to-orange-400'
+              : 'bg-gradient-to-r from-cyan-500 to-sky-300'
+          }`}
+          style={{ width: '100%' }}
+        />
+      </div>
+      <span
+        ref={textRef}
+        className={`text-[9px] font-mono font-bold shrink-0 ${
+          isExhausted ? 'text-rose-300' : 'text-cyan-300/95'
+        }`}
+      >
+        {isExhausted ? tr(language, 'KIỆT SỨC', 'EXHAUST') : `${Math.round(maxStamina)}/${Math.round(maxStamina)}`}
+      </span>
+    </div>
+  );
+});
+
 export function HUD() {
   const { isTouchDevice, isCompactLandscape } = useMobileEnv();
   const started = useGameStore((s) => s.started);
@@ -2297,11 +2370,16 @@ export function HUD() {
 
   const toggleInventory = useGameStore((s) => s.toggleInventory);
   const toggleForge = useGameStore((s) => s.toggleForge);
+  const dropEquippedWeapon = useGameStore((s) => s.dropEquippedWeapon);
   const togglePause = useGameStore((s) => s.togglePause);
   const selectPerk = useGameStore((s) => s.selectPerk);
   const useNextTacticalItem = useGameStore((s) => s.useNextTacticalItem);
   const useTorch = useGameStore((s) => s.useTorch);
   const healPlayerWithPotion = useGameStore((s) => s.healPlayerWithPotion);
+  const useStaminaItem = useGameStore((s) => s.useStaminaItem);
+  const primaryCurrency = useItemAssetStore((s) => s.primaryCurrency);
+  const staminaCatalog = useItemAssetStore((s) => s.staminaItems);
+  const openInspectCurrency = useItemAssetStore((s) => s.openInspectCurrency);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const cycleGraphicsQualityMode = useGameStore((s) => s.cycleGraphicsQualityMode);
@@ -2340,12 +2418,13 @@ export function HUD() {
     setTimeout(() => setAudioToast(null), 4200);
   };
 
-  const anyAwakenedBoss = bosses.some((b) => b.active && !b.defeated);
   const isRegenArrow = arrowRegenStartedAt !== null && player.arrows < player.maxArrows;
+  const usedBagSlots = getUsedInventorySlots(player);
+  const maxBagSlots = getMaxInventorySlots(player.level);
+  const isBagFull = usedBagSlots >= maxBagSlots;
   const hasActiveTimers =
     started &&
-    (anyAwakenedBoss ||
-      isRegenArrow ||
+    (isRegenArrow ||
       dodgeCooldownUntil > now ||
       bowCooldownUntil > now ||
       weaponArtCooldownUntil > now ||
@@ -2393,6 +2472,31 @@ export function HUD() {
   const isPvp = mode === 'PVP';
   const isMaxPvpLevel = isPvp && player.level >= PVP_MAX_LEVEL;
   const hpPct = Math.max(0, Math.min(100, (player.currentHp / player.maxHp) * 100));
+  const staminaItemTotal = staminaCatalog.reduce((acc, it) => acc + ((player.itemBag ?? {})[it.id] ?? 0), 0);
+  const meleeDurPct =
+    player.equippedMelee.isUnarmed || player.equippedMelee.hasDurability === false
+      ? null
+      : Math.max(
+          0,
+          Math.min(
+            100,
+            ((player.equippedMelee.currentDurability ?? player.equippedMelee.maxDurability ?? 60) /
+              Math.max(1, player.equippedMelee.maxDurability ?? 60)) *
+              100
+          )
+        );
+  const bowDurPct =
+    player.equippedBow.isUnarmed || player.equippedBow.hasDurability === false
+      ? null
+      : Math.max(
+          0,
+          Math.min(
+            100,
+            ((player.equippedBow.currentDurability ?? player.equippedBow.maxDurability ?? 70) /
+              Math.max(1, player.equippedBow.maxDurability ?? 70)) *
+              100
+          )
+        );
   const expPct = isMaxPvpLevel
     ? 100
     : Math.max(0, Math.min(100, (player.exp / player.expToNextLevel) * 100));
@@ -2598,6 +2702,14 @@ export function HUD() {
                   />
                 </div>
 
+                {/* Stamina Bar (60fps DOM-driven directly from gameRefs.staminaState — ZERO HUD re-renders!) */}
+                <HudStaminaBar
+                  isCompactLandscape={isCompactLandscape}
+                  language={language}
+                  isExhausted={Boolean(player.isExhausted)}
+                  maxStamina={player.maxStamina ?? 100}
+                />
+
                 {/* Thin Purple EXP Bar */}
                 <div className="mt-1 flex items-center gap-1.5">
                   <div className="flex-1 h-1.5 rounded-full bg-stone-900 overflow-hidden">
@@ -2641,13 +2753,23 @@ export function HUD() {
             {/* Embers & Quick Combat Stats */}
             {!isCompactLandscape && (
               <div className="mt-2.5 pt-2 border-t border-stone-800/90 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
-                  <Flame className="w-4 h-4 text-orange-400 fill-orange-400/40" />
+                <button
+                  type="button"
+                  onClick={() => openInspectCurrency(primaryCurrency.id)}
+                  title={tr(language, 'Bấm để xem thông số & cốt truyện tiền tệ', 'Click to read currency stats & lore')}
+                  className="pointer-events-auto flex items-center gap-1.5 font-semibold rounded-md px-1.5 py-0.5 -ml-1.5 hover:bg-amber-500/15 active:scale-95 transition cursor-pointer"
+                  style={{ color: primaryCurrency.colorHex || '#facc15' }}
+                >
+                  {primaryCurrency.iconUrl ? (
+                    <img src={primaryCurrency.iconUrl} alt="" className="w-4 h-4 rounded object-contain" />
+                  ) : (
+                    <span className="text-sm leading-none">{primaryCurrency.symbol || '✦'}</span>
+                  )}
                   <span>{player.embers}</span>
-                  <span className="text-stone-400 font-normal text-[11px]">
-                    {getCurrencyLabel(language)}
+                  <span className="text-stone-400 font-normal text-[11px] underline decoration-dotted decoration-stone-600 underline-offset-2">
+                    {language === 'en' ? primaryCurrency.name.en : primaryCurrency.name.vi}
                   </span>
-                </div>
+                </button>
                 <div className="flex items-center gap-3 text-[11px] text-stone-300">
                   <span className="flex items-center gap-1">
                     <Sword className="w-3.5 h-3.5 text-amber-300" />
@@ -3039,8 +3161,12 @@ export function HUD() {
                   className="pointer-events-auto relative p-2 rounded-xl bg-stone-950/80 active:scale-95 border border-amber-500/50 text-amber-200 transition shadow-lg"
                 >
                   <Backpack className="w-4 h-4" />
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-stone-950 text-[9px] font-extrabold flex items-center justify-center">
-                    {player.inventory.length}
+                  <span
+                    className={`absolute -top-1 -right-1 px-1 min-w-[18px] h-4 rounded-full text-[8px] font-extrabold flex items-center justify-center ${
+                      isBagFull ? 'bg-rose-500 text-white' : 'bg-amber-500 text-stone-950'
+                    }`}
+                  >
+                    {usedBagSlots}/{maxBagSlots}
                   </span>
                 </button>
               </>
@@ -3511,14 +3637,39 @@ export function HUD() {
                 <DesktopMeleeLiveOverlay />
                 <Sword className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
                 <span className="text-[8px] xl:text-[9px] text-stone-200 font-semibold truncate w-full text-center mt-0.5 xl:mt-1 relative z-10">
-                  {player.equippedMelee.name.split(' ')[0]}
+                  {player.equippedMelee.isUnarmed
+                    ? tr(language, 'Tay Không', 'Unarmed')
+                    : player.equippedMelee.name.split(' ')[0]}
                   {(player.equippedMelee.upgradeLevel ?? 0) > 0
                     ? ` +${player.equippedMelee.upgradeLevel}`
                     : ''}
                 </span>
+                {meleeDurPct !== null && (
+                  <div className="w-9 xl:w-12 h-1 rounded-full bg-stone-950/90 border border-stone-700 overflow-hidden mt-0.5 relative z-10">
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        meleeDurPct <= 25 ? 'bg-rose-500 animate-pulse' : meleeDurPct <= 50 ? 'bg-amber-400' : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${meleeDurPct}%` }}
+                    />
+                  </div>
+                )}
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
                   LMB
                 </span>
+                {!player.equippedMelee.isUnarmed && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dropEquippedWeapon('MELEE');
+                    }}
+                    title={tr(language, 'Thả vũ khí cận chiến đang cầm [X]', 'Drop held melee weapon [X]')}
+                    className="pointer-events-auto absolute top-0.5 right-0.5 z-20 p-0.5 rounded bg-stone-950/85 hover:bg-rose-600/90 text-stone-400 hover:text-white transition"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
+                  </button>
+                )}
               </div>
 
               {/* Slot 2: Equipped Bow + Arrow Count */}
@@ -3553,9 +3704,30 @@ export function HUD() {
                     style={{ width: `${arrowRegenPct}%` }}
                   />
                 </div>
+                {bowDurPct !== null && (
+                  <div className="absolute bottom-0 inset-x-1 h-[3px] rounded-full bg-stone-950/90 overflow-hidden z-10">
+                    <div
+                      className={`h-full ${bowDurPct <= 25 ? 'bg-rose-500' : 'bg-sky-400'}`}
+                      style={{ width: `${bowDurPct}%` }}
+                    />
+                  </div>
+                )}
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
                   RMB
                 </span>
+                {!player.equippedBow.isUnarmed && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dropEquippedWeapon('BOW');
+                    }}
+                    title={tr(language, 'Thả cung đang cầm', 'Drop held bow')}
+                    className="pointer-events-auto absolute top-0.5 right-0.5 z-20 p-0.5 rounded bg-stone-950/85 hover:bg-rose-600/90 text-stone-400 hover:text-white transition"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
+                  </button>
+                )}
               </div>
 
               {/* Slot 3: Weapon Art [R] */}
@@ -3694,6 +3866,22 @@ export function HUD() {
                 </span>
               </button>
 
+              {/* Slot 6b: Stamina Recovery Item [C] */}
+              <button
+                type="button"
+                onClick={() => useStaminaItem()}
+                className="pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 border-cyan-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95"
+                title={tr(language, 'Dùng Vật Phẩm Hồi Thể Lực [C]', 'Use Stamina Recovery Item [C]')}
+              >
+                <Zap className="w-5 h-5 xl:w-6 xl:h-6 text-cyan-300" />
+                <span className="text-[10px] xl:text-xs font-mono font-bold text-cyan-200 mt-0.5">
+                  x{staminaItemTotal}
+                </span>
+                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-cyan-300">
+                  C
+                </span>
+              </button>
+
               {/* Slot 7: Ancient Forge & Field Shop [B] */}
               <button
                 type="button"
@@ -3740,8 +3928,12 @@ export function HUD() {
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
                   I
                 </span>
-                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 xl:w-5 xl:h-5 rounded-full bg-amber-500 text-stone-950 text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center">
-                  {player.inventory.length}
+                <span
+                  className={`absolute -top-1.5 -right-1.5 px-1.5 min-w-[20px] h-4 xl:h-5 rounded-full text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center ${
+                    isBagFull ? 'bg-rose-500 text-white animate-pulse' : 'bg-amber-500 text-stone-950'
+                  }`}
+                >
+                  {usedBagSlots}/{maxBagSlots}
                 </span>
               </button>
             </div>

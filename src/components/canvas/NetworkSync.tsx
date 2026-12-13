@@ -23,10 +23,6 @@ function buildLocalPlayerPacket(now: number) {
     hp: store.player.currentHp,
     maxHp: store.player.maxHp,
     level: store.player.level,
-    meleeColor: store.player.equippedMelee.colorHex,
-    meleeType: store.player.equippedMelee.type,
-    meleeRarity: store.player.equippedMelee.rarity,
-    bowColor: store.player.equippedBow.colorHex,
     isAttacking: gameRefs.isAttackingLocal,
     usingBow: gameRefs.usingBowLocal,
     isDodging: gameRefs.isDodgingLocal,
@@ -44,6 +40,22 @@ function buildLocalPlayerPacket(now: number) {
     hasWindBuff: now < gameRefs.windBuffUntil || now < gameRefs.windStepUntil,
     torchActive: now < gameRefs.torchUntil,
     inForge: store.forgeOpen || store.pendingPerkChoices.length > 0,
+  };
+}
+
+function buildLocalPlayerMetaPacket() {
+  const store = useGameStore.getState();
+  return {
+    maxHp: store.player.maxHp,
+    level: store.player.level,
+    meleeColor: store.player.equippedMelee.colorHex,
+    meleeType: store.player.equippedMelee.type,
+    meleeRarity: store.player.equippedMelee.rarity,
+    meleeItemDefId: store.player.equippedMelee.itemDefId,
+    meleeModelUrl: store.player.equippedMelee.modelUrl,
+    bowColor: store.player.equippedBow.colorHex,
+    bowItemDefId: store.player.equippedBow.itemDefId,
+    bowModelUrl: store.player.equippedBow.modelUrl,
     damageDealt: gameRefs.matchDamageDealt,
     damageTaken: gameRefs.matchDamageTaken,
     healingDone: gameRefs.matchHealingDone,
@@ -154,6 +166,8 @@ function buildHostWorldSnapshot(includeStaticPayload: boolean): WorldNetSnapshot
  */
 export function NetworkSync() {
   const lastPlayerSyncRef = useRef(0);
+  const lastMetaSyncRef = useRef(0);
+  const lastMetaSigRef = useRef('');
   const lastWorldSyncRef = useRef(0);
   const lastFullSnapshotRef = useRef(0);
   const lastPlayerCountRef = useRef(0);
@@ -217,7 +231,8 @@ export function NetworkSync() {
     ) {
       coopVictorySentResetRef.current = store.resetCounter;
       // Push latest local stats right before recording victory
-      multiplayerClient.sendPlayerState(buildLocalPlayerPacket(now));
+      multiplayerClient.sendPlayerMeta(buildLocalPlayerMetaPacket());
+      multiplayerClient.sendPlayerState(buildLocalPlayerPacket(now), true);
       multiplayerClient.sendCoopVictory();
     }
 
@@ -233,7 +248,18 @@ export function NetworkSync() {
       store.respawnLocalCoopPlayer();
     }
 
-    // Adaptive Player State Sync: ~13.3Hz (75ms) when moving/fighting, ~3.3Hz (300ms) when idle
+    // Low-frequency PLAYER_META sync (weapons, modelUrls, match stats): only on change or every 3s!
+    if (now - lastMetaSyncRef.current >= 500) {
+      const metaPkt = buildLocalPlayerMetaPacket();
+      const metaSig = `${metaPkt.level}|${metaPkt.maxHp}|${metaPkt.meleeColor}|${metaPkt.meleeType}|${metaPkt.meleeItemDefId ?? ''}|${metaPkt.meleeModelUrl ?? ''}|${metaPkt.bowColor}|${metaPkt.bowItemDefId ?? ''}|${metaPkt.bowModelUrl ?? ''}|${metaPkt.damageDealt}|${metaPkt.deaths}`;
+      if (metaSig !== lastMetaSigRef.current || now - lastMetaSyncRef.current >= 3000) {
+        lastMetaSigRef.current = metaSig;
+        lastMetaSyncRef.current = now;
+        multiplayerClient.sendPlayerMeta(metaPkt);
+      }
+    }
+
+    // Adaptive Player State Sync: ~13.3Hz (75ms) when moving/fighting, ~2.5Hz (400ms) when idle
     // + Stop Redundancy: guarantees 2 consecutive zero-velocity packets on sudden stop!
     const elapsedPlayer = now - lastPlayerSyncRef.current;
     if (elapsedPlayer >= 75) {
@@ -247,7 +273,7 @@ export function NetworkSync() {
 
       const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0}`;
       const forceStopPush = stopRedundancyRef.current > 0;
-      if (forceStopPush || sig !== lastPlayerSigRef.current || elapsedPlayer >= 300) {
+      if (forceStopPush || sig !== lastPlayerSigRef.current || elapsedPlayer >= 400) {
         if (forceStopPush) stopRedundancyRef.current -= 1;
         lastPlayerSigRef.current = sig;
         lastPlayerSyncRef.current = now;
@@ -302,7 +328,22 @@ export function NetworkSync() {
         runSyncTick();
       }
     }, 100);
-    return () => clearInterval(id);
+
+    // Notify server immediately on tab close / pagehide so teammates see disconnect/leave instantly
+    const handlePageExit = () => {
+      const s = useGameStore.getState();
+      if ((s.mode === 'COOP' || s.mode === 'PVP') && s.roomCode) {
+        multiplayerClient.leaveRoom();
+      }
+    };
+    window.addEventListener('pagehide', handlePageExit);
+    window.addEventListener('beforeunload', handlePageExit);
+
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('pagehide', handlePageExit);
+      window.removeEventListener('beforeunload', handlePageExit);
+    };
   }, []);
 
   useFrame(() => {

@@ -210,6 +210,7 @@ export class CrossfadeAnimator {
 export type CreatureClipState =
   | 'IDLE'
   | 'WALK'
+  | 'SWIM'
   | 'CHASE'
   | 'TELEGRAPH'
   | 'ATTACK'
@@ -222,6 +223,7 @@ export type CreatureClipState =
 export interface CreatureClipBindings {
   idleClip?: string;
   walkClip?: string;
+  swimClip?: string;
   chaseClip?: string;
   telegraphClip?: string;
   attackClip?: string;
@@ -289,6 +291,7 @@ export class EmbeddedGlbAnimator {
     const firstClip = clips[0]?.name;
     const idle = resolve(bindings?.idleClip, ['idle', 'stand', 'breath']) || firstClip;
     const walk = resolve(bindings?.walkClip, ['walk', 'move', 'run']) || idle;
+    const swim = resolve(bindings?.swimClip, ['swim', 'paddle', 'glide', 'float']) || walk;
     const chase = resolve(bindings?.chaseClip, ['run', 'chase', 'gallop', 'sprint', 'walk']) || walk;
     const attack = resolve(bindings?.attackClip, ['attack', 'bite', 'slash', 'hit', 'strike']) || chase;
     const telegraph = resolve(bindings?.telegraphClip, ['telegraph', 'windup', 'roar', 'howl']) || attack;
@@ -300,6 +303,7 @@ export class EmbeddedGlbAnimator {
 
     this.stateToClipName.IDLE = idle;
     this.stateToClipName.WALK = walk;
+    this.stateToClipName.SWIM = swim;
     this.stateToClipName.CHASE = chase;
     this.stateToClipName.TELEGRAPH = telegraph;
     this.stateToClipName.ATTACK = attack;

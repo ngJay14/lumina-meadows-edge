@@ -7,8 +7,9 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { BossSkill } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
 import { gameRefs, getNearestLivingPlayer, triggerCameraShake } from '../../store/gameRefs';
-import { useResolvedAssetScene } from '../../store/useAssetStore';
+import { useResolvedAssetGltf } from '../../store/useAssetStore';
 import { useCreatureAssetStore } from '../../store/useCreatureAssetStore';
+import { AmbientVfxRig } from '../canvas/AmbientVfxRig';
 import { getLiveSkills, useSkillCatalogStore } from '../../store/useSkillCatalogStore';
 import { multiplayerClient } from '../../net/multiplayerClient';
 import { isPointInSpecificBossArena, SHRINE_CENTER, SHRINE_RADIUS } from '../../data/worldLayout';
@@ -66,13 +67,14 @@ function loadCustomBossGltf(url: string): Promise<{ scene: THREE.Object3D; clips
 }
 
 const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
-  const defaultScene = useResolvedAssetScene('boss_guardian');
+  const { scene: defaultScene, animations: defaultBossClips } = useResolvedAssetGltf('boss_guardian');
   const bossCreatureId = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.creatureId);
   const bossModelUrlProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.modelUrl);
   const bossScaleProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.scale);
   const bossTintProp = useGameStore((s) => s.bosses.find((b) => b.id === bossId)?.tintHex);
+  const resolvedBossCreatureId = bossCreatureId || 'builtin_forest_guardian';
   const bossCreatureDef = useCreatureAssetStore((s) =>
-    bossCreatureId ? s.byId[bossCreatureId] : undefined
+    resolvedBossCreatureId ? s.byId[resolvedBossCreatureId] : undefined
   );
   const liveSkillsVersion = useSkillCatalogStore((s) => s.version);
   const skillDefsMap = useMemo(
@@ -109,12 +111,9 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
     };
   }, [resolvedCustomUrl]);
 
-  const scene =
-    customBossLoaded && customBossLoaded.url === resolvedCustomUrl
-      ? customBossLoaded.scene
-      : defaultScene;
-  const embeddedBossClips =
-    customBossLoaded && customBossLoaded.url === resolvedCustomUrl ? customBossLoaded.clips : [];
+  const useCustomBoss = Boolean(customBossLoaded && customBossLoaded.url === resolvedCustomUrl);
+  const scene = useCustomBoss ? customBossLoaded!.scene : defaultScene;
+  const embeddedBossClips = useCustomBoss ? customBossLoaded!.clips : defaultBossClips;
   const hasEmbeddedBossClips = embeddedBossClips.length > 0;
   const customTintHex = bossCreatureDef ? bossCreatureDef.transform.tintHex || '' : bossTintProp || '';
   const customScale = bossCreatureDef
@@ -964,6 +963,10 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
             <primitive object={clonedScene} />
           </group>
         </group>
+
+        {bossCreatureDef?.vfx?.ambientVfx && bossCreatureDef.vfx.ambientVfx.preset !== 'NONE' && (
+          <AmbientVfxRig vfx={bossCreatureDef.vfx.ambientVfx} scale={customScale} />
+        )}
       </group>
 
       {bossActive && activeTelegraph && (

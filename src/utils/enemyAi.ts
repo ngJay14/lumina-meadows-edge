@@ -16,6 +16,13 @@ import {
 } from '../data/worldLayout';
 import { gameRefs, getNearestLivingPlayer } from '../store/gameRefs';
 import { getLiveCreatureAssetById } from '../store/useCreatureAssetStore';
+import {
+  constrainLiveCreatureToHabitat,
+  getCachedWorldBridges,
+  sampleLiveWaterAt,
+  sampleLiveWaterBodyAt,
+} from '../data/worldRegionsStore';
+import { isPointOnBridge } from '../../shared/worldRegions.mjs';
 import { GameStoreState } from '../store/useGameStore';
 import { multiplayerClient } from '../net/multiplayerClient';
 
@@ -53,6 +60,10 @@ export interface EnemyAiRuntime {
   attackHitDone: boolean;
   movingSpeed: number;
   fogOutsideSec: number;
+  provokedUntil: number;
+  provokedByPlayerId: string | null;
+  isSwimming: boolean;
+  elevationY: number;
 }
 
 export function getOrCreateEnemyRuntime(enemy: EnemyEntity): EnemyAiRuntime {
@@ -69,11 +80,60 @@ export function getOrCreateEnemyRuntime(enemy: EnemyEntity): EnemyAiRuntime {
       attackHitDone: false,
       movingSpeed: 0,
       fogOutsideSec: 0,
+      provokedUntil: 0,
+      provokedByPlayerId: null,
+      isSwimming: false,
+      elevationY: 0,
     };
     gameRefs.enemyAiRuntime.set(enemy.id, rt);
   }
   gameRefs.enemyPositions.set(enemy.id, rt.pos);
   return rt;
+}
+
+/**
+ * Immediately provokes an enemy (and optionally nearby pack allies within callForHelpRadius)
+ * so monsters hit from outside their aggro radius immediately detect and chase the attacker.
+ */
+export function provokeEnemyRuntime(
+  enemy: EnemyEntity,
+  now: number,
+  attackerId?: string | null,
+  allEnemies?: EnemyEntity[]
+): void {
+  const rt = getOrCreateEnemyRuntime(enemy);
+  rt.provokedUntil = Math.max(rt.provokedUntil, now + 12000);
+  rt.provokedByPlayerId = attackerId || 'LOCAL';
+  if (rt.aiState === 'PATROL') {
+    rt.aiState = 'CHASE';
+    rt.stateTimer = 0;
+  }
+
+  // Optional pack call-for-help propagation from creature definition
+  const def = enemy.creatureId ? getLiveCreatureAssetById(enemy.creatureId) : undefined;
+  const helpRadius = def?.ai?.callForHelpRadius ?? 0;
+  if (helpRadius > 0 && Array.isArray(allEnemies) && allEnemies.length > 1) {
+    const rSq = helpRadius * helpRadius;
+    for (let i = 0; i < allEnemies.length; i++) {
+      const ally = allEnemies[i];
+      if (ally.id === enemy.id || ally.state === 'DEAD') continue;
+      if (enemy.regionId && ally.regionId && ally.regionId !== enemy.regionId) continue;
+      const allyPos = gameRefs.enemyPositions.get(ally.id);
+      const ax = allyPos ? allyPos.x : ally.position[0];
+      const az = allyPos ? allyPos.z : ally.position[2];
+      const dx = ax - rt.pos.x;
+      const dz = az - rt.pos.z;
+      if (dx * dx + dz * dz <= rSq) {
+        const allyRt = getOrCreateEnemyRuntime(ally);
+        allyRt.provokedUntil = Math.max(allyRt.provokedUntil, now + 9000);
+        allyRt.provokedByPlayerId = attackerId || 'LOCAL';
+        if (allyRt.aiState === 'PATROL') {
+          allyRt.aiState = 'CHASE';
+          allyRt.stateTimer = 0;
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -92,6 +152,10 @@ export function stepHostEnemyAi(
   const rt = getOrCreateEnemyRuntime(enemy);
   const tpl = ENEMY_TEMPLATES[enemy.kind];
   const pos = rt.pos;
+  const prevX = pos.x;
+  const prevZ = pos.z;
+  const creatureDef = enemy.creatureId ? getLiveCreatureAssetById(enemy.creatureId) : undefined;
+  const habitat = creatureDef?.ai?.habitat ?? enemy.habitat ?? 'LAND';
 
   if (enemy.state === 'DEAD') {
     if (enemy.respawnAt && now >= enemy.respawnAt) {
@@ -202,9 +266,11 @@ export function stepHostEnemyAi(
   const toPlayerZ = nearest.z - pos.z;
   const distToPlayer = hasVisibleTarget ? Math.max(0.001, nearest.dist) : 999;
 
+  const isProvoked = now < rt.provokedUntil;
+
   // Open World Mobile Optimization: hibernate wild mobs ONLY when physically > 54m from ALL players
   // (ignoring bush stealth / smoke clouds so nearby monsters keep patrolling smoothly when you hide!)
-  if (!enemy.isMinion && rt.aiState !== 'HURT') {
+  if (!enemy.isMinion && rt.aiState !== 'HURT' && !isProvoked) {
     const rawNearest = hasVisibleTarget
       ? nearest
       : getNearestLivingPlayer(pos.x, pos.z, store.gameOver || store.isSpectating, {
@@ -227,11 +293,16 @@ export function stepHostEnemyAi(
   let accelLambda = 11;
 
   const aggroRange = enemy.aggroRange ?? tpl.aggroRange;
-  const attackRange = enemy.attackRange ?? tpl.attackRange;
+  const targetOnBridge =
+    hasVisibleTarget && sampleLiveWaterAt(nearest.x, nearest.z).onBridge;
+  const bridgeReachBonus =
+    targetOnBridge && (habitat === 'WATER' || rt.isSwimming) ? 0.85 : 0;
+  const attackRange = (enemy.attackRange ?? tpl.attackRange) + bridgeReachBonus;
   const leashRange = enemy.leashRange ?? aggroRange * 1.9;
+  const effectiveLeash = isProvoked ? Math.max(leashRange, 44) : leashRange;
   switch (rt.aiState) {
     case 'PATROL': {
-      if (hasVisibleTarget && (distToPlayer < aggroRange || enemy.isMinion)) {
+      if (hasVisibleTarget && (distToPlayer < aggroRange || enemy.isMinion || isProvoked)) {
         rt.aiState = 'CHASE';
         rt.stateTimer = 0;
         break;
@@ -240,13 +311,23 @@ export function stepHostEnemyAi(
       const pdz = rt.patrolTarget.z - pos.z;
       const pDist = Math.hypot(pdx, pdz);
       if (pDist < 0.6 || rt.stateTimer > 4.2) {
-        const angle = Math.random() * Math.PI * 2;
-        const r = 1.5 + Math.random() * 2.8;
-        rt.patrolTarget.set(
-          enemy.spawnPos[0] + Math.cos(angle) * r,
-          0,
-          enemy.spawnPos[2] + Math.sin(angle) * r
-        );
+        let pickedX = enemy.spawnPos[0];
+        let pickedZ = enemy.spawnPos[2];
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const angle = Math.random() * Math.PI * 2;
+          const r = 1.5 + Math.random() * (habitat === 'WATER' ? 4.2 : 2.8);
+          const cx = enemy.spawnPos[0] + Math.cos(angle) * r;
+          const cz = enemy.spawnPos[2] + Math.sin(angle) * r;
+          const wb = sampleLiveWaterBodyAt(cx, cz);
+          if (habitat === 'WATER') {
+            if (!wb.inWater || isPointOnBridge(cx, cz, getCachedWorldBridges(), 1.25)) continue;
+          }
+          if (habitat === 'LAND' && wb.inWater) continue;
+          pickedX = cx;
+          pickedZ = cz;
+          break;
+        }
+        rt.patrolTarget.set(pickedX, 0, pickedZ);
         rt.stateTimer = 0;
       } else {
         const moveSpeed = tpl.speed * 0.45;
@@ -258,9 +339,10 @@ export function stepHostEnemyAi(
     }
 
     case 'CHASE': {
-      if (!hasVisibleTarget || (!enemy.isMinion && distToPlayer > leashRange)) {
+      if (!hasVisibleTarget || (!enemy.isMinion && distToPlayer > effectiveLeash)) {
         rt.aiState = 'PATROL';
         rt.stateTimer = 0;
+        rt.provokedUntil = 0;
         const angle = Math.random() * Math.PI * 2;
         const r = 1.8 + Math.random() * 2.8;
         rt.patrolTarget.set(
@@ -336,12 +418,13 @@ export function stepHostEnemyAi(
         rt.attackHitDone = false;
 
         if (enemy.kind === 'WISP') {
-          const boltSpeed = 12.5;
+          const boltSpeed = creatureDef?.skills?.projectileSpeed ?? 12.5;
+          const boltColor = creatureDef?.skills?.projectileColor || '#00d2d3';
           const nightDmgMult = gameRefs.isNight ? 1.25 : 1.0;
           const bolt = {
             owner: 'ENEMY' as const,
             kind: 'WISP_BOLT' as const,
-            position: [pos.x, 1.15, pos.z] as [number, number, number],
+            position: [pos.x, targetOnBridge ? 1.35 : 1.15, pos.z] as [number, number, number],
             velocity: [rt.attackDir.x * boltSpeed, 0, rt.attackDir.z * boltSpeed] as [
               number,
               number,
@@ -349,7 +432,7 @@ export function stepHostEnemyAi(
             ],
             damage: Math.round(enemy.attack * nightDmgMult),
             radius: 0.45,
-            color: '#00d2d3',
+            color: boltColor,
             maxLifeMs: 2200,
           };
           store.spawnProjectile(bolt);
@@ -380,9 +463,9 @@ export function stepHostEnemyAi(
         targetVx = rt.attackDir.x * lungeSpeed;
         targetVz = rt.attackDir.z * lungeSpeed;
 
-        // Generous lunge hit check so dashing mobs reliably connect with both Host & Guests
-        const triggerDist = isSlime ? 1.85 : 2.05;
-        const aoeRadius = isSlime ? 2.2 : 2.45;
+        // Generous lunge hit check so dashing mobs (and aquatic mobs attacking players on bridges) reliably connect
+        const triggerDist = (isSlime ? 1.85 : 2.05) + bridgeReachBonus;
+        const aoeRadius = (isSlime ? 2.2 : 2.45) + bridgeReachBonus;
         const attackDur = isSlime ? 0.28 : 0.32;
 
         if (!rt.attackHitDone && distToPlayer < triggerDist) {
@@ -576,6 +659,42 @@ export function stepHostEnemyAi(
       pos.x = minionArenaCenter[0] + (sdx / sDist) * maxInR;
       pos.z = minionArenaCenter[1] + (sdz / sDist) * maxInR;
     }
+  }
+
+  // Enforce creature habitat rules (LAND blocked from water, WATER locked in rivers/lakes & blocked from bridges, AMPHIBIOUS swims in water)
+  if (!enemy.isMinion) {
+    const habRes = constrainLiveCreatureToHabitat(pos.x, pos.z, prevX, prevZ, habitat);
+    pos.x = habRes.x;
+    pos.z = habRes.z;
+    if (habRes.clamped) {
+      const nx = habRes.normalX ?? 0;
+      const nz = habRes.normalZ ?? 0;
+      const nLenSq = nx * nx + nz * nz;
+      if (nLenSq > 0.01) {
+        // Cancel ONLY the outward velocity component so aquatic/land mobs slide smoothly along shorelines & bridge edges (zero jitter!)
+        const vn = rt.vel.x * nx + rt.vel.y * nz;
+        if (vn < 0) {
+          rt.vel.x -= vn * nx;
+          rt.vel.y -= vn * nz;
+        }
+        const kbCur = gameRefs.enemyKnockbacks.get(enemy.id);
+        if (kbCur) {
+          const kbn = kbCur.x * nx + kbCur.z * nz;
+          if (kbn < 0) {
+            kbCur.x -= kbn * nx;
+            kbCur.z -= kbn * nz;
+          }
+        }
+      } else {
+        rt.vel.set(0, 0);
+      }
+      rt.movingSpeed = Math.hypot(rt.vel.x, rt.vel.y);
+    }
+    rt.isSwimming = habRes.isSwimming;
+    rt.elevationY = habRes.elevationY;
+  } else {
+    rt.isSwimming = false;
+    rt.elevationY = 0;
   }
 
   gameRefs.enemyYaws.set(enemy.id, rt.yaw);

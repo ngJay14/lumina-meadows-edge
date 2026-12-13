@@ -1,9 +1,10 @@
-import { memo, useRef } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import { RoomPlayerMeta } from '../../types/game';
+import { Rarity, RoomPlayerMeta, WeaponType } from '../../types/game';
 import { useGameStore } from '../../store/useGameStore';
+import { getLiveItemAssetById, useItemAssetStore } from '../../store/useItemAssetStore';
 import { gameRefs } from '../../store/gameRefs';
 import { canObserverSeeTarget } from '../../data/worldLayout';
 import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
@@ -39,8 +40,14 @@ const RemoteWarden = memo(function RemoteWarden({
   const downedBadgeRef = useRef<HTMLDivElement>(null);
   const attackCycleRef = useRef(0);
   const dodgeCycleRef = useRef(0);
+  const bowDrawRef = useRef(0);
   const surfaceOffsetYRef = useRef(0);
   const netVelRef = useRef(new THREE.Vector2(0, 0));
+  const lastSurfaceSampleRef = useRef({ x: NaN, z: NaN, isSwimming: false, elevationY: 0 });
+  const [torchLightMounted, setTorchLightMounted] = useState(false);
+  const torchMountedRef = useRef(false);
+  const [plateMounted, setPlateMounted] = useState(false);
+  const plateMountedRef = useRef(false);
 
   // Cached DOM state refs to avoid 60Hz unnecessary style/text DOM mutations per player
   const lastCanSeeRef = useRef<boolean | null>(null);
@@ -64,10 +71,45 @@ const RemoteWarden = memo(function RemoteWarden({
   });
 
   const rpInitial = gameRefs.remotePlayers.get(meta.id);
-  const meleeColor = rpInitial?.meleeColor ?? '#bdc3c7';
-  const meleeType = rpInitial?.meleeType ?? 'SWORD';
-  const meleeRarity = rpInitial?.meleeRarity ?? 'COMMON';
-  const bowColor = rpInitial?.bowColor ?? '#a0522d';
+  const itemCatalogVersion = useItemAssetStore((s) => s.version);
+  const [weaponVisual, setWeaponVisual] = useState<{
+    meleeColor: string;
+    meleeType: WeaponType;
+    meleeRarity: Rarity;
+    meleeItemDefId?: string;
+    meleeModelUrl?: string;
+    bowColor: string;
+    bowItemDefId?: string;
+    bowModelUrl?: string;
+  }>(() => ({
+    meleeColor: rpInitial?.meleeColor ?? '#bdc3c7',
+    meleeType: rpInitial?.meleeType ?? 'SWORD',
+    meleeRarity: rpInitial?.meleeRarity ?? 'COMMON',
+    meleeItemDefId: rpInitial?.meleeItemDefId,
+    meleeModelUrl: rpInitial?.meleeModelUrl,
+    bowColor: rpInitial?.bowColor ?? '#a0522d',
+    bowItemDefId: rpInitial?.bowItemDefId,
+    bowModelUrl: rpInitial?.bowModelUrl,
+  }));
+  const lastWeaponRef = useRef({
+    meleeColor: weaponVisual.meleeColor,
+    meleeType: weaponVisual.meleeType,
+    meleeRarity: weaponVisual.meleeRarity,
+    meleeItemDefId: weaponVisual.meleeItemDefId,
+    meleeModelUrl: weaponVisual.meleeModelUrl,
+    bowColor: weaponVisual.bowColor,
+    bowItemDefId: weaponVisual.bowItemDefId,
+    bowModelUrl: weaponVisual.bowModelUrl,
+  });
+
+  const remoteMeleeDef = useMemo(
+    () => (weaponVisual.meleeItemDefId ? getLiveItemAssetById(weaponVisual.meleeItemDefId) : undefined),
+    [weaponVisual.meleeItemDefId, itemCatalogVersion]
+  );
+  const remoteBowDef = useMemo(
+    () => (weaponVisual.bowItemDefId ? getLiveItemAssetById(weaponVisual.bowItemDefId) : undefined),
+    [weaponVisual.bowItemDefId, itemCatalogVersion]
+  );
 
   useFrame((_, rawDelta) => {
     const store = useGameStore.getState();
@@ -80,6 +122,37 @@ const RemoteWarden = memo(function RemoteWarden({
     }
     const rp = gameRefs.remotePlayers.get(meta.id);
     if (!rp || !groupRef.current) return;
+
+    const lw = lastWeaponRef.current;
+    if (
+      rp.meleeColor !== lw.meleeColor ||
+      rp.meleeType !== lw.meleeType ||
+      rp.meleeRarity !== lw.meleeRarity ||
+      rp.meleeItemDefId !== lw.meleeItemDefId ||
+      rp.meleeModelUrl !== lw.meleeModelUrl ||
+      rp.bowColor !== lw.bowColor ||
+      rp.bowItemDefId !== lw.bowItemDefId ||
+      rp.bowModelUrl !== lw.bowModelUrl
+    ) {
+      lw.meleeColor = rp.meleeColor;
+      lw.meleeType = rp.meleeType;
+      lw.meleeRarity = rp.meleeRarity;
+      lw.meleeItemDefId = rp.meleeItemDefId;
+      lw.meleeModelUrl = rp.meleeModelUrl;
+      lw.bowColor = rp.bowColor;
+      lw.bowItemDefId = rp.bowItemDefId;
+      lw.bowModelUrl = rp.bowModelUrl;
+      setWeaponVisual({
+        meleeColor: rp.meleeColor,
+        meleeType: rp.meleeType,
+        meleeRarity: rp.meleeRarity,
+        meleeItemDefId: rp.meleeItemDefId,
+        meleeModelUrl: rp.meleeModelUrl,
+        bowColor: rp.bowColor,
+        bowItemDefId: rp.bowItemDefId,
+        bowModelUrl: rp.bowModelUrl,
+      });
+    }
 
     const dt = Math.min(rawDelta, 0.1);
     const now = performance.now();
@@ -177,31 +250,50 @@ const RemoteWarden = memo(function RemoteWarden({
         Boolean(rp.inStealth)
       );
     const canSee = (!isPvp || !isDead) && inVisionRange && canSeeBush;
-
-    const remoteSurface = !isPvp ? evaluateLiveWorldSurface(rp.currentPos.x, rp.currentPos.z) : null;
-    const remoteSwimming = Boolean(remoteSurface?.isSwimming) && !isDead && !isDowned;
-    const targetRemoteOffsetY = remoteSwimming ? -0.58 : (remoteSurface?.elevationY ?? 0);
-    surfaceOffsetYRef.current = THREE.MathUtils.damp(
-      surfaceOffsetYRef.current,
-      targetRemoteOffsetY,
-      (remoteSurface?.elevationY ?? 0) > 0.001 ? 28 : 16,
-      dt
-    );
-
     groupRef.current.visible = canSee;
-    groupRef.current.position.set(
-      rp.currentPos.x,
-      rp.currentPos.y - (isDowned ? 1.18 : 0.86) + surfaceOffsetYRef.current,
-      rp.currentPos.z
-    );
-    slerpYaw(groupRef.current.quaternion, rp.currentYaw, 16, dt);
 
     const desiredPlateDisplay = canSee ? 'flex' : 'none';
     if (nameplateRef.current && nameplateRef.current.style.display !== desiredPlateDisplay) {
       lastCanSeeRef.current = canSee;
       nameplateRef.current.style.display = desiredPlateDisplay;
     }
+    if (canSee !== plateMountedRef.current) {
+      plateMountedRef.current = canSee;
+      setPlateMounted(canSee);
+    }
     if (!canSee) return;
+
+    // Sample terrain/water surface ONLY when visible and moved > 0.15m (zero per-frame river loops!)
+    let remoteSwimming = false;
+    let remoteElevY = 0;
+    if (!isPvp) {
+      const ss = lastSurfaceSampleRef.current;
+      const sdx = rp.currentPos.x - ss.x;
+      const sdz = rp.currentPos.z - ss.z;
+      if (Number.isNaN(ss.x) || sdx * sdx + sdz * sdz > 0.0225) {
+        const remoteSurface = evaluateLiveWorldSurface(rp.currentPos.x, rp.currentPos.z);
+        ss.x = rp.currentPos.x;
+        ss.z = rp.currentPos.z;
+        ss.isSwimming = Boolean(remoteSurface?.isSwimming);
+        ss.elevationY = remoteSurface?.elevationY ?? 0;
+      }
+      remoteSwimming = ss.isSwimming && !isDead && !isDowned;
+      remoteElevY = ss.elevationY;
+    }
+    const targetRemoteOffsetY = remoteSwimming ? -0.58 : remoteElevY;
+    surfaceOffsetYRef.current = THREE.MathUtils.damp(
+      surfaceOffsetYRef.current,
+      targetRemoteOffsetY,
+      remoteElevY > 0.001 ? 28 : 16,
+      dt
+    );
+
+    groupRef.current.position.set(
+      rp.currentPos.x,
+      rp.currentPos.y - (isDowned ? 1.18 : 0.86) + surfaceOffsetYRef.current,
+      rp.currentPos.z
+    );
+    slerpYaw(groupRef.current.quaternion, rp.currentYaw, 16, dt);
 
     const velSpeed = Math.hypot(netVel.x, netVel.y);
     const corrSpeed =
@@ -220,6 +312,12 @@ const RemoteWarden = memo(function RemoteWarden({
       dodgeCycleRef.current = 0;
     }
 
+    if (rp.usingBow) {
+      bowDrawRef.current = Math.min(1, bowDrawRef.current + dt / 0.26);
+    } else {
+      bowDrawRef.current = 0;
+    }
+
     const animIn = animInputRef.current;
     animIn.state = isDead
       ? 'DEAD'
@@ -234,6 +332,8 @@ const RemoteWarden = memo(function RemoteWarden({
     animIn.attackProgress = attackCycleRef.current;
     animIn.comboStep = rp.comboStep;
     animIn.usingBow = rp.usingBow;
+    animIn.bowDrawProgress = bowDrawRef.current;
+    animIn.bowReleaseProgress = 0;
     animIn.dodgeProgress = dodgeCycleRef.current;
     animIn.hurtFlash = rp.hurtFlash;
     animIn.isStealthed = Boolean(rp.inStealth) && !rp.stealthBroken;
@@ -243,16 +343,19 @@ const RemoteWarden = memo(function RemoteWarden({
     animIn.torchActive = rp.torchActive && !isDead;
     animIn.torchStrength = rp.torchActive ? 1 : 0;
 
+    const wantTorchLight = canSee && rp.torchActive && !isDead && distToObs <= 34;
+    if (wantTorchLight !== torchMountedRef.current) {
+      torchMountedRef.current = wantTorchLight;
+      setTorchLightMounted(wantTorchLight);
+    }
     if (torchLightRef.current) {
-      const showTorchLight = canSee && rp.torchActive && !isDead && distToObs <= 34;
       const nextIntensity = THREE.MathUtils.damp(
         torchLightRef.current.intensity,
-        showTorchLight ? 54 : 0,
+        wantTorchLight ? 54 : 0,
         10,
         dt
       );
       torchLightRef.current.intensity = nextIntensity;
-      // Disable pointLight when off so Three.js excludes it from every fragment shader loop!
       torchLightRef.current.visible = nextIntensity > 0.15;
     }
 
@@ -312,26 +415,34 @@ const RemoteWarden = memo(function RemoteWarden({
 
   return (
     <group ref={groupRef}>
-      <pointLight
-        ref={torchLightRef}
-        visible={false}
-        position={[0, 2.7, 0]}
-        color="#ff9b3d"
-        intensity={0}
-        distance={22}
-        decay={1.28}
-      />
+      {torchLightMounted && (
+        <pointLight
+          ref={torchLightRef}
+          position={[0, 2.7, 0]}
+          color="#ff9b3d"
+          intensity={54}
+          distance={22}
+          decay={1.28}
+        />
+      )}
       <WardenModel
         cloakColor={meta.cloakColor}
-        meleeColor={meleeColor}
-        meleeType={meleeType}
-        meleeRarity={meleeRarity}
-        bowColor={bowColor}
+        meleeColor={weaponVisual.meleeColor}
+        meleeType={weaponVisual.meleeType}
+        meleeRarity={weaponVisual.meleeRarity}
+        meleeModelUrl={weaponVisual.meleeModelUrl || remoteMeleeDef?.modelUrl || remoteMeleeDef?.defaultModelPath || null}
+        meleeScale={remoteMeleeDef?.transform?.defaultScale ?? 1.0}
+        meleeAmbientVfx={remoteMeleeDef?.ambientVfx ?? null}
+        bowColor={weaponVisual.bowColor}
+        bowModelUrl={weaponVisual.bowModelUrl || remoteBowDef?.modelUrl || remoteBowDef?.defaultModelPath || null}
+        bowScale={remoteBowDef?.transform?.defaultScale ?? 1.0}
+        bowAmbientVfx={remoteBowDef?.ambientVfx ?? null}
         castShadows={!IS_MOBILE_TOUCH}
         animInputRef={animInputRef}
       />
 
-      <Html position={[0, IS_MOBILE_TOUCH ? 2.72 : 2.52, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
+      {plateMounted && (
+        <Html position={[0, IS_MOBILE_TOUCH ? 2.72 : 2.52, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
         <div
           ref={nameplateRef}
           className={`flex flex-col items-center gap-0.5 select-none -translate-y-1/2 ${
@@ -388,6 +499,7 @@ const RemoteWarden = memo(function RemoteWarden({
           </div>
         </div>
       </Html>
+      )}
     </group>
   );
 }, (prev, next) =>

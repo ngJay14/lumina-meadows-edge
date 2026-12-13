@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import * as THREE from 'three';
+import { resolveLiveDryShoreLootPosition } from '../data/worldRegionsStore';
 import {
   AirdropChestEntity,
   BearTrapEntity,
@@ -40,19 +41,37 @@ import {
   ZoneId,
 } from '../types/game';
 import {
-  createLegendaryDrop,
+  computeSingleLevelEnhanceDelta,
+  createEmptyBowFallback,
+  createUnarmedMeleeFallback,
+  ensureWeaponDurability,
+  getEffectiveWeaponCritBonus,
   getEffectiveWeaponDamageBonus,
-  rollAirdropWeaponDrop,
-  rollMobWeaponDrop,
+  getEffectiveWeaponMaxDurability,
+  getForgeStoneCost,
+  getForgeSuccessRate,
+  getForgeUpgradeCost,
+  getWeaponBaseDamage,
   STARTER_BOW,
   STARTER_MELEE,
   WEAPON_POOL,
   withLiveWeaponConfig,
 } from '../data/weapons';
-import { getLiveGameConfig } from '../data/gameConfig';
+import { GameBalanceConfig, getLiveGameConfig, subscribeGameConfig } from '../data/gameConfig';
 import { getLiveCreatureAssetById } from './useCreatureAssetStore';
 import {
-  FORGE_UPGRADE_COSTS,
+  buildWeaponDataFromItemDef,
+  getLiveItemAssetById,
+  getLiveItemCatalog,
+  getLivePrimaryCurrency,
+  rollCatalogWeaponDrop,
+} from './useItemAssetStore';
+import { applyStaminaRestore } from '../../shared/staminaEngine.mjs';
+import type { NearbyShopStationInfo, StationServiceKind } from '../data/dynamicMapAssets';
+import {
+  getActivePlayerWeaponArt,
+  getScaledDodgeCooldownMs,
+  getScaledWeaponArtCooldownMs,
   MAX_TORCHES,
   PERK_CATALOG,
   PERK_LEVEL_MILESTONES,
@@ -119,6 +138,7 @@ import {
   spawnPooledSlash,
 } from './vfxPool';
 import { soundEngine } from '../utils/audio';
+import { provokeEnemyRuntime } from '../utils/enemyAi';
 import { multiplayerClient } from '../net/multiplayerClient';
 import {
   cycleGraphicsQuality,
@@ -172,7 +192,11 @@ function pushImmediatePlayerState(state: GameStoreState): void {
     meleeColor: state.player.equippedMelee.colorHex,
     meleeType: state.player.equippedMelee.type,
     meleeRarity: state.player.equippedMelee.rarity,
+    meleeItemDefId: state.player.equippedMelee.itemDefId,
+    meleeModelUrl: state.player.equippedMelee.modelUrl,
     bowColor: state.player.equippedBow.colorHex,
+    bowItemDefId: state.player.equippedBow.itemDefId,
+    bowModelUrl: state.player.equippedBow.modelUrl,
     isAttacking: gameRefs.isAttackingLocal,
     usingBow: gameRefs.usingBowLocal,
     isDodging: gameRefs.isDodgingLocal,
@@ -222,10 +246,100 @@ export function calcExpToNextLevel(level: number): number {
   return Math.floor(100 * Math.pow(level, 1.5));
 }
 
+export function getEffectiveMaxStamina(
+  level: number,
+  cfg: GameBalanceConfig = getLiveGameConfig()
+): number {
+  const lvDelta = Math.max(0, Math.round(level || 1) - 1);
+  return Math.max(20, Math.round(cfg.stamina.maxStamina + lvDelta * cfg.stamina.maxStaminaPerLevel));
+}
+
+export function getMaxInventorySlots(
+  level: number,
+  cfg: GameBalanceConfig = getLiveGameConfig()
+): number {
+  const lvDelta = Math.max(0, Math.round(level || 1) - 1);
+  const raw = cfg.inventory.baseSlots + lvDelta * cfg.inventory.slotsPerLevel;
+  return Math.max(4, Math.min(cfg.inventory.maxSlotsCap, Math.round(raw)));
+}
+
+export function getUsedInventorySlots(player: Pick<PlayerStats, 'inventory' | 'potions' | 'torches' | 'tacticalItems' | 'itemBag'>): number {
+  let slots = player.inventory.length;
+  if (player.potions > 0) slots += 1;
+  if (player.torches > 0) slots += 1;
+  if (player.tacticalItems.some((t) => t === 'SMOKE_BOMB')) slots += 1;
+  if (player.tacticalItems.some((t) => t === 'BEAR_TRAP')) slots += 1;
+  const bag = player.itemBag ?? {};
+  const keys = Object.keys(bag);
+  for (let i = 0; i < keys.length; i++) {
+    if ((bag[keys[i]] ?? 0) > 0) slots += 1;
+  }
+  return slots;
+}
+
+export function canPlayerFitDroppedItem(
+  player: Pick<PlayerStats, 'level' | 'inventory' | 'potions' | 'torches' | 'tacticalItems' | 'itemBag'>,
+  item: Pick<DroppedItem, 'type' | 'itemId'>
+): boolean {
+  if (item.type === 'EMBER' || item.type === 'CURRENCY') return true;
+  const maxSlots = getMaxInventorySlots(player.level);
+  const usedSlots = getUsedInventorySlots(player);
+  if (item.type === 'POTION') {
+    return player.potions > 0 || usedSlots < maxSlots;
+  }
+  if (item.type === 'MANA_STONE' || item.type === 'ITEM') {
+    const def = getLiveItemAssetById(item.itemId);
+    if (def?.itemType === 'AMMO') return true;
+    if (def?.itemType === 'TORCH') {
+      return player.torches > 0 || usedSlots < maxSlots;
+    }
+    const key = item.itemId || 'mana_stone_fragment';
+    const existingQty = (player.itemBag ?? {})[key] ?? 0;
+    return existingQty > 0 || usedSlots < maxSlots;
+  }
+  if (item.type === 'WEAPON') {
+    return usedSlots < maxSlots;
+  }
+  return usedSlots < maxSlots;
+}
+
+function computeLivePlayerBaseStats(
+  level: number,
+  perks: PerkId[],
+  cfg: GameBalanceConfig = getLiveGameConfig()
+) {
+  const pCfg = cfg.player;
+  const lvDelta = Math.max(0, Math.round(level || 1) - 1);
+  const hasLightArmor = perks.includes('LIGHT_ARMOR');
+  const preArmorMaxHp = pCfg.baseMaxHp + lvDelta * 20;
+  const maxHp = hasLightArmor
+    ? preArmorMaxHp + Math.max(15, Math.round(preArmorMaxHp * 0.15))
+    : preArmorMaxHp;
+  const baseAttack = pCfg.baseAttack + lvDelta * 4;
+  const defense = pCfg.baseDefense + lvDelta * 1 + (hasLightArmor ? 3 : 0);
+  const maxStamina = getEffectiveMaxStamina(level, cfg);
+  return {
+    maxHp,
+    maxStamina,
+    baseAttack,
+    defense,
+    moveSpeed: pCfg.baseMoveSpeed,
+    critChance: pCfg.baseCritChance,
+    critMultiplier: pCfg.baseCritMultiplier,
+  };
+}
+
 function createInitialPlayerStats(): PlayerStats {
-  const pCfg = getLiveGameConfig().player;
+  const cfg = getLiveGameConfig();
+  const pCfg = cfg.player;
+  const maxStam = getEffectiveMaxStamina(1, cfg);
   const starterMelee = withLiveWeaponConfig(STARTER_MELEE);
   const starterBow = withLiveWeaponConfig(STARTER_BOW);
+  gameRefs.staminaState.current = maxStam;
+  gameRefs.staminaState.max = maxStam;
+  gameRefs.staminaState.isExhausted = false;
+  gameRefs.staminaState.exhaustedUntil = 0;
+  gameRefs.staminaState.isSprinting = false;
   return {
     level: 1,
     exp: 0,
@@ -238,6 +352,9 @@ function createInitialPlayerStats(): PlayerStats {
     critChance: pCfg.baseCritChance,
     critMultiplier: pCfg.baseCritMultiplier,
     embers: 0,
+    stamina: maxStam,
+    maxStamina: maxStam,
+    isExhausted: false,
     potions: 2,
     arrows: 15,
     maxArrows: 15,
@@ -247,6 +364,11 @@ function createInitialPlayerStats(): PlayerStats {
     equippedBow: starterBow,
     inventory: [starterMelee, starterBow],
     tacticalItems: [],
+    itemBag: {
+      item_stamina_tonic: 2,
+      item_whetstone: 1,
+      item_enhance_stone_common: 2,
+    },
     perks: [],
   };
 }
@@ -277,6 +399,28 @@ function sanitizeSavedWeapon(raw: unknown, fallback: WeaponData): WeaponData {
     baseDamageBonus: Number.isFinite(Number(r.baseDamageBonus))
       ? Number(r.baseDamageBonus)
       : fallback.baseDamageBonus,
+    baseCritChanceBonus: Number.isFinite(Number(r.baseCritChanceBonus))
+      ? Number(r.baseCritChanceBonus)
+      : fallback.baseCritChanceBonus,
+    baseMaxDurability: Number.isFinite(Number(r.baseMaxDurability))
+      ? Number(r.baseMaxDurability)
+      : fallback.baseMaxDurability,
+    enhanceBonusAtk: Number.isFinite(Number(r.enhanceBonusAtk))
+      ? Number(r.enhanceBonusAtk)
+      : fallback.enhanceBonusAtk,
+    enhanceBonusCrit: Number.isFinite(Number(r.enhanceBonusCrit))
+      ? Number(r.enhanceBonusCrit)
+      : fallback.enhanceBonusCrit,
+    enhanceBonusDurability: Number.isFinite(Number(r.enhanceBonusDurability))
+      ? Number(r.enhanceBonusDurability)
+      : fallback.enhanceBonusDurability,
+    itemDefId: typeof r.itemDefId === 'string' && r.itemDefId ? r.itemDefId : fallback.itemDefId,
+    modelUrl: typeof r.modelUrl === 'string' && r.modelUrl ? r.modelUrl : fallback.modelUrl,
+    iconUrl: typeof r.iconUrl === 'string' ? r.iconUrl : fallback.iconUrl,
+    hasDurability: typeof r.hasDurability === 'boolean' ? r.hasDurability : fallback.hasDurability,
+    currentDurability: Number.isFinite(Number(r.currentDurability)) ? Number(r.currentDurability) : fallback.currentDurability,
+    maxDurability: Number.isFinite(Number(r.maxDurability)) ? Number(r.maxDurability) : fallback.maxDurability,
+    durabilityLossPerHit: Number.isFinite(Number(r.durabilityLossPerHit)) ? Number(r.durabilityLossPerHit) : fallback.durabilityLossPerHit,
   };
 }
 
@@ -483,6 +627,16 @@ export interface MultiplayerPatch {
   difficultyConfig?: DifficultyConfig;
 }
 
+export interface RoomToast {
+  id: string;
+  kind: 'DISCONNECT' | 'LEAVE' | 'JOIN' | 'SELF_DISCONNECT';
+  title: string;
+  subtitle?: string;
+  cloakColor?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface GameStoreState {
   // Dynamic Map Generation state
   mapSeed: number;
@@ -558,6 +712,7 @@ export interface GameStoreState {
   publicRooms: PublicRoomInfo[];
   roomError: string | null;
   roomNotice: string | null;
+  roomToasts: RoomToast[];
   chatMessages: ChatMessage[];
   coopRespawnAt: number | null;
   localInActiveBossFight: boolean;
@@ -627,6 +782,8 @@ export interface GameStoreState {
   leaveCoopRoom: () => void;
   respawnLocalCoopPlayer: () => void;
   addChatMessage: (msg: ChatMessage) => void;
+  pushRoomToast: (toast: Omit<RoomToast, 'id' | 'createdAt' | 'expiresAt'> & { durationMs?: number }) => void;
+  dismissRoomToast: (id: string) => void;
   setLocalInActiveBossFight: (inFight: boolean) => void;
   applyWorldSnapshot: (snapshot: WorldNetSnapshot) => void;
   applyInitialServerSim: (initialSim: Record<string, unknown>) => void;
@@ -689,7 +846,16 @@ export interface GameStoreState {
   resetGameLocalOnly: () => void;
   continueAfterVictory: () => void;
   toggleInventory: (open?: boolean) => void;
-  toggleForge: (open?: boolean) => void;
+  toggleForge: (open?: boolean, station?: NearbyShopStationInfo | null) => void;
+  forgeStationServices: StationServiceKind[];
+  forgeStationTitle: { vi: string; en: string } | null;
+  syncStaminaHud: (stamina: number, maxStamina: number, isExhausted: boolean) => void;
+  useStaminaItem: (itemId?: string) => boolean;
+  degradeEquippedWeapon: (slot: 'MELEE' | 'BOW', hits?: number) => void;
+  repairWeaponWithItem: (weaponId: string, repairItemId: string) => boolean;
+  exchangeManaStone: (itemId: string, qty?: number) => boolean;
+  exchangeAllManaStones: () => boolean;
+  buyStoreItem: (itemId: string) => boolean;
   togglePause: (open?: boolean) => void;
   quitToMainMenu: () => void;
   toggleMute: () => void;
@@ -731,7 +897,8 @@ export interface GameStoreState {
   openStarterChest: () => void;
 
   // Forge Altar, Tactical Shop, Perks, Status Effects & Co-op Revive
-  upgradeEquippedWeapon: (slot: 'MELEE' | 'BOW') => boolean;
+  upgradeWeaponById: (weaponId: string, stoneItemId?: string) => { ok: boolean; succeeded: boolean; downgraded?: boolean; reason?: string };
+  upgradeEquippedWeapon: (slot: 'MELEE' | 'BOW', stoneItemId?: string) => boolean;
   buyShopPotion: () => boolean;
   buyShopArrows: () => boolean;
   buyShopTorch: () => boolean;
@@ -780,6 +947,8 @@ export interface GameStoreState {
   regenArrow: () => void;
   gainExp: (amount: number) => void;
   equipWeapon: (weaponId: string) => void;
+  dropWeapon: (weaponId: string) => boolean;
+  dropEquippedWeapon: (slot?: 'MELEE' | 'BOW') => boolean;
 
   // Enemies & Boss
   damageEnemy: (
@@ -799,6 +968,7 @@ export interface GameStoreState {
   updateEnemyState: (enemyId: string, state: EnemyState, pos?: [number, number, number]) => void;
   respawnEnemy: (enemyId: string) => void;
   syncEnemiesToTotalPlayerLevel: () => void;
+  syncLiveGameConfig: (cfg?: GameBalanceConfig) => void;
   killEnemyByFog: (enemyId: string) => void;
   activateBoss: (bossId?: string) => void;
   updateBossTelemetry: (patch: Partial<BossEntity>, bossId?: string) => void;
@@ -824,9 +994,9 @@ export interface GameStoreState {
   removeProjectile: (id: string) => void;
 
   // Loot
-  spawnMobLoot: (pos: [number, number, number]) => void;
-  spawnBossLoot: (pos: [number, number, number]) => void;
-  pickupItem: (itemId: string) => void;
+  spawnMobLoot: (pos: [number, number, number], creatureId?: string, enemyKind?: EnemyKind) => void;
+  spawnBossLoot: (pos: [number, number, number], creatureId?: string) => void;
+  pickupItem: (itemId: string) => boolean;
 
   // VFX helpers
   addFloatingDamage: (item: Omit<FloatingDamage, 'id' | 'createdAt'>) => void;
@@ -854,6 +1024,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   victoryDismissed: false,
   inventoryOpen: false,
   forgeOpen: false,
+  forgeStationServices: ['SHOP', 'EXCHANGE', 'FORGE'] as StationServiceKind[],
+  forgeStationTitle: null as { vi: string; en: string } | null,
   pauseOpen: false,
   portalModalOpen: false,
   muted: false,
@@ -908,6 +1080,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   publicRooms: [],
   roomError: null,
   roomNotice: null,
+  roomToasts: [],
   chatMessages: [],
   coopRespawnAt: null,
   localInActiveBossFight: false,
@@ -1220,6 +1393,28 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       if (s.chatMessages.some((m) => m.id === msg.id)) return s;
       return { chatMessages: [...s.chatMessages.slice(-39), msg] };
     }),
+
+  pushRoomToast: (toast) =>
+    set((s) => {
+      const now = Date.now();
+      const durationMs = toast.durationMs ?? 5500;
+      const entry: RoomToast = {
+        id: `rtoast-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: toast.kind,
+        title: toast.title,
+        subtitle: toast.subtitle,
+        cloakColor: toast.cloakColor,
+        createdAt: now,
+        expiresAt: now + durationMs,
+      };
+      const alive = s.roomToasts.filter((t) => t.expiresAt > now);
+      return { roomToasts: [...alive.slice(-3), entry] };
+    }),
+
+  dismissRoomToast: (id) =>
+    set((s) => ({
+      roomToasts: s.roomToasts.filter((t) => t.id !== id),
+    })),
 
   setLocalInActiveBossFight: (inFight) => {
     if (get().localInActiveBossFight !== inFight) {
@@ -2155,6 +2350,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           ? prev.hurtFlashUntil
           : 0;
 
+        const sameTelegraphPos =
+          prev.telegraphPos &&
+          Math.abs(prev.telegraphPos[0] - tpx) <= 0.01 &&
+          Math.abs(prev.telegraphPos[2] - tpz) <= 0.01;
+        const sameTelegraphTargets =
+          mireTargets.length === 0 && (prev.telegraphTargets?.length ?? 0) === 0;
+
         return {
           ...prev,
           id: bid,
@@ -2166,8 +2368,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           position: [Number(row[1]), 0, Number(row[2])],
           state: (defeated ? 'DEAD' : active ? 'CHASE' : 'IDLE') as EnemyState,
           currentSkill: skill,
-          telegraphPos: [tpx, 0.14, tpz],
-          telegraphTargets: mireTargets,
+          telegraphPos: sameTelegraphPos ? prev.telegraphPos : [tpx, 0.14, tpz],
+          telegraphTargets: sameTelegraphTargets ? prev.telegraphTargets : mireTargets,
           telegraphRadius: tpr,
           hurtFlashUntil: nextBossHurtUntil,
         };
@@ -2948,7 +3150,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     pushImmediatePlayerState(get());
   },
 
-  toggleForge: (open) => {
+  toggleForge: (open, station) => {
     const s = get();
     const next = open !== undefined ? open : !s.forgeOpen;
 
@@ -2967,11 +3169,400 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (next) gameRefs.aimPreview.active = false;
     set({
       forgeOpen: next,
+      forgeStationServices: next
+        ? (station?.services && station.services.length > 0 ? station.services : ['SHOP', 'EXCHANGE', 'FORGE'])
+        : s.forgeStationServices,
+      forgeStationTitle: next
+        ? (station ? { vi: station.nameVi, en: station.nameEn } : null)
+        : s.forgeStationTitle,
       inventoryOpen: next ? false : s.inventoryOpen,
       pauseOpen: next ? false : s.pauseOpen,
       portalModalOpen: next ? false : s.portalModalOpen,
     });
     pushImmediatePlayerState(get());
+  },
+
+  syncStaminaHud: (stamina, maxStamina, isExhausted) => {
+    const nextMax = Math.round(maxStamina);
+    const curPlayer = get().player;
+    // Only commit to Zustand on discrete changes (exhausted state or maxStamina change).
+    // Continuous stamina bar fill is driven at 60fps directly from gameRefs.staminaState (zero React re-renders!).
+    if (curPlayer.maxStamina === nextMax && curPlayer.isExhausted === isExhausted) {
+      return;
+    }
+    const nextStam = Math.round(stamina);
+    set((s) => ({
+      player: {
+        ...s.player,
+        stamina: nextStam,
+        maxStamina: nextMax,
+        isExhausted,
+      },
+    }));
+  },
+
+  useStaminaItem: (explicitItemId) => {
+    const s = get();
+    if (s.gameOver || s.isSpectating) return false;
+    const bag = s.player.itemBag ?? {};
+    const catalog = getLiveItemCatalog();
+    let targetId = explicitItemId;
+    if (!targetId) {
+      const owned = catalog.staminaItems.find((it) => (bag[it.id] ?? 0) > 0);
+      targetId = owned?.id;
+    }
+    if (!targetId || (bag[targetId] ?? 0) <= 0) {
+      s.showEventBanner(
+        s.language === 'en'
+          ? 'No Stamina recovery item in bag!'
+          : 'Không có vật phẩm hồi Thể Lực trong túi!',
+        1800
+      );
+      return false;
+    }
+    const def = getLiveItemAssetById(targetId);
+    const now = performance.now();
+    const gain = applyStaminaRestore(
+      gameRefs.staminaState,
+      {
+        flat: def?.stats?.staminaRestoreFlat ?? 45,
+        pct: def?.stats?.staminaRestorePct ?? 0,
+        regenBuffMult: def?.stats?.staminaRegenBuffMult ?? 1.3,
+        regenBuffSec: def?.stats?.staminaRegenBuffSec ?? 8,
+        clearsExhausted: def?.stats?.clearsExhausted ?? false,
+      },
+      now
+    );
+    soundEngine.playPickup(false);
+    const p = gameRefs.playerPosition;
+    s.addFloatingDamage({
+      text: `+${gain} ${s.language === 'en' ? 'STA' : 'TL'}`,
+      position: [p.x, p.y + 1.6, p.z],
+      color: '#38bdf8',
+      isHeal: true,
+    });
+    const nextBag = { ...bag };
+    nextBag[targetId] = Math.max(0, (nextBag[targetId] ?? 0) - 1);
+    if (nextBag[targetId] === 0) delete nextBag[targetId];
+    set((st) => ({
+      player: {
+        ...st.player,
+        stamina: Math.round(gameRefs.staminaState.current),
+        maxStamina: Math.round(gameRefs.staminaState.max),
+        isExhausted: gameRefs.staminaState.isExhausted,
+        itemBag: nextBag,
+      },
+    }));
+    return true;
+  },
+
+  degradeEquippedWeapon: (slot, hits = 1) => {
+    const s = get();
+    const dCfg = getLiveGameConfig().durability;
+    if (!dCfg.enabled) return;
+    const w = slot === 'BOW' ? s.player.equippedBow : s.player.equippedMelee;
+    if (!w || w.isUnarmed || w.hasDurability === false) return;
+    const ensured = ensureWeaponDurability(w);
+    const maxDur = ensured.maxDurability ?? 60;
+    const prevDur = ensured.currentDurability ?? maxDur;
+    const loss = Math.max(0, (ensured.durabilityLossPerHit ?? dCfg.defaultLossPerHit) * hits);
+    if (loss <= 0) return;
+    const nextDur = Math.max(0, prevDur - loss);
+
+    if (nextDur <= 0) {
+      soundEngine.playPlayerHurt();
+      const remainingInv = s.player.inventory.filter((it) => it.id !== w.id);
+      const isBow = slot === 'BOW';
+      const replacement = remainingInv
+        .filter((it) => (isBow ? it.type === 'BOW' : it.type !== 'BOW'))
+        .sort((a, b) => b.damageBonus - a.damageBonus)[0];
+      const nextEquipped = replacement ?? (isBow ? createEmptyBowFallback() : createUnarmedMeleeFallback());
+
+      const brokenName = w.name;
+      s.showEventBanner(
+        s.language === 'en'
+          ? `💔 ${brokenName} shattered! ${replacement ? `Auto-equipped ${replacement.name}.` : isBow ? 'No bow left.' : 'Switched to Unarmed Fists.'}`
+          : `💔 ${brokenName} đã vỡ nát! ${replacement ? `Tự trang bị ${replacement.name}.` : isBow ? 'Hết cung dự phòng.' : 'Chuyển sang đánh Tay Không.'}`,
+        4200
+      );
+
+      set((st) => ({
+        player: {
+          ...st.player,
+          inventory: remainingInv,
+          equippedBow: isBow ? nextEquipped : st.player.equippedBow,
+          equippedMelee: !isBow ? nextEquipped : st.player.equippedMelee,
+        },
+      }));
+      return;
+    }
+
+    const warnThreshold = Math.ceil((maxDur * dCfg.lowDurabilityWarnPct) / 100);
+    if (prevDur > warnThreshold && nextDur <= warnThreshold) {
+      s.showEventBanner(
+        s.language === 'en'
+          ? `⚠️ ${w.name} durability is low (${nextDur}/${maxDur})! Repair it soon.`
+          : `⚠️ Độ bền ${w.name} sắp hết (${nextDur}/${maxDur})! Hãy dùng Đá Mài để sửa.`,
+        3000
+      );
+    }
+
+    const updatedW: WeaponData = { ...ensured, currentDurability: nextDur };
+    set((st) => ({
+      player: {
+        ...st.player,
+        equippedMelee: slot === 'MELEE' ? updatedW : st.player.equippedMelee,
+        equippedBow: slot === 'BOW' ? updatedW : st.player.equippedBow,
+        inventory: st.player.inventory.map((it) => (it.id === w.id ? updatedW : it)),
+      },
+    }));
+  },
+
+  repairWeaponWithItem: (weaponId, repairItemId) => {
+    const s = get();
+    const canRepairHere =
+      s.forgeOpen &&
+      (s.forgeStationServices.includes('FORGE') || s.forgeStationServices.includes('REPAIR'));
+    if (!canRepairHere) {
+      s.showEventBanner(
+        s.language === 'en'
+          ? '🔧 Visit a Forge / Repair Station to repair weapon durability!'
+          : '🔧 Hãy đến Bàn Rèn hoặc Trạm Sửa Độ Bền để sửa vũ khí!',
+        2600
+      );
+      return false;
+    }
+    const bag = s.player.itemBag ?? {};
+    if ((bag[repairItemId] ?? 0) <= 0) return false;
+    const repairDef = getLiveItemAssetById(repairItemId);
+    const target = s.player.inventory.find((w) => w.id === weaponId);
+    if (!target || target.isUnarmed || target.hasDurability === false) return false;
+    const ensured = ensureWeaponDurability(target);
+    const maxDur = ensured.maxDurability ?? 60;
+    const curDur = ensured.currentDurability ?? maxDur;
+    if (curDur >= maxDur) return false;
+
+    const flat = repairDef?.stats?.repairFlat ?? 40;
+    const pct = repairDef?.stats?.repairPct ?? 0;
+    const restored = Math.max(1, Math.round(flat + maxDur * pct));
+    const nextDur = Math.min(maxDur, curDur + restored);
+    const updatedW: WeaponData = { ...ensured, currentDurability: nextDur };
+
+    const nextBag = { ...bag };
+    nextBag[repairItemId] = Math.max(0, (nextBag[repairItemId] ?? 0) - 1);
+    if (nextBag[repairItemId] === 0) delete nextBag[repairItemId];
+
+    soundEngine.playPickup(true);
+    s.showEventBanner(
+      s.language === 'en'
+        ? `🔧 Repaired ${target.name} (+${nextDur - curDur} durability → ${nextDur}/${maxDur})`
+        : `🔧 Đã sửa ${target.name} (+${nextDur - curDur} độ bền → ${nextDur}/${maxDur})`,
+      2600
+    );
+
+    set((st) => ({
+      player: {
+        ...st.player,
+        itemBag: nextBag,
+        inventory: st.player.inventory.map((w) => (w.id === weaponId ? updatedW : w)),
+        equippedMelee: st.player.equippedMelee.id === weaponId ? updatedW : st.player.equippedMelee,
+        equippedBow: st.player.equippedBow.id === weaponId ? updatedW : st.player.equippedBow,
+      },
+    }));
+    return true;
+  },
+
+  exchangeManaStone: (itemId, qty) => {
+    const s = get();
+    const bag = s.player.itemBag ?? {};
+    const owned = bag[itemId] ?? 0;
+    if (owned <= 0) return false;
+    const def = getLiveItemAssetById(itemId);
+    if (!def || def.itemType !== 'MANA_STONE') return false;
+    const count = Math.max(1, Math.min(owned, qty ?? owned));
+    const rate = Math.max(1, def.stats.exchangeValue ?? def.sellPrice ?? 10);
+    const totalGain = count * rate;
+    const nextBag = { ...bag };
+    nextBag[itemId] = owned - count;
+    if (nextBag[itemId] <= 0) delete nextBag[itemId];
+
+    const cur = getLivePrimaryCurrency();
+    const curName = s.language === 'en' ? cur.name.en : cur.name.vi;
+    soundEngine.playPickup(true);
+    s.showEventBanner(
+      s.language === 'en'
+        ? `✦ Exchanged ${count}× ${def.name.en} → +${totalGain} ${curName}`
+        : `✦ Đã đổi ${count}× ${def.name.vi} → +${totalGain} ${curName}`,
+      2600
+    );
+    set((st) => ({
+      player: {
+        ...st.player,
+        embers: st.player.embers + totalGain,
+        itemBag: nextBag,
+      },
+    }));
+    return true;
+  },
+
+  exchangeAllManaStones: () => {
+    const s = get();
+    const bag = s.player.itemBag ?? {};
+    const manaStones = getLiveItemCatalog().manaStones;
+    let totalGain = 0;
+    let totalCount = 0;
+    const nextBag = { ...bag };
+    for (const ms of manaStones) {
+      const owned = nextBag[ms.id] ?? 0;
+      if (owned <= 0) continue;
+      const rate = Math.max(1, ms.stats.exchangeValue ?? ms.sellPrice ?? 10);
+      totalGain += owned * rate;
+      totalCount += owned;
+      delete nextBag[ms.id];
+    }
+    if (totalCount <= 0) return false;
+    const cur = getLivePrimaryCurrency();
+    const curName = s.language === 'en' ? cur.name.en : cur.name.vi;
+    soundEngine.playPickup(true);
+    s.showEventBanner(
+      s.language === 'en'
+        ? `✦ Exchanged ${totalCount} Mana Stones → +${totalGain} ${curName}!`
+        : `✦ Đã đổi toàn bộ ${totalCount} Ma Thạch → +${totalGain} ${curName}!`,
+      3000
+    );
+    set((st) => ({
+      player: {
+        ...st.player,
+        embers: st.player.embers + totalGain,
+        itemBag: nextBag,
+      },
+    }));
+    return true;
+  },
+
+  buyStoreItem: (itemId) => {
+    const s = get();
+    const def = getLiveItemAssetById(itemId);
+    if (!def || !def.shopEnabled) return false;
+    const price = Math.max(0, def.buyPrice ?? 0);
+    if (s.player.embers < price) return false;
+
+    const maxSlots = getMaxInventorySlots(s.player.level);
+    const usedSlots = getUsedInventorySlots(s.player);
+    const notifyFullBag = () => {
+      s.showEventBanner(
+        s.language === 'en'
+          ? `🎒 Inventory full (${usedSlots}/${maxSlots})! Drop a weapon [X] or in Bag [I] to buy.`
+          : `🎒 Túi đồ đã đầy (${usedSlots}/${maxSlots})! Hãy thả bớt vũ khí [X] hoặc trong Túi [I] để mua.`,
+        2600
+      );
+    };
+
+    if (def.itemType === 'CONSUMABLE_HP') {
+      if (s.player.potions <= 0 && usedSlots >= maxSlots) {
+        notifyFullBag();
+        return false;
+      }
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, potions: st.player.potions + 1 },
+      }));
+      return true;
+    }
+    if (def.itemType === 'TORCH') {
+      if (s.player.torches >= s.player.maxTorches) return false;
+      if (s.player.torches <= 0 && usedSlots >= maxSlots) {
+        notifyFullBag();
+        return false;
+      }
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, torches: Math.min(st.player.maxTorches, st.player.torches + 1) },
+      }));
+      return true;
+    }
+    if (def.itemType === 'AMMO') {
+      if (s.player.arrows >= s.player.maxArrows) return false;
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, arrows: st.player.maxArrows },
+      }));
+      return true;
+    }
+    if (def.itemType === 'TACTICAL') {
+      if (s.player.tacticalItems.length >= 2) return false;
+      const kind = def.stats.tacticalKind === 'BEAR_TRAP' ? 'BEAR_TRAP' : 'SMOKE_BOMB';
+      const hasKind = s.player.tacticalItems.includes(kind);
+      if (!hasKind && usedSlots >= maxSlots) {
+        notifyFullBag();
+        return false;
+      }
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, tacticalItems: [...st.player.tacticalItems, kind] },
+      }));
+      return true;
+    }
+    if (def.itemType === 'WEAPON') {
+      if (usedSlots >= maxSlots) {
+        notifyFullBag();
+        return false;
+      }
+      const wType = def.weaponClass === 'BOW' ? 'BOW' : def.weaponClass === 'GREATSWORD' ? 'GREATSWORD' : 'SWORD';
+      const maxDur = def.stats.maxDurability ?? 80;
+      const baseDmg = def.stats.damageBonus ?? 10;
+      const baseCrit = def.stats.critChanceBonus ?? 0;
+      const newW: WeaponData = ensureWeaponDurability({
+        id: `${def.id}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        itemDefId: def.id,
+        name: s.language === 'en' ? def.name.en : def.name.vi,
+        type: wType,
+        rarity: def.rarity,
+        damageBonus: baseDmg,
+        baseDamageBonus: baseDmg,
+        attackSpeedMultiplier: def.stats.attackSpeedMultiplier ?? 1.0,
+        critChanceBonus: baseCrit,
+        baseCritChanceBonus: baseCrit,
+        range: def.stats.range ?? (wType === 'BOW' ? 14 : 2.2),
+        colorHex: def.colorHex || '#f59e0b',
+        modelUrl: def.modelUrl || undefined,
+        iconUrl: def.iconUrl ?? null,
+        hasDurability: def.stats.hasDurability !== false,
+        currentDurability: maxDur,
+        maxDurability: maxDur,
+        baseMaxDurability: maxDur,
+        durabilityLossPerHit: def.stats.durabilityLossPerHit ?? 1,
+        staminaCostSkill: def.stats.staminaCostSkill ?? 30,
+      });
+      const isBow = newW.type === 'BOW';
+      const curEq = isBow ? s.player.equippedBow : s.player.equippedMelee;
+      const autoEquip = Boolean(curEq.isUnarmed || newW.damageBonus > curEq.damageBonus);
+      soundEngine.playPickup(true);
+      set((st) => ({
+        player: {
+          ...st.player,
+          embers: st.player.embers - price,
+          inventory: [...st.player.inventory, newW],
+          equippedBow: isBow && autoEquip ? newW : st.player.equippedBow,
+          equippedMelee: !isBow && autoEquip ? newW : st.player.equippedMelee,
+        },
+      }));
+      return true;
+    }
+
+    // CONSUMABLE_STAMINA, REPAIR_ITEM, ENHANCE_STONE, etc. -> itemBag
+    const existingQty = (s.player.itemBag ?? {})[def.id] ?? 0;
+    if (existingQty <= 0 && usedSlots >= maxSlots) {
+      notifyFullBag();
+      return false;
+    }
+    const bag = { ...(s.player.itemBag ?? {}) };
+    bag[def.id] = existingQty + 1;
+    soundEngine.playPickup(false);
+    set((st) => ({
+      player: { ...st.player, embers: st.player.embers - price, itemBag: bag },
+    }));
+    return true;
   },
 
   togglePause: (open) => {
@@ -3341,27 +3932,32 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     );
 
     const defaults = createInitialPlayerStats();
-    const equippedMelee = sanitizeSavedWeapon(save.equippedMelee, defaults.equippedMelee);
-    const equippedBow = sanitizeSavedWeapon(save.equippedBow, defaults.equippedBow);
+    const equippedMelee = withLiveWeaponConfig(sanitizeSavedWeapon(save.equippedMelee, defaults.equippedMelee));
+    const equippedBow = withLiveWeaponConfig(sanitizeSavedWeapon(save.equippedBow, defaults.equippedBow));
     const rawInv = Array.isArray(save.inventory) ? save.inventory : [];
     const restoredInv: WeaponData[] = rawInv
-      .map((item, i) => sanitizeSavedWeapon(item, i === 0 ? equippedMelee : equippedBow))
+      .map((item, i) => withLiveWeaponConfig(sanitizeSavedWeapon(item, i === 0 ? equippedMelee : equippedBow)))
       .slice(0, 32);
     if (!restoredInv.some((w) => w.id === equippedMelee.id)) restoredInv.unshift(equippedMelee);
     if (!restoredInv.some((w) => w.id === equippedBow.id)) restoredInv.push(equippedBow);
 
     const restoredLevel = Math.max(1, Math.min(99, Math.round(Number(save.level) || 1)));
-    const restoredMaxHp = Math.max(80, Math.round(Number(save.maxHp) || defaults.maxHp));
-    const restoredHp = Math.max(
-      1,
-      Math.min(restoredMaxHp, Math.round(Number(save.currentHp) || restoredMaxHp))
-    );
     const validTacticals = (Array.isArray(save.tacticalItems) ? save.tacticalItems : []).filter(
       (t): t is TacticalItemKind => t === 'SMOKE_BOMB' || t === 'BEAR_TRAP'
     );
-    const validPerks = (Array.isArray(save.perks) ? save.perks : []).filter(
-      (p): p is PerkId => p in PERK_CATALOG
+    const validPerks = Array.from(
+      new Set(
+        (Array.isArray(save.perks) ? save.perks : []).filter((p): p is PerkId =>
+          PERK_CATALOG.some((entry) => entry.id === p)
+        )
+      )
     );
+    const liveStats = computeLivePlayerBaseStats(restoredLevel, validPerks);
+    const savedMaxHp = Math.max(1, Math.round(Number(save.maxHp) || liveStats.maxHp));
+    const savedHp = Math.max(1, Math.round(Number(save.currentHp) || savedMaxHp));
+    const hpRatio = Math.max(0, Math.min(1, savedHp / savedMaxHp));
+    const restoredMaxHp = liveStats.maxHp;
+    const restoredHp = Math.max(1, Math.min(restoredMaxHp, Math.round(restoredMaxHp * hpRatio)));
     const defeatedSet = new Set(Array.isArray(save.defeatedBossIds) ? save.defeatedBossIds : []);
     const unlockedSet = new Set([
       ...(Array.isArray(save.unlockedPortals) ? save.unlockedPortals : []),
@@ -3405,24 +4001,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           expToNextLevel: calcExpToNextLevel(restoredLevel),
           maxHp: restoredMaxHp,
           currentHp: restoredHp,
-          baseAttack: Math.max(10, Math.round(Number(save.baseAttack) || defaults.baseAttack)),
-          defense: Math.max(0, Math.round(Number(save.defense) || defaults.defense)),
-          moveSpeed: Number.isFinite(Number(save.moveSpeed))
-            ? Number(save.moveSpeed)
-            : defaults.moveSpeed,
-          critChance: Number.isFinite(Number(save.critChance))
-            ? Number(save.critChance)
-            : defaults.critChance,
-          critMultiplier: Number.isFinite(Number(save.critMultiplier))
-            ? Number(save.critMultiplier)
-            : defaults.critMultiplier,
+          baseAttack: liveStats.baseAttack,
+          defense: liveStats.defense,
+          moveSpeed: liveStats.moveSpeed,
+          critChance: liveStats.critChance,
+          critMultiplier: liveStats.critMultiplier,
           embers: Math.max(0, Math.round(Number(save.embers) || 0)),
           potions: Math.max(0, Math.round(Number(save.potions) || 0)),
           arrows: Math.max(0, Math.round(Number(save.arrows) || 0)),
           maxArrows: Math.max(10, Math.round(Number(save.maxArrows) || defaults.maxArrows)),
           torches: Math.max(0, Math.min(MAX_TORCHES, Math.round(Number(save.torches) || 0))),
           tacticalItems: validTacticals.slice(0, 2),
-          perks: Array.from(new Set(validPerks)),
+          perks: validPerks,
           equippedMelee,
           equippedBow,
           inventory: restoredInv,
@@ -3451,27 +4041,38 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     let restoredLevel = get().player.level;
 
     if (savedPlayer) {
-      const equippedMelee = sanitizeSavedWeapon(savedPlayer.equippedMelee, defaults.equippedMelee);
-      const equippedBow = sanitizeSavedWeapon(savedPlayer.equippedBow, defaults.equippedBow);
+      const equippedMelee = withLiveWeaponConfig(
+        sanitizeSavedWeapon(savedPlayer.equippedMelee, defaults.equippedMelee)
+      );
+      const equippedBow = withLiveWeaponConfig(
+        sanitizeSavedWeapon(savedPlayer.equippedBow, defaults.equippedBow)
+      );
       const rawInv = Array.isArray(savedPlayer.inventory) ? savedPlayer.inventory : [];
       const restoredInv: WeaponData[] = rawInv
-        .map((item, i) => sanitizeSavedWeapon(item, i === 0 ? equippedMelee : equippedBow))
+        .map((item, i) =>
+          withLiveWeaponConfig(sanitizeSavedWeapon(item, i === 0 ? equippedMelee : equippedBow))
+        )
         .slice(0, 32);
       if (!restoredInv.some((w) => w.id === equippedMelee.id)) restoredInv.unshift(equippedMelee);
       if (!restoredInv.some((w) => w.id === equippedBow.id)) restoredInv.push(equippedBow);
 
       restoredLevel = Math.max(1, Math.min(99, Math.round(Number(savedPlayer.level) || 1)));
-      const restoredMaxHp = Math.max(80, Math.round(Number(savedPlayer.maxHp) || defaults.maxHp));
-      const restoredHp = Math.max(
-        1,
-        Math.min(restoredMaxHp, Math.round(Number(savedPlayer.currentHp) || restoredMaxHp))
-      );
       const validTacticals = (
         Array.isArray(savedPlayer.tacticalItems) ? savedPlayer.tacticalItems : []
       ).filter((t): t is TacticalItemKind => t === 'SMOKE_BOMB' || t === 'BEAR_TRAP');
-      const validPerks = (Array.isArray(savedPlayer.perks) ? savedPlayer.perks : []).filter(
-        (p): p is PerkId => p in PERK_CATALOG
+      const validPerks = Array.from(
+        new Set(
+          (Array.isArray(savedPlayer.perks) ? savedPlayer.perks : []).filter((p): p is PerkId =>
+            PERK_CATALOG.some((entry) => entry.id === p)
+          )
+        )
       );
+      const liveStats = computeLivePlayerBaseStats(restoredLevel, validPerks);
+      const savedMaxHp = Math.max(1, Math.round(Number(savedPlayer.maxHp) || liveStats.maxHp));
+      const savedHp = Math.max(1, Math.round(Number(savedPlayer.currentHp) || savedMaxHp));
+      const hpRatio = Math.max(0, Math.min(1, savedHp / savedMaxHp));
+      const restoredMaxHp = liveStats.maxHp;
+      const restoredHp = Math.max(1, Math.min(restoredMaxHp, Math.round(restoredMaxHp * hpRatio)));
 
       if (Array.isArray(savedPlayer.playerPos) && savedPlayer.playerPos.length >= 3) {
         const sx = Number.isFinite(Number(savedPlayer.playerPos[0]))
@@ -3495,24 +4096,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         expToNextLevel: calcExpToNextLevel(restoredLevel),
         maxHp: restoredMaxHp,
         currentHp: restoredHp,
-        baseAttack: Math.max(10, Math.round(Number(savedPlayer.baseAttack) || defaults.baseAttack)),
-        defense: Math.max(0, Math.round(Number(savedPlayer.defense) || defaults.defense)),
-        moveSpeed: Number.isFinite(Number(savedPlayer.moveSpeed))
-          ? Number(savedPlayer.moveSpeed)
-          : defaults.moveSpeed,
-        critChance: Number.isFinite(Number(savedPlayer.critChance))
-          ? Number(savedPlayer.critChance)
-          : defaults.critChance,
-        critMultiplier: Number.isFinite(Number(savedPlayer.critMultiplier))
-          ? Number(savedPlayer.critMultiplier)
-          : defaults.critMultiplier,
+        baseAttack: liveStats.baseAttack,
+        defense: liveStats.defense,
+        moveSpeed: liveStats.moveSpeed,
+        critChance: liveStats.critChance,
+        critMultiplier: liveStats.critMultiplier,
         embers: Math.max(0, Math.round(Number(savedPlayer.embers) || 0)),
         potions: Math.max(0, Math.round(Number(savedPlayer.potions) || 0)),
         arrows: Math.max(0, Math.round(Number(savedPlayer.arrows) || 0)),
         maxArrows: Math.max(10, Math.round(Number(savedPlayer.maxArrows) || defaults.maxArrows)),
         torches: Math.max(0, Math.min(MAX_TORCHES, Math.round(Number(savedPlayer.torches) || 0))),
         tacticalItems: validTacticals.slice(0, 2),
-        perks: Array.from(new Set(validPerks)),
+        perks: validPerks,
         equippedMelee,
         equippedBow,
         inventory: restoredInv,
@@ -3738,19 +4333,27 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     soundEngine.playPickup(true);
     const now = performance.now();
     const partyCount = state.mode === 'COOP' ? Math.max(1, state.roomPlayers.length) : 1;
+    const potionDef = getLiveItemAssetById('item_health_potion');
+    const chestStoneDef = getLiveItemAssetById('mana_stone_forest') ?? getLiveItemAssetById('mana_stone_fragment');
     const chestItems: DroppedItem[] = [
       {
         id: nextUid('loot'),
         type: 'POTION',
+        itemId: potionDef?.id || 'item_health_potion',
         amount: 2 * partyCount,
+        modelUrl: potionDef?.modelUrl || undefined,
+        colorHex: potionDef?.colorHex || '#ef4444',
         spawnOrigin: [5.2, 0.8, 26.5],
         position: [4.2, 0, 26.0],
         createdAt: now,
       },
       {
         id: nextUid('loot'),
-        type: 'EMBER',
-        amount: 15 * partyCount,
+        type: 'MANA_STONE',
+        itemId: chestStoneDef?.id || 'mana_stone_fragment',
+        amount: 2 * partyCount,
+        modelUrl: chestStoneDef?.modelUrl || undefined,
+        colorHex: chestStoneDef?.colorHex || '#34d399',
         spawnOrigin: [5.2, 0.8, 26.5],
         position: [5.8, 0, 25.4],
         createdAt: now,
@@ -4056,6 +4659,21 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       gameRefs.matchHealingDone += levelHeal;
     }
 
+    const liveCfg = getLiveGameConfig();
+    const prevMaxStamina = getEffectiveMaxStamina(prevLevel, liveCfg);
+    const nextMaxStamina = getEffectiveMaxStamina(level, liveCfg);
+    const gainedStamina = Math.max(0, nextMaxStamina - prevMaxStamina);
+    const prevMaxSlots = getMaxInventorySlots(prevLevel, liveCfg);
+    const nextMaxSlots = getMaxInventorySlots(level, liveCfg);
+    const gainedSlots = Math.max(0, nextMaxSlots - prevMaxSlots);
+
+    if (leveledUp) {
+      gameRefs.staminaState.max = nextMaxStamina;
+      gameRefs.staminaState.current = nextMaxStamina;
+      gameRefs.staminaState.isExhausted = false;
+      gameRefs.staminaState.exhaustedUntil = 0;
+    }
+
     if (level >= maxLevel) {
       exp = expToNextLevel;
     }
@@ -4081,6 +4699,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         expToNextLevel,
         maxHp,
         currentHp,
+        maxStamina: nextMaxStamina,
+        stamina: leveledUp ? nextMaxStamina : s.player.stamina,
+        isExhausted: leveledUp ? false : s.player.isExhausted,
         baseAttack,
         defense,
       },
@@ -4102,6 +4723,21 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       get().syncEnemiesToTotalPlayerLevel();
       soundEngine.playLevelUp();
       const p = gameRefs.playerPosition;
+      const bonusParts: string[] = [];
+      if (gainedStamina > 0) {
+        bonusParts.push(state.language === 'en' ? `+${gainedStamina} Max STA` : `+${gainedStamina} Thể lực`);
+      }
+      if (gainedSlots > 0) {
+        bonusParts.push(state.language === 'en' ? `+${gainedSlots} Bag Slot${gainedSlots > 1 ? 's' : ''}` : `+${gainedSlots} Ô túi đồ`);
+      }
+      if (bonusParts.length > 0) {
+        get().showEventBanner(
+          state.language === 'en'
+            ? `✨ Level ${level}! ${bonusParts.join(' • ')}`
+            : `✨ Đạt Cấp ${level}! ${bonusParts.join(' • ')}`,
+          2800
+        );
+      }
       get().addFloatingDamage({
         text:
           level >= maxLevel
@@ -4146,6 +4782,97 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     });
   },
 
+  dropWeapon: (weaponId) => {
+    const state = get();
+    if (state.gameOver || state.isSpectating || state.playerState === 'DOWNED') return false;
+    const weapon = state.player.inventory.find((w) => w.id === weaponId);
+    if (!weapon || weapon.isUnarmed) return false;
+
+    const remainingInventory = state.player.inventory.filter((w) => w.id !== weaponId);
+    let nextMelee = state.player.equippedMelee;
+    let nextBow = state.player.equippedBow;
+
+    if (nextMelee.id === weaponId) {
+      const fallbackMelee = remainingInventory
+        .filter((w) => w.type !== 'BOW' && !w.isUnarmed)
+        .sort((a, b) => b.damageBonus - a.damageBonus)[0];
+      nextMelee = fallbackMelee ?? createUnarmedMeleeFallback();
+    }
+    if (nextBow.id === weaponId) {
+      const fallbackBow = remainingInventory
+        .filter((w) => w.type === 'BOW' && !w.isUnarmed)
+        .sort((a, b) => b.damageBonus - a.damageBonus)[0];
+      nextBow = fallbackBow ?? createEmptyBowFallback();
+    }
+
+    const p = gameRefs.playerPosition;
+    const yaw = gameRefs.playerYaw || 0;
+    const dropDist = 1.35;
+    const targetX = p.x + Math.sin(yaw) * dropDist;
+    const targetZ = p.z + Math.cos(yaw) * dropDist;
+    const safePos = resolveLiveDryShoreLootPosition(targetX, targetZ, p.x, p.z);
+    const dropped: DroppedItem = {
+      id: nextUid('drop-weapon'),
+      type: 'WEAPON',
+      weapon: { ...weapon },
+      itemId: weapon.itemDefId,
+      modelUrl: weapon.modelUrl,
+      colorHex: weapon.colorHex,
+      spawnOrigin: [p.x, 0.4, p.z],
+      position: safePos,
+      createdAt: performance.now(),
+    };
+
+    soundEngine.playPickup(false);
+    const upSuffix = (weapon.upgradeLevel ?? 0) > 0 ? ` +${weapon.upgradeLevel}` : '';
+    state.addFloatingDamage({
+      text: state.language === 'en' ? `Dropped ${weapon.name}${upSuffix}` : `Đã thả ${weapon.name}${upSuffix}`,
+      position: [p.x, p.y + 1.85, p.z],
+      color: '#fbbf24',
+    });
+
+    set((s) => ({
+      player: {
+        ...s.player,
+        inventory: remainingInventory,
+        equippedMelee: nextMelee,
+        equippedBow: nextBow,
+      },
+      droppedItems: [...s.droppedItems, dropped],
+    }));
+
+    if (state.mode === 'COOP' || state.mode === 'PVP') {
+      multiplayerClient.sendGameEvent('LOOT_SPAWN', { items: [dropped] }, 'OTHERS');
+    }
+    pushImmediatePlayerState(get());
+    return true;
+  },
+
+  dropEquippedWeapon: (slot) => {
+    const state = get();
+    if (slot === 'MELEE') {
+      if (state.player.equippedMelee.isUnarmed) return false;
+      return state.dropWeapon(state.player.equippedMelee.id);
+    }
+    if (slot === 'BOW') {
+      if (state.player.equippedBow.isUnarmed) return false;
+      return state.dropWeapon(state.player.equippedBow.id);
+    }
+    if (!state.player.equippedMelee.isUnarmed) {
+      return state.dropWeapon(state.player.equippedMelee.id);
+    }
+    if (!state.player.equippedBow.isUnarmed) {
+      return state.dropWeapon(state.player.equippedBow.id);
+    }
+    state.showEventBanner(
+      state.language === 'en'
+        ? 'No equipped weapon to drop.'
+        : 'Không có vũ khí đang cầm để thả.',
+      1800
+    );
+    return false;
+  },
+
   damageEnemy: (enemyId, weapon, comboMultiplier, knockbackDir) => {
     const state = get();
     const target = state.enemies.find((e) => e.id === enemyId);
@@ -4154,6 +4881,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, target.defense);
     gameRefs.matchDamageDealt += damage;
     state.breakLocalStealth();
+    state.degradeEquippedWeapon(weapon.type === 'BOW' ? 'BOW' : 'MELEE', 1);
     if (weapon.type !== 'BOW' && state.player.perks.includes('LIFESTEAL')) {
       const heal = Math.max(1, Math.round(damage * 0.08));
       const actualHeal = Math.max(
@@ -4351,8 +5079,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         state.gainExp(target.expReward);
       }
 
-      state.spawnMobLoot(dropOrigin);
+      state.spawnMobLoot(dropOrigin, target.creatureId, target.kind);
     } else {
+      // Immediately provoke monster so attacks from outside aggroRange trigger instant detection & pursuit
+      provokeEnemyRuntime(target, now, attackerId, state.enemies);
       set((s) => ({
         enemies: s.enemies.map((e) =>
           e.id === enemyId
@@ -4461,6 +5191,141 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }));
   },
 
+  syncLiveGameConfig: (cfg = getLiveGameConfig()) => {
+    const now = performance.now();
+    set((s) => {
+      const liveStats = computeLivePlayerBaseStats(s.player.level, s.player.perks, cfg);
+      const nextEquippedMelee = withLiveWeaponConfig(s.player.equippedMelee);
+      const nextEquippedBow = withLiveWeaponConfig(s.player.equippedBow);
+      const nextInventory = s.player.inventory.map((w) => withLiveWeaponConfig(w));
+      const nextDroppedItems = s.droppedItems.map((d) =>
+        d.weapon ? { ...d, weapon: withLiveWeaponConfig(d.weapon) } : d
+      );
+
+      const nextMaxStam = liveStats.maxStamina;
+      gameRefs.staminaState.max = nextMaxStam;
+      if (gameRefs.staminaState.current > nextMaxStam) {
+        gameRefs.staminaState.current = nextMaxStam;
+      }
+
+      let nextPlayer: PlayerStats;
+      if (s.tutorialMode) {
+        nextPlayer = {
+          ...s.player,
+          maxStamina: nextMaxStam,
+          stamina: Math.min(s.player.stamina, nextMaxStam),
+          moveSpeed: liveStats.moveSpeed,
+          critChance: liveStats.critChance,
+          critMultiplier: liveStats.critMultiplier,
+          equippedMelee: nextEquippedMelee,
+          equippedBow: nextEquippedBow,
+          inventory: nextInventory,
+        };
+      } else {
+        const hpRatio =
+          s.player.maxHp > 0 ? Math.max(0, Math.min(1, s.player.currentHp / s.player.maxHp)) : 1;
+        const nextHp =
+          s.player.currentHp > 0
+            ? Math.max(1, Math.min(liveStats.maxHp, Math.round(liveStats.maxHp * hpRatio)))
+            : 0;
+        nextPlayer = {
+          ...s.player,
+          maxHp: liveStats.maxHp,
+          currentHp: nextHp,
+          maxStamina: nextMaxStam,
+          stamina: Math.min(s.player.stamina, nextMaxStam),
+          baseAttack: liveStats.baseAttack,
+          defense: liveStats.defense,
+          moveSpeed: liveStats.moveSpeed,
+          critChance: liveStats.critChance,
+          critMultiplier: liveStats.critMultiplier,
+          equippedMelee: nextEquippedMelee,
+          equippedBow: nextEquippedBow,
+          inventory: nextInventory,
+        };
+      }
+
+      // Clamp active dodge & weapon art cooldowns immediately if Admin reduced them
+      const activePlayerCount =
+        s.mode === 'PVP'
+          ? Math.max(1, s.roomPlayers.filter((rp) => rp.alive !== false).length || s.roomPlayers.length || 1)
+          : s.mode === 'COOP'
+          ? Math.max(1, s.roomPlayers.length || 1)
+          : 1;
+      const newDodgeCdMs = getScaledDodgeCooldownMs(s.mode, activePlayerCount);
+      const nextDodgeUntil =
+        s.dodgeCooldownUntil > now
+          ? Math.min(s.dodgeCooldownUntil, now + newDodgeCdMs)
+          : s.dodgeCooldownUntil;
+      const resolvedArt = getActivePlayerWeaponArt(nextEquippedMelee, nextEquippedBow);
+      const newArtCdMs = resolvedArt
+        ? getScaledWeaponArtCooldownMs(resolvedArt.art.cooldownMs, s.mode, activePlayerCount)
+        : s.weaponArtCooldownDurationMs;
+      const nextArtUntil =
+        resolvedArt && s.weaponArtCooldownUntil > now
+          ? Math.min(s.weaponArtCooldownUntil, now + newArtCdMs)
+          : s.weaponArtCooldownUntil;
+
+      // Rescale live enemies & bosses immediately in Solo (or host-driven matches)
+      const isLocalSimAuthority =
+        s.started &&
+        !s.tutorialMode &&
+        (s.mode === 'SOLO' || (!gameRefs.serverAuthoritativeSim && s.isHost));
+
+      let nextEnemies = s.enemies;
+      let nextBosses = s.bosses;
+      if (isLocalSimAuthority) {
+        const targetLevel = computeTotalPlayersLevel({ ...s, player: nextPlayer });
+        nextEnemies = s.enemies.map((e) => {
+          if (e.state === 'DEAD') return e;
+          const scaled = computeScaledEnemyStats(e.kind, e.level ?? targetLevel, s.difficultyConfig);
+          const hpRatio = e.maxHp > 0 ? Math.max(0, Math.min(1, e.hp / e.maxHp)) : 1;
+          return {
+            ...e,
+            hp: Math.max(1, Math.min(scaled.maxHp, Math.round(scaled.maxHp * hpRatio))),
+            maxHp: scaled.maxHp,
+            attack: scaled.attack,
+            defense: scaled.defense,
+            expReward: scaled.expReward,
+          };
+        });
+
+        const partySize = s.mode === 'COOP' || s.mode === 'PVP' ? Math.max(1, s.roomPlayers.length) : 1;
+        const bossStats = computeScaledBossStats(partySize, s.difficultyConfig);
+        nextBosses = s.bosses.map((b) => {
+          if (b.defeated) return b;
+          const hpRatio = b.maxHp > 0 ? Math.max(0, Math.min(1, b.hp / b.maxHp)) : 1;
+          return {
+            ...b,
+            hp: Math.max(1, Math.min(bossStats.maxHp, Math.round(bossStats.maxHp * hpRatio))),
+            maxHp: bossStats.maxHp,
+            attack: bossStats.attack,
+            defense: bossStats.defense,
+            expReward: bossStats.expReward,
+            phase2Threshold: bossStats.phase2Threshold,
+          };
+        });
+      }
+
+      return {
+        player: nextPlayer,
+        droppedItems: nextDroppedItems,
+        dodgeCooldownUntil: nextDodgeUntil,
+        dodgeCooldownDurationMs: newDodgeCdMs,
+        weaponArtCooldownUntil: nextArtUntil,
+        weaponArtCooldownDurationMs: newArtCdMs,
+        enemies: nextEnemies,
+        bosses: nextBosses,
+        boss: nextBosses[0] ?? s.boss,
+      };
+    });
+
+    const latest = get();
+    if (latest.started && (latest.mode === 'COOP' || latest.mode === 'PVP')) {
+      pushImmediatePlayerState(latest);
+    }
+  },
+
   killEnemyByFog: (enemyId) => {
     const state = get();
     const target = state.enemies.find((e) => e.id === enemyId);
@@ -4567,6 +5432,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, boss.defense);
     gameRefs.matchDamageDealt += damage;
     state.breakLocalStealth();
+    state.degradeEquippedWeapon(weapon.type === 'BOW' ? 'BOW' : 'MELEE', 1);
     if (weapon.type !== 'BOW' && state.player.perks.includes('LIFESTEAL')) {
       const heal = Math.max(1, Math.round(damage * 0.08));
       const actualHeal = Math.max(
@@ -4792,7 +5658,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       } else {
         state.gainExp(boss.expReward);
       }
-      state.spawnBossLoot([bp.x, 0.8, bp.z]);
+      state.spawnBossLoot([bp.x, 0.8, bp.z], boss.creatureId);
     } else {
       const threshold = boss.phase2Threshold ?? 0.5;
       const enteringPhase2 = boss.phase === 1 && nextHp <= boss.maxHp * threshold;
@@ -4914,52 +5780,139 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     removePooledProjectile(id);
   },
 
-  spawnMobLoot: (pos) => {
+  spawnMobLoot: (pos, creatureId, enemyKind) => {
     const state = get();
     const now = performance.now();
     const items: DroppedItem[] = [];
+    const baseLand = resolveLiveDryShoreLootPosition(
+      pos[0],
+      pos[2],
+      gameRefs.playerPosition.x,
+      gameRefs.playerPosition.z
+    );
     const scatter = (radius: number): [number, number, number] => {
       const a = Math.random() * Math.PI * 2;
       const r = 0.6 + Math.random() * radius;
-      return [pos[0] + Math.cos(a) * r, 0, pos[2] + Math.sin(a) * r];
+      return resolveLiveDryShoreLootPosition(
+        baseLand[0] + Math.cos(a) * r,
+        baseLand[2] + Math.sin(a) * r,
+        baseLand[0],
+        baseLand[2]
+      );
     };
 
-    items.push({
-      id: nextUid('ember'),
-      type: 'EMBER',
-      amount: Math.max(2, Math.round((5 + Math.floor(Math.random() * 11)) * state.difficultyConfig.rewardMult)),
-      spawnOrigin: [...pos],
-      position: scatter(1.2),
-      createdAt: now,
-    });
+    const resolvedCreatureId =
+      creatureId ||
+      (enemyKind === 'WISP'
+        ? 'builtin_stone_wisp'
+        : enemyKind === 'WOLF'
+          ? 'builtin_blight_wolf'
+          : 'builtin_shadow_slime');
+    const creatureDef = getLiveCreatureAssetById(resolvedCreatureId);
+    const lootDrops = creatureDef?.rewards?.lootDrops;
 
-    // Higher potion & weapon drop rates in PvP for exciting battle-royale looting!
-    const potionChance = state.mode === 'PVP' ? 0.45 : 0.3;
-    const weaponChance = state.mode === 'PVP' ? 0.42 : 0.25;
-
-    if (Math.random() < potionChance) {
+    if (Array.isArray(lootDrops) && lootDrops.length > 0) {
+      for (const drop of lootDrops) {
+        if (Math.random() > drop.dropChance) continue;
+        const qty =
+          drop.minQty >= drop.maxQty
+            ? drop.minQty
+            : drop.minQty + Math.floor(Math.random() * (drop.maxQty - drop.minQty + 1));
+        const itemDef = getLiveItemAssetById(drop.itemId);
+        if (itemDef?.itemType === 'WEAPON') {
+          const wType = itemDef.weaponClass === 'BOW' ? 'BOW' : itemDef.weaponClass === 'GREATSWORD' ? 'GREATSWORD' : 'SWORD';
+          const maxDur = itemDef.stats.maxDurability ?? 80;
+          items.push({
+            id: nextUid('weapon'),
+            type: 'WEAPON',
+            weapon: ensureWeaponDurability({
+              id: `${itemDef.id}-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+              itemDefId: itemDef.id,
+              name: state.language === 'en' ? itemDef.name.en : itemDef.name.vi,
+              type: wType,
+              rarity: itemDef.rarity,
+              damageBonus: itemDef.stats.damageBonus ?? 10,
+              attackSpeedMultiplier: itemDef.stats.attackSpeedMultiplier ?? 1.0,
+              critChanceBonus: itemDef.stats.critChanceBonus ?? 0,
+              range: itemDef.stats.range ?? (wType === 'BOW' ? 14 : 2.2),
+              colorHex: itemDef.colorHex || '#f59e0b',
+              modelUrl: itemDef.modelUrl || undefined,
+              iconUrl: itemDef.iconUrl ?? null,
+              hasDurability: itemDef.stats.hasDurability !== false,
+              currentDurability: maxDur,
+              maxDurability: maxDur,
+              durabilityLossPerHit: itemDef.stats.durabilityLossPerHit ?? 1,
+            }),
+            spawnOrigin: [...pos],
+            position: scatter(1.6),
+            createdAt: now,
+          });
+        } else if (itemDef?.itemType === 'CONSUMABLE_HP') {
+          items.push({
+            id: nextUid('potion'),
+            type: 'POTION',
+            itemId: itemDef.id,
+            amount: qty,
+            modelUrl: itemDef.modelUrl || undefined,
+            colorHex: itemDef.colorHex,
+            spawnOrigin: [...pos],
+            position: scatter(1.4),
+            createdAt: now,
+          });
+        } else {
+          items.push({
+            id: nextUid(itemDef?.itemType === 'MANA_STONE' ? 'manastone' : 'item'),
+            type: itemDef?.itemType === 'MANA_STONE' ? 'MANA_STONE' : 'ITEM',
+            itemId: drop.itemId,
+            amount: qty,
+            modelUrl: itemDef?.modelUrl || undefined,
+            colorHex: itemDef?.colorHex || '#c084fc',
+            spawnOrigin: [...pos],
+            position: scatter(1.35),
+            createdAt: now,
+          });
+        }
+      }
+    } else {
+      // Fallback: always drop a Mana Stone instead of legacy raw Embers
+      const fallbackStoneId =
+        enemyKind === 'WOLF'
+          ? 'mana_stone_ember'
+          : enemyKind === 'WISP'
+            ? 'mana_stone_forest'
+            : 'mana_stone_fragment';
+      const stoneDef = getLiveItemAssetById(fallbackStoneId);
       items.push({
-        id: nextUid('potion'),
-        type: 'POTION',
-        amount: 1,
+        id: nextUid('manastone'),
+        type: 'MANA_STONE',
+        itemId: fallbackStoneId,
+        amount: Math.max(1, Math.round((1 + Math.floor(Math.random() * 2)) * state.difficultyConfig.rewardMult)),
+        modelUrl: stoneDef?.modelUrl || undefined,
+        colorHex: stoneDef?.colorHex || '#a855f7',
         spawnOrigin: [...pos],
-        position: scatter(1.4),
+        position: scatter(1.2),
         createdAt: now,
       });
     }
 
-    if (Math.random() < weaponChance) {
-      // Rare 6% Legendary chance from PvP mobs so players can contest power spikes!
-      const weapon =
-        state.mode === 'PVP' && Math.random() < 0.08 ? createLegendaryDrop() : rollMobWeaponDrop();
-      items.push({
-        id: nextUid('weapon'),
-        type: 'WEAPON',
-        weapon,
-        spawnOrigin: [...pos],
-        position: scatter(1.6),
-        createdAt: now,
-      });
+    const alreadyDroppedWeapon = items.some((it) => it.type === 'WEAPON');
+    const weaponChance = state.mode === 'PVP' ? 0.42 : (creatureDef?.rewards?.weaponDropChance ?? 0.22);
+    if (!alreadyDroppedWeapon && Math.random() < weaponChance) {
+      const minRarity =
+        state.mode === 'PVP' && Math.random() < 0.08
+          ? 'LEGENDARY'
+          : (creatureDef?.rewards?.minWeaponRarity ?? 'COMMON');
+      const catalogWeapon = rollCatalogWeaponDrop(minRarity, state.language);
+      if (catalogWeapon) {
+        items.push({
+          id: nextUid('weapon'),
+          type: 'WEAPON',
+          weapon: ensureWeaponDurability(catalogWeapon),
+          spawnOrigin: [...pos],
+          position: scatter(1.6),
+          createdAt: now,
+        });
+      }
     }
 
     set((s) => ({ droppedItems: [...s.droppedItems, ...items] }));
@@ -4968,43 +5921,112 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
   },
 
-  spawnBossLoot: (pos) => {
+  spawnBossLoot: (pos, creatureId) => {
     const state = get();
     const now = performance.now();
     const partySize = state.mode === 'COOP' ? Math.max(1, state.roomPlayers.length) : 1;
     const items: DroppedItem[] = [];
 
+    const bossDef = getLiveCreatureAssetById(creatureId || 'builtin_forest_guardian');
+    const bossMinRarity = bossDef?.rewards?.minWeaponRarity ?? 'LEGENDARY';
     for (let i = 0; i < partySize; i++) {
       const angle = (i / partySize) * Math.PI * 2;
       const r = partySize === 1 ? 1.8 : 2.2;
-      items.push({
-        id: nextUid(`legendary-${i}`),
-        type: 'WEAPON',
-        weapon: createLegendaryDrop(),
-        spawnOrigin: [...pos],
-        position: [pos[0] + Math.sin(angle) * r, 0, pos[2] + Math.cos(angle) * r],
-        createdAt: now,
-      });
+      const bossWeapon = rollCatalogWeaponDrop(bossMinRarity, state.language);
+      if (bossWeapon) {
+        items.push({
+          id: nextUid(`legendary-${i}`),
+          type: 'WEAPON',
+          weapon: ensureWeaponDurability(bossWeapon),
+          spawnOrigin: [...pos],
+          position: [pos[0] + Math.sin(angle) * r, 0, pos[2] + Math.cos(angle) * r],
+          createdAt: now,
+        });
+      }
     }
 
-    items.push(
-      {
-        id: nextUid('boss-potion'),
-        type: 'POTION',
-        amount: 2 * partySize,
-        spawnOrigin: [...pos],
-        position: [pos[0] - 2.4, 0, pos[2] + 1.0],
-        createdAt: now,
-      },
-      {
-        id: nextUid('boss-ember'),
-        type: 'EMBER',
-        amount: Math.max(25, Math.round(100 * state.difficultyConfig.rewardMult)),
-        spawnOrigin: [...pos],
-        position: [pos[0] + 2.4, 0, pos[2] + 1.0],
-        createdAt: now,
+    const bossDrops = bossDef?.rewards?.lootDrops;
+    if (Array.isArray(bossDrops) && bossDrops.length > 0) {
+      bossDrops.forEach((drop, idx) => {
+        if (Math.random() > drop.dropChance) return;
+        const qty =
+          (drop.minQty >= drop.maxQty
+            ? drop.minQty
+            : drop.minQty + Math.floor(Math.random() * (drop.maxQty - drop.minQty + 1))) * partySize;
+        const itemDef = getLiveItemAssetById(drop.itemId);
+        const ang = (idx / Math.max(1, bossDrops.length)) * Math.PI * 2 + 0.5;
+        if (itemDef?.itemType === 'WEAPON') {
+          items.push({
+            id: nextUid('boss-weapon'),
+            type: 'WEAPON',
+            weapon: ensureWeaponDurability(buildWeaponDataFromItemDef(itemDef, state.language)),
+            spawnOrigin: [...pos],
+            position: [pos[0] + Math.cos(ang) * 2.4, 0, pos[2] + Math.sin(ang) * 2.4],
+            createdAt: now,
+          });
+        } else {
+          items.push({
+            id: nextUid('boss-drop'),
+            type: itemDef?.itemType === 'MANA_STONE' ? 'MANA_STONE' : itemDef?.itemType === 'CONSUMABLE_HP' ? 'POTION' : 'ITEM',
+            itemId: drop.itemId,
+            amount: qty,
+            modelUrl: itemDef?.modelUrl || undefined,
+            colorHex: itemDef?.colorHex || '#facc15',
+            spawnOrigin: [...pos],
+            position: [pos[0] + Math.cos(ang) * 2.4, 0, pos[2] + Math.sin(ang) * 2.4],
+            createdAt: now,
+          });
+        }
+      });
+    } else {
+      const ancientDef = getLiveItemAssetById('mana_stone_ancient');
+      const potionDef = getLiveItemAssetById('item_health_potion');
+      const enhRoll = Math.random();
+      const enhStoneId =
+        enhRoll < 0.15
+          ? 'item_enhance_stone_legendary'
+          : enhRoll < 0.45
+            ? 'item_enhance_stone_epic'
+            : 'item_enhance_stone_rare';
+      const enhStoneDef = getLiveItemAssetById(enhStoneId) ?? getLiveItemAssetById('item_enhance_stone_common');
+      items.push(
+        {
+          id: nextUid('boss-potion'),
+          type: 'POTION',
+          itemId: potionDef?.id || 'item_health_potion',
+          amount: 2 * partySize,
+          modelUrl: potionDef?.modelUrl || undefined,
+          colorHex: potionDef?.colorHex || '#ef4444',
+          spawnOrigin: [...pos],
+          position: [pos[0] - 2.4, 0, pos[2] + 1.0],
+          createdAt: now,
+        },
+        {
+          id: nextUid('boss-manastone'),
+          type: 'MANA_STONE',
+          itemId: 'mana_stone_ancient',
+          amount: Math.max(2, Math.round(3 * state.difficultyConfig.rewardMult)) * partySize,
+          modelUrl: ancientDef?.modelUrl || undefined,
+          colorHex: ancientDef?.colorHex || '#facc15',
+          spawnOrigin: [...pos],
+          position: [pos[0] + 2.4, 0, pos[2] + 1.0],
+          createdAt: now,
+        }
+      );
+      if (enhStoneDef) {
+        items.push({
+          id: nextUid('boss-enhance-stone'),
+          type: 'ITEM',
+          itemId: enhStoneDef.id,
+          amount: Math.max(1, partySize),
+          modelUrl: enhStoneDef.modelUrl || undefined,
+          colorHex: enhStoneDef.colorHex || '#f97316',
+          spawnOrigin: [...pos],
+          position: [pos[0], 0, pos[2] - 2.2],
+          createdAt: now,
+        });
       }
-    );
+    }
 
     set((s) => ({ droppedItems: [...s.droppedItems, ...items] }));
     if ((state.mode === 'COOP' || state.mode === 'PVP') && state.isHost) {
@@ -5014,24 +6036,50 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   pickupItem: (itemId) => {
     const state = get();
-    if (state.isSpectating || state.gameOver) return;
+    if (state.isSpectating || state.gameOver) return false;
     const item = state.droppedItems.find((i) => i.id === itemId);
-    if (!item) return;
+    if (!item) return false;
 
     const p = gameRefs.playerPosition;
-    if (item.type === 'EMBER') {
+    const cur = getLivePrimaryCurrency();
+    const curName = state.language === 'en' ? cur.name.en : cur.name.vi;
+    const maxSlots = getMaxInventorySlots(state.player.level);
+    const usedSlots = getUsedInventorySlots(state.player);
+
+    const rejectFullBag = () => {
+      state.addFloatingDamage({
+        text:
+          state.language === 'en'
+            ? `Bag Full (${usedSlots}/${maxSlots})!`
+            : `Túi Đầy (${usedSlots}/${maxSlots})!`,
+        position: [p.x, p.y + 1.85, p.z],
+        color: '#fb7185',
+      });
+      state.showEventBanner(
+        state.language === 'en'
+          ? `🎒 Inventory full (${usedSlots}/${maxSlots})! Drop a weapon [X] or in Bag [I] to pick up.`
+          : `🎒 Túi đồ đã đầy (${usedSlots}/${maxSlots})! Hãy thả bớt vũ khí [X] hoặc trong Túi [I] để nhặt.`,
+        2600
+      );
+    };
+
+    if (item.type === 'EMBER' || item.type === 'CURRENCY') {
       const amt = item.amount ?? 10;
       soundEngine.playPickup(false);
       state.addFloatingDamage({
-        text: `+${amt} ${state.language === 'en' ? 'Embers' : 'Tàn Lửa'}`,
+        text: `+${amt} ${curName}`,
         position: [p.x, p.y + 1.5, p.z],
-        color: '#fb923c',
+        color: cur.colorHex || '#facc15',
       });
       set((s) => ({
         player: { ...s.player, embers: s.player.embers + amt },
         droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
       }));
     } else if (item.type === 'POTION') {
+      if (state.player.potions <= 0 && usedSlots >= maxSlots) {
+        rejectFullBag();
+        return false;
+      }
       const amt = item.amount ?? 1;
       soundEngine.playPickup(false);
       state.addFloatingDamage({
@@ -5043,15 +6091,70 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         player: { ...s.player, potions: s.player.potions + amt },
         droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
       }));
+    } else if (item.type === 'MANA_STONE' || item.type === 'ITEM') {
+      const amt = item.amount ?? 1;
+      const def = getLiveItemAssetById(item.itemId);
+      const key = item.itemId || 'mana_stone_fragment';
+      if (def?.itemType === 'TORCH') {
+        if (state.player.torches <= 0 && usedSlots >= maxSlots) {
+          rejectFullBag();
+          return false;
+        }
+      } else if (def?.itemType !== 'AMMO') {
+        const existingQty = (state.player.itemBag ?? {})[key] ?? 0;
+        if (existingQty <= 0 && usedSlots >= maxSlots) {
+          rejectFullBag();
+          return false;
+        }
+      }
+      const label = def
+        ? (state.language === 'en' ? def.name.en : def.name.vi)
+        : (state.language === 'en' ? 'Mana Stone' : 'Ma Thạch');
+      soundEngine.playPickup(item.type === 'MANA_STONE');
+      state.addFloatingDamage({
+        text: `+${amt} ${label}`,
+        position: [p.x, p.y + 1.6, p.z],
+        color: def?.colorHex || item.colorHex || '#c084fc',
+      });
+      if (def?.itemType === 'TORCH') {
+        set((s) => ({
+          player: { ...s.player, torches: Math.min(s.player.maxTorches, s.player.torches + amt) },
+          droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+        }));
+      } else if (def?.itemType === 'AMMO') {
+        set((s) => ({
+          player: { ...s.player, arrows: Math.min(s.player.maxArrows, s.player.arrows + amt) },
+          droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+        }));
+      } else {
+        set((s) => {
+          const nextBag = { ...(s.player.itemBag ?? {}) };
+          nextBag[key] = (nextBag[key] ?? 0) + amt;
+          return {
+            player: { ...s.player, itemBag: nextBag },
+            droppedItems: s.droppedItems.filter((i) => i.id !== itemId),
+          };
+        });
+      }
     } else if (item.type === 'WEAPON' && item.weapon) {
-      const newWeapon = item.weapon;
+      if (usedSlots >= maxSlots) {
+        rejectFullBag();
+        return false;
+      }
+      const newWeapon = withLiveWeaponConfig(item.weapon);
       soundEngine.playPickup(true);
       const isBow = newWeapon.type === 'BOW';
       const currentEquipped = isBow ? state.player.equippedBow : state.player.equippedMelee;
-      const shouldAutoEquip = newWeapon.damageBonus > currentEquipped.damageBonus;
+      const shouldAutoEquip = Boolean(currentEquipped.isUnarmed || newWeapon.damageBonus > currentEquipped.damageBonus);
 
       state.addFloatingDamage({
-        text: shouldAutoEquip ? `Equipped ${newWeapon.name}!` : `Looted ${newWeapon.name}`,
+        text: shouldAutoEquip
+          ? state.language === 'en'
+            ? `Equipped ${newWeapon.name}!`
+            : `Trang bị ${newWeapon.name}!`
+          : state.language === 'en'
+            ? `Looted ${newWeapon.name}`
+            : `Nhặt ${newWeapon.name}`,
         position: [p.x, p.y + 1.9, p.z],
         color: newWeapon.colorHex,
       });
@@ -5071,6 +6174,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (state.mode === 'COOP' || state.mode === 'PVP') {
       multiplayerClient.sendGameEvent('LOOT_PICKUP', { itemId }, 'OTHERS');
     }
+    return true;
   },
 
   addFloatingDamage: (item) => {
@@ -5089,55 +6193,192 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     spawnPooledMeshVfx(item);
   },
 
-  upgradeEquippedWeapon: (slot) => {
+  upgradeWeaponById: (weaponId, stoneItemId) => {
     const state = get();
-    if (state.gameOver || state.isSpectating || state.playerState === 'DOWNED') return false;
-    const weapon = slot === 'MELEE' ? state.player.equippedMelee : state.player.equippedBow;
-    const currentLv = weapon.upgradeLevel ?? 0;
-    if (currentLv >= 3) return false;
-    const cost = FORGE_UPGRADE_COSTS[currentLv];
-    if (state.player.embers < cost) return false;
+    if (state.gameOver || state.isSpectating || state.playerState === 'DOWNED') {
+      return { ok: false, succeeded: false, reason: 'UNAVAILABLE' };
+    }
+    const weapon = state.player.inventory.find((w) => w.id === weaponId);
+    if (!weapon || weapon.isUnarmed) {
+      return { ok: false, succeeded: false, reason: 'INVALID_WEAPON' };
+    }
 
-    const baseDmg = weapon.baseDamageBonus ?? weapon.damageBonus;
+    const forgeCfg = getLiveGameConfig().forge;
+    const currentLv = Math.max(0, Math.round(weapon.upgradeLevel ?? 0));
+    if (currentLv >= forgeCfg.maxLevel) {
+      return { ok: false, succeeded: false, reason: 'MAX_LEVEL' };
+    }
+
     const nextLv = currentLv + 1;
-    const nextDmg = Math.max(baseDmg + nextLv, Math.round(baseDmg * (1 + nextLv * 0.15)));
-    const upgraded: WeaponData = {
-      ...weapon,
-      baseDamageBonus: baseDmg,
-      upgradeLevel: nextLv,
-      damageBonus: nextDmg,
-    };
+    const emberCost = getForgeUpgradeCost(weapon, forgeCfg);
+    const stoneCost = getForgeStoneCost(weapon, forgeCfg);
+    if (state.player.embers < emberCost) {
+      return { ok: false, succeeded: false, reason: 'NOT_ENOUGH_CURRENCY' };
+    }
 
-    soundEngine.playLevelUp();
+    const catalog = getLiveItemCatalog();
+    const itemBag = state.player.itemBag ?? {};
+    const resolvedStoneId =
+      stoneItemId ||
+      catalog.enhanceStones.find((st) => (itemBag[st.id] ?? 0) >= stoneCost)?.id ||
+      catalog.enhanceStones[0]?.id;
+    const stoneDef = resolvedStoneId ? catalog.byId[resolvedStoneId] : undefined;
+
+    if (stoneCost > 0) {
+      if (!resolvedStoneId || !stoneDef || stoneDef.itemType !== 'ENHANCE_STONE') {
+        return { ok: false, succeeded: false, reason: 'NO_STONE_SELECTED' };
+      }
+      if ((itemBag[resolvedStoneId] ?? 0) < stoneCost) {
+        return { ok: false, succeeded: false, reason: 'NOT_ENOUGH_STONES' };
+      }
+      const maxTargetLv = Math.max(0, Math.round(stoneDef.stats.enhanceMaxTargetLevel ?? 0));
+      if (maxTargetLv > 0 && nextLv > maxTargetLv) {
+        return { ok: false, succeeded: false, reason: 'STONE_LEVEL_CAP' };
+      }
+    }
+
+    const stoneSuccessBonus = stoneDef?.stats.enhanceSuccessBonus ?? 0;
+    const stonePowerMult = stoneDef?.stats.enhancePowerMult ?? 1.0;
+    const stoneProtects = Boolean(stoneDef?.stats.enhanceProtectLevel);
+    const successRate = getForgeSuccessRate(nextLv, stoneSuccessBonus, forgeCfg);
+    const succeeded = Math.random() < successRate;
+
+    // ALWAYS deduct BOTH Lumina Shards AND Enhancement Stones (even on failure!)
+    const nextBag = { ...itemBag };
+    if (stoneCost > 0 && resolvedStoneId) {
+      const rem = (nextBag[resolvedStoneId] ?? 0) - stoneCost;
+      if (rem > 0) nextBag[resolvedStoneId] = rem;
+      else delete nextBag[resolvedStoneId];
+    }
+
     const p = gameRefs.playerPosition;
-    const vfx = {
-      kind: 'FORGE_UPGRADE' as const,
-      position: [p.x, 0.05, p.z] as [number, number, number],
-      yaw: gameRefs.playerYaw,
-      scale: 1.0,
-      durationMs: 1100,
-    };
-    state.addMeshVfx(vfx);
-    state.addFloatingDamage({
-      text: `${weapon.name} +${nextLv}!`,
-      position: [p.x, p.y + 2.1, p.z],
-      color: '#fbbf24',
-      isLevelUp: true,
-    });
-    if (state.mode === 'COOP' || state.mode === 'PVP') {
-      multiplayerClient.sendGameEvent('MESH_VFX', vfx, 'OTHERS');
+    const baseDmg = getWeaponBaseDamage(weapon);
+    const baseCrit =
+      typeof weapon.baseCritChanceBonus === 'number' && Number.isFinite(weapon.baseCritChanceBonus)
+        ? weapon.baseCritChanceBonus
+        : weapon.critChanceBonus;
+    const baseDur =
+      typeof weapon.baseMaxDurability === 'number' && Number.isFinite(weapon.baseMaxDurability)
+        ? weapon.baseMaxDurability
+        : weapon.maxDurability ?? 60;
+
+    let updatedWeapon: WeaponData = weapon;
+    let downgraded = false;
+
+    if (succeeded) {
+      const prevBonusAtk =
+        typeof weapon.enhanceBonusAtk === 'number' && Number.isFinite(weapon.enhanceBonusAtk)
+          ? weapon.enhanceBonusAtk
+          : currentLv > 0
+            ? Math.max(0, getEffectiveWeaponDamageBonus(weapon, forgeCfg) - baseDmg)
+            : 0;
+      const prevBonusCrit =
+        typeof weapon.enhanceBonusCrit === 'number' && Number.isFinite(weapon.enhanceBonusCrit)
+          ? weapon.enhanceBonusCrit
+          : currentLv > 0
+            ? Math.max(0, getEffectiveWeaponCritBonus(weapon, forgeCfg) - baseCrit)
+            : 0;
+      const prevBonusDur =
+        typeof weapon.enhanceBonusDurability === 'number' && Number.isFinite(weapon.enhanceBonusDurability)
+          ? weapon.enhanceBonusDurability
+          : currentLv > 0
+            ? Math.max(0, getEffectiveWeaponMaxDurability(weapon, forgeCfg) - baseDur)
+            : 0;
+
+      const delta = computeSingleLevelEnhanceDelta(baseDmg, stonePowerMult, forgeCfg);
+      const nextBonusAtk = prevBonusAtk + delta.atkDelta;
+      const nextBonusCrit = Math.round((prevBonusCrit + delta.critDelta) * 1000) / 1000;
+      const nextBonusDur = prevBonusDur + delta.durDelta;
+      const nextMaxDur = baseDur + nextBonusDur;
+      const nextCurDur =
+        weapon.hasDurability === false
+          ? weapon.currentDurability
+          : Math.min(nextMaxDur, (weapon.currentDurability ?? baseDur) + delta.durDelta);
+
+      updatedWeapon = withLiveWeaponConfig({
+        ...weapon,
+        upgradeLevel: nextLv,
+        baseDamageBonus: baseDmg,
+        baseCritChanceBonus: baseCrit,
+        baseMaxDurability: baseDur,
+        enhanceBonusAtk: nextBonusAtk,
+        enhanceBonusCrit: nextBonusCrit,
+        enhanceBonusDurability: nextBonusDur,
+        maxDurability: weapon.hasDurability === false ? weapon.maxDurability : nextMaxDur,
+        currentDurability: nextCurDur,
+      });
+
+      soundEngine.playLevelUp();
+      const vfx = {
+        kind: 'FORGE_UPGRADE' as const,
+        position: [p.x, 0.05, p.z] as [number, number, number],
+        yaw: gameRefs.playerYaw,
+        scale: 1.0,
+        durationMs: 1100,
+      };
+      state.addMeshVfx(vfx);
+      state.addFloatingDamage({
+        text: `${weapon.name} +${nextLv}!`,
+        position: [p.x, p.y + 2.1, p.z],
+        color: '#fbbf24',
+        isLevelUp: true,
+      });
+      if (state.mode === 'COOP' || state.mode === 'PVP') {
+        multiplayerClient.sendGameEvent('MESH_VFX', vfx, 'OTHERS');
+      }
+    } else {
+      // Failed enhancement: both currency and stones are consumed!
+      if (forgeCfg.downgradeOnFail && !stoneProtects && currentLv > forgeCfg.safeLevel) {
+        downgraded = true;
+        const downLv = Math.max(0, currentLv - 1);
+        const ratio = currentLv > 0 ? downLv / currentLv : 0;
+        const prevBonusAtk = Math.max(0, getEffectiveWeaponDamageBonus(weapon, forgeCfg) - baseDmg);
+        const prevBonusCrit = Math.max(0, getEffectiveWeaponCritBonus(weapon, forgeCfg) - baseCrit);
+        const prevBonusDur = Math.max(0, getEffectiveWeaponMaxDurability(weapon, forgeCfg) - baseDur);
+        updatedWeapon = withLiveWeaponConfig({
+          ...weapon,
+          upgradeLevel: downLv,
+          baseDamageBonus: baseDmg,
+          baseCritChanceBonus: baseCrit,
+          baseMaxDurability: baseDur,
+          enhanceBonusAtk: Math.round(prevBonusAtk * ratio),
+          enhanceBonusCrit: Math.round(prevBonusCrit * ratio * 1000) / 1000,
+          enhanceBonusDurability: Math.round(prevBonusDur * ratio),
+        });
+      }
+      soundEngine.playHit(false);
+      state.addFloatingDamage({
+        text:
+          state.language === 'en'
+            ? downgraded
+              ? `Forge Failed! Dropped to +${updatedWeapon.upgradeLevel}`
+              : 'Forge Failed! Materials Lost'
+            : downgraded
+              ? `Cường hóa xịt! Giảm xuống +${updatedWeapon.upgradeLevel}`
+              : 'Cường hóa xịt! Mất Quang Thạch & Đá',
+        position: [p.x, p.y + 2.0, p.z],
+        color: '#fb7185',
+      });
     }
 
     set((s) => ({
       player: {
         ...s.player,
-        embers: s.player.embers - cost,
-        equippedMelee: slot === 'MELEE' ? upgraded : s.player.equippedMelee,
-        equippedBow: slot === 'BOW' ? upgraded : s.player.equippedBow,
-        inventory: s.player.inventory.map((w) => (w.id === weapon.id ? upgraded : w)),
+        embers: s.player.embers - emberCost,
+        itemBag: nextBag,
+        equippedMelee: s.player.equippedMelee.id === weapon.id ? updatedWeapon : s.player.equippedMelee,
+        equippedBow: s.player.equippedBow.id === weapon.id ? updatedWeapon : s.player.equippedBow,
+        inventory: s.player.inventory.map((w) => (w.id === weapon.id ? updatedWeapon : w)),
       },
     }));
-    return true;
+
+    return { ok: true, succeeded, downgraded };
+  },
+
+  upgradeEquippedWeapon: (slot, stoneItemId) => {
+    const state = get();
+    const weapon = slot === 'MELEE' ? state.player.equippedMelee : state.player.equippedBow;
+    return state.upgradeWeaponById(weapon.id, stoneItemId).succeeded;
   },
 
   buyShopPotion: () => {
@@ -5586,27 +6827,40 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const now = performance.now();
     soundEngine.playVictory();
     const origin: [number, number, number] = [chest.x, 0.9, chest.z];
+    const airdropPotionDef = getLiveItemAssetById('item_health_potion');
+    const airdropStoneDef = getLiveItemAssetById('mana_stone_ember') ?? getLiveItemAssetById('mana_stone_fragment');
+    const airdropWeapon = rollCatalogWeaponDrop('RARE', state.language);
     const lootItems: DroppedItem[] = [
-      {
-        id: nextUid('airdrop-weapon'),
-        type: 'WEAPON',
-        weapon: rollAirdropWeaponDrop(),
-        spawnOrigin: origin,
-        position: [chest.x, 0, chest.z + 1.4],
-        createdAt: now,
-      },
+      ...(airdropWeapon
+        ? [
+            {
+              id: nextUid('airdrop-weapon'),
+              type: 'WEAPON' as const,
+              weapon: ensureWeaponDurability(airdropWeapon),
+              spawnOrigin: origin,
+              position: [chest.x, 0, chest.z + 1.4] as [number, number, number],
+              createdAt: now,
+            },
+          ]
+        : []),
       {
         id: nextUid('airdrop-potion'),
         type: 'POTION',
+        itemId: airdropPotionDef?.id || 'item_health_potion',
         amount: 2,
+        modelUrl: airdropPotionDef?.modelUrl || undefined,
+        colorHex: airdropPotionDef?.colorHex || '#ef4444',
         spawnOrigin: origin,
         position: [chest.x - 1.35, 0, chest.z - 0.85],
         createdAt: now,
       },
       {
-        id: nextUid('airdrop-ember'),
-        type: 'EMBER',
-        amount: 40,
+        id: nextUid('airdrop-manastone'),
+        type: 'MANA_STONE',
+        itemId: airdropStoneDef?.id || 'mana_stone_fragment',
+        amount: 3,
+        modelUrl: airdropStoneDef?.modelUrl || undefined,
+        colorHex: airdropStoneDef?.colorHex || '#f97316',
         spawnOrigin: origin,
         position: [chest.x + 1.35, 0, chest.z - 0.85],
         createdAt: now,
@@ -5887,13 +7141,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   cleanupVfx: (now) => {
     const s = get();
+    const dropDespawnSec = getLiveGameConfig().inventory.dropDespawnSec;
+    const dropDespawnMs = dropDespawnSec > 0 ? dropDespawnSec * 1000 : 0;
     const hasExpiredFeed = s.killFeed.some((k) => now - k.createdAt > 6500);
     const hasExpiredBossMud = s.bossMudPuddles.some((m) => now - m.createdAt > m.durationMs + 450);
     const hasExpiredSmoke = s.smokeClouds.some((c) => now - c.createdAt > c.durationMs + 350);
     const hasExpiredTrap = s.bearTraps.some(
       (t) => t.triggered && t.triggeredAt !== null && now - t.triggeredAt > 2800
     );
-    if (!hasExpiredFeed && !hasExpiredBossMud && !hasExpiredSmoke && !hasExpiredTrap) {
+    const hasExpiredLoot =
+      dropDespawnMs > 0 && s.droppedItems.some((item) => now - item.createdAt >= dropDespawnMs);
+    if (!hasExpiredFeed && !hasExpiredBossMud && !hasExpiredSmoke && !hasExpiredTrap && !hasExpiredLoot) {
       return;
     }
 
@@ -5919,7 +7177,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           (t) => !(t.triggered && t.triggeredAt !== null && now - t.triggeredAt > 2800)
         );
       }
+      if (hasExpiredLoot && dropDespawnMs > 0) {
+        const remainingLoot = state.droppedItems.filter((item) => now - item.createdAt < dropDespawnMs);
+        next.droppedItems = remainingLoot;
+        if (state.nearbyLootId && !remainingLoot.some((i) => i.id === state.nearbyLootId)) {
+          next.nearbyLootId = null;
+        }
+      }
       return next;
     });
   },
 }));
+
+// Keep live player stats, weapons, cooldowns, enemies, and bosses immediately in sync whenever GameConfig changes
+subscribeGameConfig((cfg) => {
+  useGameStore.getState().syncLiveGameConfig(cfg);
+});

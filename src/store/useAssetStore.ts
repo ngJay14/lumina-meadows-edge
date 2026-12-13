@@ -151,14 +151,30 @@ export function applyCustomSceneTransform(
 }
 
 /**
+ * Loads the active .glb (default or live Admin skin override) and returns BOTH
+ * the transformed scene AND any embedded AnimationClips (never discarding clips!).
+ */
+export function useResolvedAssetGltf(assetKey: AssetKey): {
+  scene: THREE.Object3D;
+  animations: THREE.AnimationClip[];
+} {
+  const model = useAssetModel(assetKey);
+  const { scene, animations } = useGLTF(model.url);
+  const resolvedScene = useMemo(
+    () => applyCustomSceneTransform(scene, model),
+    [scene, model.isCustom, model.scale, model.offsetY, model.rotationYRad]
+  );
+  const resolvedAnims = useMemo(
+    () => (Array.isArray(animations) ? animations : []),
+    [animations]
+  );
+  return { scene: resolvedScene, animations: resolvedAnims };
+}
+
+/**
  * Loads the active .glb (default or live Admin skin override) and applies any configured
  * custom scale / offsetY / rotationY in one memoized hook call.
  */
 export function useResolvedAssetScene(assetKey: AssetKey): THREE.Object3D {
-  const model = useAssetModel(assetKey);
-  const { scene } = useGLTF(model.url);
-  return useMemo(
-    () => applyCustomSceneTransform(scene, model),
-    [scene, model.isCustom, model.scale, model.offsetY, model.rotationYRad]
-  );
+  return useResolvedAssetGltf(assetKey).scene;
 }

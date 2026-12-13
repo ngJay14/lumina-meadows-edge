@@ -640,10 +640,50 @@ export const GLTF_TEMPLATE_PRESETS = {
   },
   humanoid_player: {
     filename: 'lumina_humanoid_player_template.gltf',
-    label: { vi: 'Mẫu Nhân Vật Chuẩn (HumanoidRig — Body → Leg_L/R)', en: 'Canonical Player HumanoidRig Template' },
+    label: { vi: 'Mẫu Nhân Vật Chuẩn (HumanoidRig — Idle/Walk/Sprint/Dodge)', en: 'Canonical Player HumanoidRig Template' },
     desc: {
-      vi: 'Cây khớp chuẩn mới nhất: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Chân gắn trực tiếp vào Body, sẵn vật liệu Mat_Cloak_Crimson & Mat_Sword_Silver + clip idle/run.',
-      en: 'Canonical articulated hierarchy: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R) with Mat_Cloak_Crimson, Mat_Sword_Silver, and sample idle/run clips.',
+      vi: 'Cây khớp chuẩn: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Kèm 6 clip mẫu: idle, walk, sprint, dodge_roll, attack_melee và bow_draw.',
+      en: 'Canonical articulated hierarchy: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R) with 6 sample clips: idle, walk, sprint, dodge_roll, attack_melee, and bow_draw.',
+    },
+  },
+  weapon_melee: {
+    filename: 'lumina_weapon_melee_template.gltf',
+    label: { vi: 'Mẫu Vũ Khí Cận Chiến (WeaponRig — Kiếm / Đại Kiếm / Thương)', en: 'Melee Weapon Template' },
+    desc: {
+      vi: 'Gồm WeaponRoot → Grip_Socket → Blade_Mesh + VFX_Origin kèm 3 clip mẫu: idle_drop, equip_swing, skill_active.',
+      en: 'Includes WeaponRoot → Grip_Socket → Blade_Mesh + VFX_Origin with 3 sample clips: idle_drop, equip_swing, skill_active.',
+    },
+  },
+  weapon_ranged: {
+    filename: 'lumina_weapon_ranged_template.gltf',
+    label: { vi: 'Mẫu Vũ Khí Tầm Xa (WeaponRig — Cung / Trượng)', en: 'Ranged Weapon Template' },
+    desc: {
+      vi: 'Gồm WeaponRoot → Grip_Socket → Bow_Frame + String_Pull + VFX_Origin kèm 3 clip mẫu: idle_drop, bow_draw, bow_release.',
+      en: 'Includes WeaponRoot → Grip_Socket → Bow_Frame + String_Pull + VFX_Origin with 3 sample clips: idle_drop, bow_draw, bow_release.',
+    },
+  },
+  item_consumable: {
+    filename: 'lumina_item_consumable_template.gltf',
+    label: { vi: 'Mẫu Bình Máu / Thể Lực / Đá Mài (ItemRig — Consumable)', en: 'Consumable / Repair Item Template' },
+    desc: {
+      vi: 'Gồm ItemRoot → Bottle_Body → Liquid_Core + VFX_Origin kèm 2 clip mẫu: idle_drop, use_drink.',
+      en: 'Includes ItemRoot → Bottle_Body → Liquid_Core + VFX_Origin with 2 sample clips: idle_drop, use_drink.',
+    },
+  },
+  item_tactical: {
+    filename: 'lumina_item_tactical_template.gltf',
+    label: { vi: 'Mẫu Đuốc / Bom Khói / Bẫy (ItemRig — Tactical)', en: 'Torch / Tactical Item Template' },
+    desc: {
+      vi: 'Gồm ItemRoot → Prop_Body + Fuse_Socket + VFX_Origin kèm 2 clip mẫu: idle_drop, throw_activate.',
+      en: 'Includes ItemRoot → Prop_Body + Fuse_Socket + VFX_Origin with 2 sample clips: idle_drop, throw_activate.',
+    },
+  },
+  currency_mana_stone: {
+    filename: 'lumina_currency_mana_stone_template.gltf',
+    label: { vi: 'Mẫu Tiền Tệ, Ma Thạch & Đá Cường Hóa (CrystalRig)', en: 'Currency, Mana Stone & Enhancement Stone Template' },
+    desc: {
+      vi: 'Gồm CrystalRoot → Crystal_Core → Halo_Ring + VFX_Origin (đặt đáy tại Y=0) kèm 2 clip mẫu: drop_bounce, idle_spin. Dùng cho Tiền tệ, Ma Thạch và Đá Cường Hóa.',
+      en: 'Includes CrystalRoot → Crystal_Core → Halo_Ring + VFX_Origin (resting at Y=0) with 2 sample clips: drop_bounce, idle_spin. Used for Currencies, Mana Stones, and Enhancement Stones.',
     },
   },
   creature_melee: {
@@ -662,6 +702,14 @@ export const GLTF_TEMPLATE_PRESETS = {
       en: 'Includes CreatureRoot → Core_Float, Wisp_Rocks, Attack_Origin & VFX_Origin sockets, plus 3 sample clips: "idle", "cast", "death".',
     },
   },
+  creature_amphibious: {
+    filename: 'lumina_creature_amphibious_template.gltf',
+    label: { vi: 'Mẫu Quái Dưới Nước / Lưỡng Cư (CreatureRig — Swim + Walk)', en: 'Aquatic / Amphibious Creature Rig Template' },
+    desc: {
+      vi: 'Gồm CreatureRoot → Body → (Head, Tail_Fin, VFX_Origin, Head_Top) kèm 5 animation mẫu: "idle", "walk", "swim", "attack", "death" và extras.luminaCreatureFormat (habitat: LAND / WATER / AMPHIBIOUS).',
+      en: 'Includes CreatureRoot → Body → (Head, Tail_Fin, VFX_Origin, Head_Top) with 5 sample clips: "idle", "walk", "swim", "attack", "death" and extras.luminaCreatureFormat.',
+    },
+  },
   boss_titan: {
     filename: 'lumina_boss_titan_template.gltf',
     label: { vi: 'Mẫu Boss Khổng Lồ (BossRig — Arm_L/R + Core + Skill Nhúng)', en: 'Boss Titan Rig Template (with Embedded Skills)' },
@@ -677,9 +725,15 @@ export function generateGltfTemplate(presetKey) {
   if (key.startsWith('terrain_')) return generateTerrainTemplate(key);
   const b = new GltfBuilder();
 
-  if (key === 'creature_melee' || key === 'creature_ranged' || key === 'boss_titan') {
+  if (
+    key === 'creature_melee' ||
+    key === 'creature_ranged' ||
+    key === 'creature_amphibious' ||
+    key === 'boss_titan'
+  ) {
     const isBoss = key === 'boss_titan';
     const isRanged = key === 'creature_ranged';
+    const isAmphibious = key === 'creature_amphibious';
     const scaleF = isBoss ? 2.1 : 1.0;
     const materials = [
       {
@@ -771,9 +825,27 @@ export function generateGltfTemplate(presetKey) {
         }
       : undefined;
 
+    const creatureFormatExtras = {
+      luminaCreatureFormat: {
+        version: '2.3',
+        units: '1 unit = 1m, +Z forward, Y = 0 ground/waterline',
+        axisConvention: 'glTF/Three.js +Z forward (in Blender with export_yup=True, build Head toward -Y and Tail toward +Y)',
+        habitats: ['LAND', 'WATER', 'AMPHIBIOUS'],
+        recommendedHabitat: isAmphibious ? 'AMPHIBIOUS' : 'LAND',
+        clipConventions: {
+          idle: 'Required — breathing / standing loop',
+          walk: 'Required for LAND & AMPHIBIOUS — ground locomotion loop',
+          swim: 'Required for WATER & AMPHIBIOUS — swimming loop played automatically in water',
+          attack: 'Combat strike / bite / cast clip',
+          hurt: 'Optional — brief flinch on damage',
+          death: 'Optional — defeat animation',
+        },
+      },
+    };
+
     const nodes = isBoss
       ? [
-          { name: 'BossRoot', children: [1, 5, 6], extras: bossExtras },
+          { name: 'BossRoot', children: [1, 5, 6], extras: { ...creatureFormatExtras, ...bossExtras } },
           { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2, 3, 4] },
           { name: 'Boss_Core', translation: [0, 1.15, 0.52], mesh: 1 },
           { name: 'Boss_Arm_L', translation: [1.18, 1.85, 0], mesh: 2 },
@@ -783,19 +855,28 @@ export function generateGltfTemplate(presetKey) {
         ]
       : isRanged
         ? [
-            { name: 'CreatureRoot', children: [1, 3, 4] },
+            { name: 'CreatureRoot', children: [1, 3, 4], extras: creatureFormatExtras },
             { name: 'Core_Float', translation: [0, 0.75, 0], mesh: 1, children: [2] },
             { name: 'Wisp_Rocks', translation: [0, 0, 0], mesh: 0 },
             { name: 'Attack_Origin', translation: [0, 1.1, 0.65] },
             { name: 'VFX_Origin', translation: [0, 1.0, 0] },
           ]
-        : [
-            { name: 'CreatureRoot', children: [1, 3, 4] },
-            { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2] },
-            { name: 'Head', translation: [0, 0.65, 0.42], mesh: 1 },
-            { name: 'VFX_Origin', translation: [0, 0.6, 0] },
-            { name: 'Head_Top', translation: [0, 1.45, 0] },
-          ];
+        : isAmphibious
+          ? [
+              { name: 'CreatureRoot', children: [1, 4, 5], extras: creatureFormatExtras },
+              { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2, 3] },
+              { name: 'Head', translation: [0, 0.48, 0.58], mesh: 1 },
+              { name: 'Tail_Fin', translation: [0, 0.35, -0.62], mesh: 2 },
+              { name: 'VFX_Origin', translation: [0, 0.55, 0] },
+              { name: 'Head_Top', translation: [0, 1.25, 0] },
+            ]
+          : [
+              { name: 'CreatureRoot', children: [1, 3, 4], extras: creatureFormatExtras },
+              { name: 'Body', translation: [0, 0, 0], mesh: 0, children: [2] },
+              { name: 'Head', translation: [0, 0.65, 0.42], mesh: 1 },
+              { name: 'VFX_Origin', translation: [0, 0.6, 0] },
+              { name: 'Head_Top', translation: [0, 1.45, 0] },
+            ];
 
     const anims = [];
     // idle
@@ -859,6 +940,48 @@ export function generateGltfTemplate(presetKey) {
       anims.push({
         name: 'enrage',
         samplers: [{ input: tEnr, output: sEnr, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
+      });
+    } else if (isAmphibious) {
+      // swim (side-to-side undulating tail stroke + gentle body yaw)
+      const tSwim = b.addFloatAccessor([0, 0.3, 0.6, 0.9, 1.2], 'SCALAR', [0], [1.2]);
+      const qTail = b.addFloatAccessor(
+        [
+          0, 0, 0, 1,
+          0, 0.259, 0, 0.966,
+          0, 0, 0, 1,
+          0, -0.259, 0, 0.966,
+          0, 0, 0, 1,
+        ],
+        'VEC4'
+      );
+      const qBodySwim = b.addFloatAccessor(
+        [
+          0, 0, 0, 1,
+          0, -0.07, 0, 0.9975,
+          0, 0, 0, 1,
+          0, 0.07, 0, 0.9975,
+          0, 0, 0, 1,
+        ],
+        'VEC4'
+      );
+      anims.push({
+        name: 'swim',
+        samplers: [
+          { input: tSwim, output: qTail, interpolation: 'LINEAR' },
+          { input: tSwim, output: qBodySwim, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 3, path: 'rotation' } },
+          { sampler: 1, target: { node: 1, path: 'rotation' } },
+        ],
+      });
+
+      const tDeath = b.addFloatAccessor([0, 0.6], 'SCALAR', [0], [0.6]);
+      const sDeath = b.addFloatAccessor([1, 1, 1, 0.08, 0.08, 0.08], 'VEC3');
+      anims.push({
+        name: 'death',
+        samplers: [{ input: tDeath, output: sDeath, interpolation: 'LINEAR' }],
         channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
       });
     } else if (isRanged) {
@@ -934,7 +1057,7 @@ export function generateGltfTemplate(presetKey) {
 
     const tIdle = b.addFloatAccessor([0, 1.0, 2.0], 'SCALAR', [0], [2.0]);
     const pIdle = b.addFloatAccessor([0, 0.56, 0, 0, 0.59, 0, 0, 0.56, 0], 'VEC3');
-    const tRun = b.addFloatAccessor([0, 0.25, 0.5, 0.75, 1.0], 'SCALAR', [0], [1.0]);
+    const tWalk = b.addFloatAccessor([0, 0.25, 0.5, 0.75, 1.0], 'SCALAR', [0], [1.0]);
     const qLegFwd = b.addFloatAccessor(
       [0, 0, 0, 1, 0.34, 0, 0, 0.9404, 0, 0, 0, 1, -0.34, 0, 0, 0.9404, 0, 0, 0, 1],
       'VEC4'
@@ -943,6 +1066,83 @@ export function generateGltfTemplate(presetKey) {
       [0, 0, 0, 1, -0.34, 0, 0, 0.9404, 0, 0, 0, 1, 0.34, 0, 0, 0.9404, 0, 0, 0, 1],
       'VEC4'
     );
+    // Sprint animation (faster 0.52s stride, larger leg/arm swing + forward torso lean)
+    const tSprint = b.addFloatAccessor([0, 0.13, 0.26, 0.39, 0.52], 'SCALAR', [0], [0.52]);
+    const qSprintFwd = b.addFloatAccessor(
+      [0, 0, 0, 1, 0.56, 0, 0, 0.8285, 0, 0, 0, 1, -0.56, 0, 0, 0.8285, 0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSprintBack = b.addFloatAccessor(
+      [0, 0, 0, 1, -0.56, 0, 0, 0.8285, 0, 0, 0, 1, 0.56, 0, 0, 0.8285, 0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSprintLean = b.addFloatAccessor(
+      [0.14, 0, 0, 0.9901, 0.17, 0, 0, 0.9854, 0.14, 0, 0, 0.9901, 0.17, 0, 0, 0.9854, 0.14, 0, 0, 0.9901],
+      'VEC4'
+    );
+    const pSprintBob = b.addFloatAccessor(
+      [0, 0.54, 0, 0, 0.63, 0, 0, 0.54, 0, 0, 0.63, 0, 0, 0.54, 0],
+      'VEC3'
+    );
+    // Dodge roll animation (0.32s forward tuck roll)
+    const tDodge = b.addFloatAccessor([0, 0.16, 0.32], 'SCALAR', [0], [0.32]);
+    const qDodge = b.addFloatAccessor([0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, -1], 'VEC4');
+    const pDodge = b.addFloatAccessor([0, 0.56, 0, 0, 0.86, 0, 0, 0.56, 0], 'VEC3');
+    // Melee attack sample clip (0.38s wind-up -> diagonal slash -> follow-through)
+    const tMelee = b.addFloatAccessor([0, 0.09, 0.22, 0.38], 'SCALAR', [0], [0.38]);
+    const qMeleeArmR = b.addFloatAccessor(
+      [
+        -0.12, 0, -0.07, 0.9903,
+        -0.66, 0.18, -0.34, 0.645,
+        -0.18, -0.32, 0.28, 0.887,
+        -0.12, 0, -0.07, 0.9903,
+      ],
+      'VEC4'
+    );
+    const qMeleeBody = b.addFloatAccessor(
+      [
+        0, 0, 0, 1,
+        0, 0.25, 0, 0.9682,
+        0, -0.24, 0, 0.9708,
+        0, 0, 0, 1,
+      ],
+      'VEC4'
+    );
+    // Bow draw sample clip (0.45s archer stance: Arm_L extends forward holding bow, Arm_R draws string back)
+    const tBow = b.addFloatAccessor([0, 0.28, 0.45], 'SCALAR', [0], [0.45]);
+    const qBowBody = b.addFloatAccessor(
+      [
+        0, 0, 0, 1,
+        0, 0.30, 0, 0.9539,
+        0, 0.30, 0, 0.9539,
+      ],
+      'VEC4'
+    );
+    const qBowHead = b.addFloatAccessor(
+      [
+        0, 0, 0, 1,
+        0, -0.28, 0, 0.96,
+        0, -0.28, 0, 0.96,
+      ],
+      'VEC4'
+    );
+    const qBowArmL = b.addFloatAccessor(
+      [
+        0, 0, 0, 1,
+        -0.68, -0.22, -0.06, 0.696,
+        -0.68, -0.22, -0.06, 0.696,
+      ],
+      'VEC4'
+    );
+    const qBowArmR = b.addFloatAccessor(
+      [
+        -0.55, 0.15, -0.15, 0.808,
+        -0.52, -0.22, -0.48, 0.672,
+        -0.52, -0.22, -0.48, 0.672,
+      ],
+      'VEC4'
+    );
+
     const animations = [
       {
         name: 'idle',
@@ -950,16 +1150,70 @@ export function generateGltfTemplate(presetKey) {
         channels: [{ sampler: 0, target: { node: 1, path: 'translation' } }],
       },
       {
-        name: 'run',
+        name: 'walk',
         samplers: [
-          { input: tRun, output: qLegFwd, interpolation: 'LINEAR' },
-          { input: tRun, output: qLegBack, interpolation: 'LINEAR' },
+          { input: tWalk, output: qLegFwd, interpolation: 'LINEAR' },
+          { input: tWalk, output: qLegBack, interpolation: 'LINEAR' },
         ],
         channels: [
           { sampler: 0, target: { node: 6, path: 'rotation' } },
           { sampler: 1, target: { node: 7, path: 'rotation' } },
           { sampler: 1, target: { node: 3, path: 'rotation' } },
           { sampler: 0, target: { node: 4, path: 'rotation' } },
+        ],
+      },
+      {
+        name: 'sprint',
+        samplers: [
+          { input: tSprint, output: qSprintFwd, interpolation: 'LINEAR' },
+          { input: tSprint, output: qSprintBack, interpolation: 'LINEAR' },
+          { input: tSprint, output: qSprintLean, interpolation: 'LINEAR' },
+          { input: tSprint, output: pSprintBob, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 6, path: 'rotation' } },
+          { sampler: 1, target: { node: 7, path: 'rotation' } },
+          { sampler: 1, target: { node: 3, path: 'rotation' } },
+          { sampler: 0, target: { node: 4, path: 'rotation' } },
+          { sampler: 2, target: { node: 1, path: 'rotation' } },
+          { sampler: 3, target: { node: 1, path: 'translation' } },
+        ],
+      },
+      {
+        name: 'dodge_roll',
+        samplers: [
+          { input: tDodge, output: qDodge, interpolation: 'LINEAR' },
+          { input: tDodge, output: pDodge, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 1, path: 'rotation' } },
+          { sampler: 1, target: { node: 1, path: 'translation' } },
+        ],
+      },
+      {
+        name: 'attack_melee',
+        samplers: [
+          { input: tMelee, output: qMeleeArmR, interpolation: 'LINEAR' },
+          { input: tMelee, output: qMeleeBody, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 4, path: 'rotation' } },
+          { sampler: 1, target: { node: 1, path: 'rotation' } },
+        ],
+      },
+      {
+        name: 'bow_draw',
+        samplers: [
+          { input: tBow, output: qBowBody, interpolation: 'LINEAR' },
+          { input: tBow, output: qBowHead, interpolation: 'LINEAR' },
+          { input: tBow, output: qBowArmL, interpolation: 'LINEAR' },
+          { input: tBow, output: qBowArmR, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 1, path: 'rotation' } },
+          { sampler: 1, target: { node: 2, path: 'rotation' } },
+          { sampler: 2, target: { node: 3, path: 'rotation' } },
+          { sampler: 3, target: { node: 4, path: 'rotation' } },
         ],
       },
     ];
@@ -984,6 +1238,155 @@ export function generateGltfTemplate(presetKey) {
 
     return {
       filename: GLTF_TEMPLATE_PRESETS.humanoid_player.filename,
+      json: JSON.stringify(gltfDoc, null, 2),
+    };
+  }
+
+  // ===== WEAPONS, CONSUMABLES, TACTICAL ITEMS, CURRENCIES & MANA STONES =====
+  if (
+    key === 'weapon_melee' ||
+    key === 'weapon_ranged' ||
+    key === 'item_consumable' ||
+    key === 'item_tactical' ||
+    key === 'currency_mana_stone'
+  ) {
+    const isWeapon = key === 'weapon_melee' || key === 'weapon_ranged';
+    const isCrystal = key === 'currency_mana_stone';
+    const isConsumable = key === 'item_consumable';
+
+    const materials = [
+      {
+        name: isWeapon ? 'Mat_Weapon_Primary' : isCrystal ? 'Mat_Crystal_Core' : 'Mat_Item_Body',
+        pbrMetallicRoughness: {
+          baseColorFactor: isCrystal
+            ? [0.98, 0.78, 0.22, 1]
+            : isConsumable
+              ? [0.22, 0.74, 0.97, 1]
+              : isWeapon
+                ? [0.78, 0.82, 0.88, 1]
+                : [0.88, 0.45, 0.2, 1],
+          metallicFactor: isWeapon ? 0.82 : isCrystal ? 0.35 : 0.15,
+          roughnessFactor: isCrystal ? 0.18 : 0.35,
+        },
+        emissiveFactor: isCrystal ? [0.42, 0.3, 0.05] : isConsumable ? [0.08, 0.28, 0.38] : [0, 0, 0],
+      },
+      {
+        name: 'Mat_Accent',
+        pbrMetallicRoughness: {
+          baseColorFactor: [0.38, 0.26, 0.16, 1],
+          metallicFactor: 0.25,
+          roughnessFactor: 0.55,
+        },
+      },
+    ];
+
+    const primaryMesh = isWeapon
+      ? b.addMesh(
+          key === 'weapon_ranged'
+            ? buildBoxGeometry(0.05, -0.55, 0.55, 0.12)
+            : buildBoxGeometry(0.04, 0.0, 0.92, 0.025),
+          0,
+          key === 'weapon_ranged' ? 'Bow_Frame_Mesh' : 'Blade_Mesh'
+        )
+      : isCrystal
+        ? b.addMesh(buildBoxGeometry(0.18, 0.1, 0.58, 0.18), 0, 'Crystal_Mesh')
+        : b.addMesh(buildBoxGeometry(0.16, 0.0, 0.42, 0.16), 0, 'Item_Body_Mesh');
+
+    const secondaryMesh = b.addMesh(
+      isWeapon
+        ? buildBoxGeometry(0.14, -0.18, 0.04, 0.04)
+        : isCrystal
+          ? buildBoxGeometry(0.28, 0.3, 0.34, 0.28)
+          : buildBoxGeometry(0.09, 0.42, 0.52, 0.09),
+      1,
+      isWeapon ? 'Grip_Mesh' : isCrystal ? 'Halo_Ring_Mesh' : 'Cap_Detail_Mesh'
+    );
+    const meshes = [primaryMesh, secondaryMesh];
+
+    const nodes = isWeapon
+      ? [
+          { name: 'WeaponRoot', children: [1, 3] },
+          { name: 'Grip_Socket', translation: [0, 0, 0], mesh: 1, children: [2] },
+          { name: key === 'weapon_ranged' ? 'Bow_Frame' : 'Blade_Mesh', translation: [0, 0.06, 0], mesh: 0 },
+          { name: 'VFX_Origin', translation: [0, 0.5, 0] },
+        ]
+      : isCrystal
+        ? [
+            { name: 'CrystalRoot', children: [1, 3] },
+            { name: 'Crystal_Core', translation: [0, 0, 0], mesh: 0, children: [2] },
+            { name: 'Halo_Ring', translation: [0, 0, 0], mesh: 1 },
+            { name: 'VFX_Origin', translation: [0, 0.35, 0] },
+          ]
+        : [
+            { name: 'ItemRoot', children: [1, 3] },
+            { name: isConsumable ? 'Bottle_Body' : 'Prop_Body', translation: [0, 0, 0], mesh: 0, children: [2] },
+            { name: isConsumable ? 'Liquid_Core' : 'Fuse_Socket', translation: [0, 0, 0], mesh: 1 },
+            { name: 'VFX_Origin', translation: [0, 0.35, 0] },
+          ];
+
+    const animations = [];
+    const tSpin = b.addFloatAccessor([0, 0.8, 1.6], 'SCALAR', [0], [1.6]);
+    const qSpin = b.addFloatAccessor([0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, -1], 'VEC4');
+    const pHover = b.addFloatAccessor([0, 0, 0, 0, 0.16, 0, 0, 0, 0], 'VEC3');
+    animations.push({
+      name: isCrystal ? 'idle_spin' : 'idle_drop',
+      samplers: [
+        { input: tSpin, output: qSpin, interpolation: 'LINEAR' },
+        { input: tSpin, output: pHover, interpolation: 'LINEAR' },
+      ],
+      channels: [
+        { sampler: 0, target: { node: 1, path: 'rotation' } },
+        { sampler: 1, target: { node: 1, path: 'translation' } },
+      ],
+    });
+
+    const tAct = b.addFloatAccessor([0, 0.18, 0.4], 'SCALAR', [0], [0.4]);
+    const sAct = b.addFloatAccessor([1, 1, 1, 1.22, 0.84, 1.22, 1, 1, 1], 'VEC3');
+    animations.push({
+      name:
+        key === 'weapon_melee'
+          ? 'equip_swing'
+          : key === 'weapon_ranged'
+            ? 'bow_draw'
+            : isCrystal
+              ? 'drop_bounce'
+              : isConsumable
+                ? 'use_drink'
+                : 'throw_activate',
+      samplers: [{ input: tAct, output: sAct, interpolation: 'LINEAR' }],
+      channels: [{ sampler: 0, target: { node: 1, path: 'scale' } }],
+    });
+
+    if (isWeapon) {
+      const tSk = b.addFloatAccessor([0, 0.25, 0.5], 'SCALAR', [0], [0.5]);
+      const qSk = b.addFloatAccessor([0, 0, 0, 1, 0.5, 0, 0, 0.866, 0, 0, 0, 1], 'VEC4');
+      animations.push({
+        name: key === 'weapon_ranged' ? 'bow_release' : 'skill_active',
+        samplers: [{ input: tSk, output: qSk, interpolation: 'LINEAR' }],
+        channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }],
+      });
+    }
+
+    const bufferInfo = b.toBase64Uri();
+    const gltfDoc = {
+      asset: {
+        version: '2.0',
+        generator: 'Lumina Open-World Item/Weapon/Currency Template Generator v1.10',
+        copyright: "Lumina: Meadow's Edge (1 unit = 1m, +Z forward, Y = 0 ground)",
+      },
+      scene: 0,
+      scenes: [{ name: `Lumina_${key}_Template`, nodes: [0] }],
+      nodes,
+      meshes,
+      materials,
+      animations,
+      buffers: [bufferInfo],
+      bufferViews: b.bufferViews,
+      accessors: b.accessors,
+    };
+
+    return {
+      filename: GLTF_TEMPLATE_PRESETS[key].filename,
       json: JSON.stringify(gltfDoc, null, 2),
     };
   }

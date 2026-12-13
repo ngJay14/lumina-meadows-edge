@@ -11,6 +11,8 @@ export const mobileInput = {
   joystickActive: false,
   /** Whether the Mobile Hold-to-Interact/Revive/Open Airdrop button is currently held */
   holdingInteract: false,
+  /** Whether the Mobile Sprint button is active */
+  sprinting: false,
 
   /** Hold-to-Aim state from Mobile Attack / Bow / Skill buttons */
   aimActive: false,
@@ -26,6 +28,7 @@ export const mobileInput = {
   triggerWeaponArt: null as ((overrideYaw?: number) => void) | null,
   triggerTactical: null as (() => void) | null,
   triggerTorch: null as (() => void) | null,
+  triggerStaminaItem: null as (() => void) | null,
 };
 
 export function resetMobileJoystick(): void {
@@ -33,6 +36,7 @@ export function resetMobileJoystick(): void {
   mobileInput.moveY = 0;
   mobileInput.joystickActive = false;
   mobileInput.holdingInteract = false;
+  mobileInput.sprinting = false;
   mobileInput.aimActive = false;
   mobileInput.aimHasDir = false;
 }
