@@ -2,6 +2,18 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.11.2] - 2026-12-14
+
+### Fixed
+- **Co-op Player Level Sync (`src/components/entities/RemotePlayers.tsx`, `src/components/canvas/NetworkSync.tsx`, `src/net/multiplayerClient.ts`, `server/multiplayer.mjs`)**: Fixed remounted remote `<Html>` nameplates staying stuck on stale `meta.level` by resetting cached DOM refs on visibility toggle and comparing directly against DOM text, included `pkt.level` in binary `PLAYER_STATE` delta signatures, synchronized live `PLAYER_STATE` / `PLAYER_META` level updates into `roomPlayers`, and prevented duplicate saved-player snapshot assignment on late Co-op resume.
+- **Co-op Boss Room Reset on Party Wipe (`server/roomSim.mjs`, `src/net/multiplayerClient.ts`, `src/store/useGameStore.ts`)**: Added `RoomSimulation.resetBoss()` triggered after a 1.5s grace window whenever an active boss arena has zero living and zero downed players — restoring full HP, Phase 1, home position, clearing active telegraphs/minions/mud puddles (`BOSS_MUD_CLEAR`), and broadcasting `BOSS_HP_SYNC` (`reset: true`, `active: false`).
+- **In-World Only Shop & Forge Access (`src/components/ui/HUD.tsx`, `src/store/useGameStore.ts`, `src/components/entities/Player.tsx`)**: Removed the always-visible Forge/Shop HUD buttons from both Mobile top-right and Desktop hotbar Slot 7, and enforced the `nearbyForge` proximity guard in `toggleForge()` across all game modes (`SOLO`, `COOP`, `PVP`).
+- **Mobile Sprint / Minimap Overlap (`src/components/ui/MobileControls.tsx`)**: Relocated the mobile Sprint control out of the overlapping top-right stack into a dedicated tap-to-toggle button beside the left Virtual Joystick (`auto-clears` on stamina exhaustion), eliminating collisions with both Torch and the Minimap.
+
+### Changed
+- **Individual Contribution-Based Co-op EXP & Proximity Mob Level Scaling (`server/roomSim.mjs`, `src/store/useGameStore.ts`)**: Replaced room-wide `PARTY_EXP` broadcasts with per-entity `damageByPlayer` tracking so only players who damage a monster/boss earn EXP (100% solo kill, 115% proportional synergy pool on multi-player kills, 0 EXP for uninvolved peers). Replaced summed party-level mob scaling with 42m proximity-based average level scaling (`getTargetEnemyLevelAt`) that only rescales idle/patrolling or respawning mobs.
+- **Mobile Camera Zoom, Collapsible Settings Bar & Ergonomic Controls Redesign (`src/components/canvas/CameraRig.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/MobileControls.tsx`)**: Brought the mobile isometric camera ~24% closer (`(11.0, 13.3, 11.0)` vs desktop `(14.5, 17.5, 14.5)`), collapsed Mobile top-right utilities (`Language`, `Graphics`, `Fullscreen`, `Mute`) into an expandable Settings popover alongside `Bag` and `Pause`, and redesigned the right-hand mobile combat arc (`max height 126px`, translucent obsidian glass, `>= 44px` touch targets, centered contextual Interact pill).
+
 ## [1.11.1] - 2026-12-13
 
 ### Fixed

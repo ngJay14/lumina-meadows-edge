@@ -271,7 +271,7 @@ export function NetworkSync() {
       }
       wasMovingRef.current = isMovingNow;
 
-      const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0}`;
+      const sig = `${pkt.position[0]},${pkt.position[2]},${pkt.yaw.toFixed(1)},${pkt.playerState},${pkt.hp},${pkt.level},${pkt.isAttacking ? 1 : 0},${pkt.usingBow ? 1 : 0},${pkt.isDodging ? 1 : 0},${pkt.inStealth ? 1 : 0},${pkt.isDowned ? 1 : 0},${pkt.torchActive ? 1 : 0}`;
       const forceStopPush = stopRedundancyRef.current > 0;
       if (forceStopPush || sig !== lastPlayerSigRef.current || elapsedPlayer >= 400) {
         if (forceStopPush) stopRedundancyRef.current -= 1;

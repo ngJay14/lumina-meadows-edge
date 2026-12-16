@@ -2559,10 +2559,21 @@ export function startMultiplayerServer(port = PORT) {
             const savedList = Array.isArray(room.resumedCoopSave.players)
               ? room.resumedCoopSave.players
               : [];
+            const claimedSnapshots = new Set();
+            for (const activePeer of room.players.values()) {
+              if (activePeer.id !== client.id && activePeer.progressSnapshot) {
+                claimedSnapshots.add(activePeer.progressSnapshot);
+              }
+            }
             lateResumedPlayer =
-              savedList.find((sp) => profileId && sp.profileId === profileId) ||
               savedList.find(
-                (sp) => sp.name && sp.name.toLowerCase() === name.toLowerCase()
+                (sp) => !claimedSnapshots.has(sp) && profileId && sp.profileId === profileId
+              ) ||
+              savedList.find(
+                (sp) =>
+                  !claimedSnapshots.has(sp) &&
+                  sp.name &&
+                  sp.name.toLowerCase() === name.toLowerCase()
               ) ||
               null;
             if (lateResumedPlayer) {

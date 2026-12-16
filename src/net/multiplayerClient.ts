@@ -446,7 +446,12 @@ class MultiplayerClient {
       if (existing) {
         existing.name = p.name;
         existing.cloakColor = p.cloakColor;
-        existing.level = p.level;
+        // Preserve fresher live level if a recent binary/meta packet already updated it within 2s
+        const recentlyUpdatedLive =
+          existing.lastUpdated > 0 && performance.now() - existing.lastUpdated < 2000;
+        if (!recentlyUpdatedLive || p.level > existing.level) {
+          existing.level = p.level;
+        }
         existing.hp = p.hp;
         existing.maxHp = p.maxHp;
         if (typeof p.damageDealt === 'number') existing.damageDealt = p.damageDealt;
@@ -1080,7 +1085,16 @@ class MultiplayerClient {
         if (typeof msg.name === 'string') rp.name = msg.name;
         if (typeof msg.cloakColor === 'string') rp.cloakColor = msg.cloakColor;
         if (typeof msg.maxHp === 'number') rp.maxHp = msg.maxHp;
-        if (typeof msg.level === 'number') rp.level = msg.level;
+        if (typeof msg.level === 'number' && msg.level !== rp.level) {
+          rp.level = msg.level;
+          rp.lastUpdated = performance.now();
+          const curPlayers = store.roomPlayers;
+          if (curPlayers.some((m) => m.id === pid && m.level !== rp.level)) {
+            store.setMultiplayerPatch({
+              roomPlayers: curPlayers.map((m) => (m.id === pid ? { ...m, level: rp.level } : m)),
+            });
+          }
+        }
         if (typeof msg.meleeColor === 'string') rp.meleeColor = msg.meleeColor;
         if (typeof msg.meleeType === 'string') rp.meleeType = msg.meleeType as WeaponType;
         if (typeof msg.meleeRarity === 'string') rp.meleeRarity = msg.meleeRarity as Rarity;
@@ -1306,6 +1320,15 @@ class MultiplayerClient {
         break;
       }
 
+      case 'BOSS_MUD_CLEAR': {
+        const center = Array.isArray(payload.arenaCenter)
+          ? (payload.arenaCenter as [number, number])
+          : null;
+        const radius = Number(payload.arenaRadius ?? 28);
+        store.clearBossMudInArena(center, radius);
+        break;
+      }
+
       case 'BOSS_HP_SYNC': {
         if (store.isHost && !gameRefs.serverAuthoritativeSim) break;
         const localBossHurtUntil =
@@ -1320,7 +1343,8 @@ class MultiplayerClient {
           (Number(payload.phase ?? 1) === 2 ? 2 : 1) as 1 | 2,
           localBossHurtUntil,
           Boolean(payload.shrineLit),
-          payload.bossId ? String(payload.bossId) : 'boss-1'
+          payload.bossId ? String(payload.bossId) : 'boss-1',
+          Boolean(payload.reset)
         );
         break;
       }
@@ -1690,8 +1714,16 @@ class MultiplayerClient {
       rp.maxHp = decoded.maxHp;
       const prevLevel = rp.level;
       rp.level = decoded.level;
-      if (rp.level !== prevLevel && store.isHost && store.started) {
-        store.syncEnemiesToTotalPlayerLevel();
+      if (rp.level !== prevLevel) {
+        const curPlayers = store.roomPlayers;
+        if (curPlayers.some((m) => m.id === pid && m.level !== rp.level)) {
+          store.setMultiplayerPatch({
+            roomPlayers: curPlayers.map((m) => (m.id === pid ? { ...m, level: rp.level } : m)),
+          });
+        }
+        if (store.isHost && store.started) {
+          store.syncEnemiesToTotalPlayerLevel();
+        }
       }
       rp.alive = decoded.alive;
       if (rp.hp > 0 && rp.alive && rp.playerState === 'DEAD') {

@@ -1060,8 +1060,15 @@ export function Player() {
         if (!gameRefs.isSwimmingLocal) storeNow.useTorch();
       } else if (code === 'KeyB') {
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
-          resetAllInputs();
-          storeNow.toggleForge();
+          if (storeNow.forgeOpen) {
+            storeNow.toggleForge(false);
+          } else if (storeNow.nearbyForge) {
+            resetAllInputs();
+            const p = gameRefs.playerPosition;
+            storeNow.toggleForge(true, findNearbyDynamicShopForge(p.x, p.z, 0.5));
+          } else {
+            storeNow.toggleForge(true);
+          }
         }
       } else if (
         (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') &&

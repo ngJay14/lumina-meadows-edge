@@ -439,12 +439,39 @@ export class RoomSimulation {
     return this._creatureAssetCache.get(creatureId) || null;
   }
 
-  getTotalPlayerLevel() {
+  getAveragePlayerLevel() {
     let sum = 0;
+    let count = 0;
     for (const p of this.room.players.values()) {
       sum += Math.max(1, Math.round(p.level || 1));
+      count += 1;
     }
-    return Math.max(1, sum);
+    return count > 0 ? Math.max(1, Math.round(sum / count)) : 1;
+  }
+
+  getTargetEnemyLevelAt(x, z) {
+    const PROXIMITY_RADIUS_SQ = 42 * 42;
+    let nearSum = 0;
+    let nearCount = 0;
+    for (const p of this.room.players.values()) {
+      if (!p.alive || p.hp <= 0 || p.playerState === 'DEAD') continue;
+      const px = typeof p.x === 'number' ? p.x : 0;
+      const pz = typeof p.z === 'number' ? p.z : 29;
+      const dx = px - x;
+      const dz = pz - z;
+      if (dx * dx + dz * dz <= PROXIMITY_RADIUS_SQ) {
+        nearSum += Math.max(1, Math.round(p.level || 1));
+        nearCount += 1;
+      }
+    }
+    if (nearCount > 0) {
+      return Math.max(1, Math.round(nearSum / nearCount));
+    }
+    return this.getAveragePlayerLevel();
+  }
+
+  getTotalPlayerLevel() {
+    return this.getAveragePlayerLevel();
   }
 
   createInitialBosses() {
@@ -509,6 +536,8 @@ export class RoomSimulation {
         dashState: null,
         enteredPhases: new Set([1]),
         recoveryDur: 1.05,
+        emptyArenaSince: 0,
+        damageByPlayer: new Map(),
       };
     });
   }
@@ -607,6 +636,7 @@ export class RoomSimulation {
         lastBurnTickAt: 0,
         isMinion: false,
         arenaId: null,
+        damageByPlayer: new Map(),
       });
       return true;
     };
@@ -709,20 +739,25 @@ export class RoomSimulation {
   }
 
   syncEnemiesToTotalPlayerLevel(forceRescale = false) {
-    const totalLv = this.getTotalPlayerLevel();
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (!forceRescale && e.level === totalLv) continue;
-      const scaled = computeScaledEnemyStats(e.kind, totalLv, this.diff);
+      if (e.state === 'DEAD') continue;
+      // Avoid abruptly rescaling a monster mid-combat unless forced by config reload
+      if (!forceRescale && e.state !== 'IDLE' && e.state !== 'PATROL') continue;
+      const targetLv = this.getTargetEnemyLevelAt(
+        typeof e.x === 'number' ? e.x : e.spawnX,
+        typeof e.z === 'number' ? e.z : e.spawnZ
+      );
+      if (!forceRescale && e.level === targetLv) continue;
+      const scaled = computeScaledEnemyStats(e.kind, targetLv, this.diff);
       const hpRatio = e.maxHp > 0 ? e.hp / e.maxHp : 1;
       e.level = scaled.level;
       e.maxHp = scaled.maxHp;
       e.attack = scaled.attack;
       e.defense = scaled.defense;
       e.expReward = scaled.expReward;
-      if (e.state !== 'DEAD') {
-        e.hp = Math.max(1, Math.min(scaled.maxHp, Math.round(scaled.maxHp * hpRatio)));
-      }
+      e.hp = Math.max(1, Math.min(scaled.maxHp, Math.round(scaled.maxHp * hpRatio)));
+      this.lastSyncedEnemyState.delete(e.id);
     }
   }
 
@@ -860,6 +895,11 @@ export class RoomSimulation {
           }
         }
       }
+    }
+
+    // 0c. Smooth proximity-based mob level rescale for idle/patrolling mobs every 3 seconds
+    if (this.tickCount % 60 === 0) {
+      this.syncEnemiesToTotalPlayerLevel(false);
     }
 
     const timers = getActiveGameConfig().worldTimers;
@@ -1043,13 +1083,16 @@ export class RoomSimulation {
         }
         const near = this.findNearestLivingPlayer(e.spawnX, e.spawnZ);
         if (!near || near.dist > 14) {
-          const scaled = computeScaledEnemyStats(e.kind, this.getTotalPlayerLevel(), this.diff);
+          const targetLv = this.getTargetEnemyLevelAt(e.spawnX, e.spawnZ);
+          const scaled = computeScaledEnemyStats(e.kind, targetLv, this.diff);
           e.level = scaled.level;
           e.maxHp = scaled.maxHp;
           e.hp = scaled.maxHp;
           e.attack = scaled.attack;
           e.defense = scaled.defense;
           e.expReward = scaled.expReward;
+          if (e.damageByPlayer) e.damageByPlayer.clear();
+          else e.damageByPlayer = new Map();
           e.x = e.spawnX;
           e.z = e.spawnZ;
           e.vx = 0;
@@ -1480,8 +1523,33 @@ export class RoomSimulation {
           payload: { bossId: b.id },
         });
       }
+
+      // Check if ANY downed player is still inside the boss arena waiting for revive
+      let anyDownedInArena = false;
+      for (const p of this.room.players.values()) {
+        const pDowned = Boolean(p.isDowned || p.playerState === 'DOWNED');
+        if (!pDowned) continue;
+        const px = typeof p.x === 'number' ? p.x : 0;
+        const pz = typeof p.z === 'number' ? p.z : 29;
+        if (Math.hypot(px - b.arenaCenter[0], pz - b.arenaCenter[1]) <= bossWallRadius + 1.5) {
+          anyDownedInArena = true;
+          break;
+        }
+      }
+
+      if (!anyDownedInArena) {
+        if (!b.emptyArenaSince) {
+          b.emptyArenaSince = now;
+        } else if (now - b.emptyArenaSince >= 1500) {
+          this.resetBoss(b);
+        }
+      } else {
+        b.emptyArenaSince = 0;
+      }
       return;
     }
+
+    b.emptyArenaSince = 0;
 
     const dist = Math.max(0.001, nearest.dist);
     const dirX = (nearest.x - b.x) / dist;
@@ -1917,13 +1985,106 @@ export class RoomSimulation {
     });
   }
 
+  resetBoss(b) {
+    if (!b || b.defeated) return;
+    b.active = false;
+    b.hp = b.maxHp;
+    b.phase = 1;
+    b.x = b.arenaCenter[0];
+    b.z = b.arenaCenter[1] - 2.5;
+    b.vx = 0;
+    b.vz = 0;
+    b.kbX = 0;
+    b.kbZ = 0;
+    b.yaw = 0;
+    b.state = 'IDLE';
+    b.aiPhase = 'CHASE';
+    b.timer = 0;
+    b.skill = 'NONE';
+    b.skillIndex = 0;
+    b.slamTargetX = b.arenaCenter[0];
+    b.slamTargetZ = b.arenaCenter[1];
+    b.mireTargets = [];
+    b.mireSpitReadyAt = 0;
+    b.hurtUntil = 0;
+    b.burnUntil = 0;
+    b.lastBurnTickAt = 0;
+    b.summonedMinions = false;
+    b.cooldownReadyAt = {};
+    b.activeSkillDef = null;
+    b.activeSkillSlot = null;
+    b.activeTelegraphPlan = null;
+    b.dashState = null;
+    b.enteredPhases = new Set([1]);
+    b.emptyArenaSince = 0;
+    if (b.damageByPlayer) b.damageByPlayer.clear();
+    this.lastSyncedBossState.delete(b.id);
+
+    // Despawn any living minions summoned by this boss
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.isMinion && e.arenaId === b.id && e.state !== 'DEAD') {
+        e.state = 'DEAD';
+        e.hp = 0;
+        e.vx = 0;
+        e.vz = 0;
+        e.respawnAt = 0;
+        this.lastSyncedEnemyState.delete(e.id);
+        this.cb.broadcastRoom(this.room, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'ENEMY_HP_SYNC',
+          payload: { enemyId: e.id, hp: 0, maxHp: e.maxHp, state: 'DEAD', isHurt: false },
+        });
+      }
+    }
+
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'BOSS_TELEGRAPH_CLEAR',
+      payload: { bossId: b.id },
+    });
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'BOSS_MUD_CLEAR',
+      payload: {
+        bossId: b.id,
+        arenaCenter: b.arenaCenter,
+        arenaRadius: b.wallRadius || SHRINE_WALL_RADIUS,
+      },
+    });
+    this.cb.broadcastRoom(this.room, {
+      type: 'GAME_EVENT',
+      senderId: 'SERVER',
+      event: 'BOSS_HP_SYNC',
+      payload: {
+        bossId: b.id,
+        hp: b.hp,
+        maxHp: b.maxHp,
+        active: false,
+        defeated: false,
+        phase: 1,
+        isHurt: false,
+        shrineLit: this.shrineLit,
+        reset: true,
+      },
+    });
+  }
+
   applyEnemyDamage(enemyId, damage, isCrit, knockbackDir, knockbackStrength, attackerId) {
     const e = this.enemies.find((entry) => entry.id === enemyId);
     if (!e || e.state === 'DEAD') return;
     const dmg = Math.max(1, Math.round(Number(damage || 10)));
+    const actualDmg = Math.min(e.hp, dmg);
     const now = Date.now();
     e._hibernated = false;
     this.lastSyncedEnemyState.delete(e.id);
+    if (attackerId && actualDmg > 0) {
+      if (!e.damageByPlayer) e.damageByPlayer = new Map();
+      e.damageByPlayer.set(attackerId, (e.damageByPlayer.get(attackerId) || 0) + actualDmg);
+    }
     e.hp = Math.max(0, e.hp - dmg);
     e.hurtUntil = now + 160;
     if (e.hp > 0) {
@@ -1990,12 +2151,39 @@ export class RoomSimulation {
         }
       }
       if (this.mode === 'COOP') {
-        this.cb.broadcastRoom(this.room, {
-          type: 'GAME_EVENT',
-          senderId: 'SERVER',
-          event: 'PARTY_EXP',
-          payload: { amount: e.expReward },
-        });
+        // Contribution-based individual EXP: only players who damaged this monster earn EXP!
+        const contribs = e.damageByPlayer ? Array.from(e.damageByPlayer.entries()) : [];
+        let totalDmg = 0;
+        for (let i = 0; i < contribs.length; i++) totalDmg += contribs[i][1];
+
+        if (contribs.length <= 1) {
+          const solePid = contribs.length === 1 ? contribs[0][0] : attackerId;
+          if (solePid && this.room.players.has(solePid)) {
+            this.cb.sendToPlayer(this.room, solePid, {
+              type: 'GAME_EVENT',
+              senderId: 'SERVER',
+              event: 'PARTY_EXP',
+              payload: { amount: e.expReward },
+            });
+          }
+        } else if (totalDmg > 0) {
+          // 115% synergy pool split proportionally by damage dealt (min 15% floor if >= 10% dmg)
+          const pool = Math.round(e.expReward * 1.15);
+          for (let i = 0; i < contribs.length; i++) {
+            const [pid, dealt] = contribs[i];
+            if (!this.room.players.has(pid) || dealt <= 0) continue;
+            const share = dealt / totalDmg;
+            const minFloor = share >= 0.1 ? Math.round(e.expReward * 0.15) : 1;
+            const granted = Math.max(minFloor, Math.min(e.expReward, Math.round(pool * share)));
+            this.cb.sendToPlayer(this.room, pid, {
+              type: 'GAME_EVENT',
+              senderId: 'SERVER',
+              event: 'PARTY_EXP',
+              payload: { amount: granted },
+            });
+          }
+        }
+        if (e.damageByPlayer) e.damageByPlayer.clear();
       } else if (attackerId) {
         this.cb.sendToPlayer(this.room, attackerId, {
           type: 'GAME_EVENT',
@@ -2026,7 +2214,12 @@ export class RoomSimulation {
     }
     this.lastSyncedBossState.delete(b.id);
     const dmg = Math.max(1, Math.round(Number(damage || 10)));
+    const actualDmg = Math.min(b.hp, dmg);
     const now = Date.now();
+    if (attackerId && actualDmg > 0) {
+      if (!b.damageByPlayer) b.damageByPlayer = new Map();
+      b.damageByPlayer.set(attackerId, (b.damageByPlayer.get(attackerId) || 0) + actualDmg);
+    }
     b.hp = Math.max(0, b.hp - dmg);
     b.hurtUntil = now + 160;
     if (b.hp <= b.maxHp * 0.5 && b.phase === 1) {
@@ -2066,6 +2259,48 @@ export class RoomSimulation {
       }
 
       const bonusEmbers = Math.round(120 * (this.diff?.rewardMult ?? 1));
+      const bossExpReward = Math.round(220 * (this.diff?.rewardMult ?? 1));
+      if (this.mode === 'COOP') {
+        const bContribs = b.damageByPlayer ? Array.from(b.damageByPlayer.entries()) : [];
+        let bTotalDmg = 0;
+        for (let i = 0; i < bContribs.length; i++) bTotalDmg += bContribs[i][1];
+        if (bContribs.length <= 1) {
+          const solePid = bContribs.length === 1 ? bContribs[0][0] : attackerId;
+          if (solePid && this.room.players.has(solePid)) {
+            this.cb.sendToPlayer(this.room, solePid, {
+              type: 'GAME_EVENT',
+              senderId: 'SERVER',
+              event: 'PARTY_EXP',
+              payload: { amount: bossExpReward },
+            });
+          }
+        } else if (bTotalDmg > 0) {
+          const pool = Math.round(bossExpReward * 1.25);
+          for (let i = 0; i < bContribs.length; i++) {
+            const [pid, dealt] = bContribs[i];
+            if (!this.room.players.has(pid) || dealt <= 0) continue;
+            const share = dealt / bTotalDmg;
+            const granted = Math.max(
+              Math.round(bossExpReward * 0.4),
+              Math.min(bossExpReward, Math.round(pool * share))
+            );
+            this.cb.sendToPlayer(this.room, pid, {
+              type: 'GAME_EVENT',
+              senderId: 'SERVER',
+              event: 'PARTY_EXP',
+              payload: { amount: granted },
+            });
+          }
+        }
+        if (b.damageByPlayer) b.damageByPlayer.clear();
+      } else if (attackerId) {
+        this.cb.sendToPlayer(this.room, attackerId, {
+          type: 'GAME_EVENT',
+          senderId: 'SERVER',
+          event: 'PARTY_EXP',
+          payload: { amount: bossExpReward },
+        });
+      }
       this.cb.broadcastRoom(this.room, {
         type: 'GAME_EVENT',
         senderId: 'SERVER',

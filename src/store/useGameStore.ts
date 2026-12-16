@@ -586,7 +586,8 @@ function computeTotalPlayersLevel(state: {
   if (state.tutorialMode || state.mode === 'SOLO') {
     return Math.max(1, state.player.level);
   }
-  let total = Math.max(1, state.player.level);
+  let sum = Math.max(1, state.player.level);
+  let count = 1;
   const seen = new Set<string>();
   if (state.myPlayerId) seen.add(state.myPlayerId);
 
@@ -595,14 +596,16 @@ function computeTotalPlayersLevel(state: {
     if (seen.has(member.id)) continue;
     seen.add(member.id);
     const live = gameRefs.remotePlayers.get(member.id);
-    total += Math.max(1, live?.level ?? member.level ?? 1);
+    sum += Math.max(1, live?.level ?? member.level ?? 1);
+    count += 1;
   }
   for (const [id, rp] of gameRefs.remotePlayers.entries()) {
     if (seen.has(id)) continue;
     seen.add(id);
-    total += Math.max(1, rp.level ?? 1);
+    sum += Math.max(1, rp.level ?? 1);
+    count += 1;
   }
-  return Math.max(1, total);
+  return Math.max(1, Math.round(sum / count));
 }
 
 let uidCounter = 1;
@@ -804,8 +807,10 @@ export interface GameStoreState {
     phase: 1 | 2,
     hurtFlashUntil: number,
     shrineLit: boolean,
-    bossId?: string
+    bossId?: string,
+    reset?: boolean
   ) => void;
+  clearBossMudInArena: (arenaCenter: [number, number] | null, arenaRadius: number) => void;
   handleRemoteBossVictory: (bonusEmbers: number, bossId?: string, allCleared?: boolean) => void;
   mergeRemoteDroppedItems: (items: DroppedItem[]) => void;
   removeDroppedItemById: (itemId: string) => void;
@@ -2501,8 +2506,29 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }));
   },
 
-  applyRemoteBossSync: (hp, maxHp, active, defeated, phase, hurtFlashUntil, shrineLit, bossId = 'boss-1') => {
+  applyRemoteBossSync: (
+    hp,
+    maxHp,
+    active,
+    defeated,
+    phase,
+    hurtFlashUntil,
+    shrineLit,
+    bossId = 'boss-1',
+    reset = false
+  ) => {
     gameRefs.optimisticBossHitAt.delete(bossId);
+    const isReset = reset || (!active && !defeated);
+    if (isReset) {
+      const existing = get().bosses.find((b) => b.id === bossId);
+      if (existing) {
+        const homePos = gameRefs.bossPositions.get(bossId);
+        if (homePos) {
+          homePos.set(existing.arenaCenter[0], 0, existing.arenaCenter[1] - 2.5);
+        }
+        gameRefs.bossYaws.set(bossId, 0);
+      }
+    }
     set((s) => {
       const nextBosses = s.bosses.map((b) =>
         b.id === bossId
@@ -2513,7 +2539,23 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
               active,
               defeated,
               phase,
-              state: (defeated ? 'DEAD' : active ? 'CHASE' : b.state) as EnemyState,
+              state: (defeated ? 'DEAD' : active ? 'CHASE' : 'IDLE') as EnemyState,
+              ...(isReset
+                ? {
+                    position: [b.arenaCenter[0], 0, b.arenaCenter[1] - 2.5] as [
+                      number,
+                      number,
+                      number
+                    ],
+                    currentSkill: 'NONE' as BossSkill,
+                    telegraphPos: [b.arenaCenter[0], 0, b.arenaCenter[1]] as [
+                      number,
+                      number,
+                      number
+                    ],
+                    telegraphTargets: [],
+                  }
+                : {}),
               hurtFlashUntil,
             }
           : b
@@ -2527,6 +2569,21 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         bossArenas: nextArenas,
         boss: nextBosses[0] ?? s.boss,
       };
+    });
+  },
+
+  clearBossMudInArena: (arenaCenter, arenaRadius) => {
+    set((s) => {
+      if (!arenaCenter) {
+        return { bossMudPuddles: [] };
+      }
+      const rSq = (arenaRadius + 4) * (arenaRadius + 4);
+      const next = s.bossMudPuddles.filter((m) => {
+        const dx = m.x - arenaCenter[0];
+        const dz = m.z - arenaCenter[1];
+        return dx * dx + dz * dz > rSq;
+      });
+      return next.length === s.bossMudPuddles.length ? s : { bossMudPuddles: next };
     });
   },
 
@@ -3175,12 +3232,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const s = get();
     const next = open !== undefined ? open : !s.forgeOpen;
 
-    // PvP Rule: Store/Forge can ONLY be opened when standing next to an Ancient Forge Altar!
-    if (next && s.mode === 'PVP' && !s.nearbyForge) {
+    // World Rule (All Modes): Store/Forge can ONLY be opened when standing next to an Ancient Forge Altar / Shop!
+    if (next && !s.nearbyForge) {
       s.showEventBanner(
         s.language === 'en'
-          ? '⚒️ PvP Rule: Walk up to a glowing Ancient Forge Altar to open the Shop!'
-          : '⚒️ Chế độ PvP: Chỉ có thể mở Cửa hàng khi đứng gần Bàn Rèn Cổ (phát sáng cam)!',
+          ? '⚒️ Walk up to an Ancient Forge Altar or Shop in the world and press [F] to open!'
+          : '⚒️ Hãy lại gần Bàn Rèn Cổ hoặc Cửa hàng trên bản đồ và nhấn [F] để mở!',
         2800
       );
       return;

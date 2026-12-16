@@ -4,9 +4,13 @@ import * as THREE from 'three';
 import { gameRefs } from '../../store/gameRefs';
 import { useGameStore } from '../../store/useGameStore';
 import { PLAYER_SPAWN } from '../../data/worldLayout';
+import { detectTouchDevice } from '../../utils/mobile';
 
 // Module-level pre-allocated scratch objects (zero per-frame GC allocations)
-const CAMERA_OFFSET = new THREE.Vector3(14.5, 17.5, 14.5);
+// Mobile uses a ~24% closer isometric offset so player, mobs & props read larger on phone screens.
+const DESKTOP_CAMERA_OFFSET = new THREE.Vector3(14.5, 17.5, 14.5);
+const MOBILE_CAMERA_OFFSET = new THREE.Vector3(11.0, 13.3, 11.0);
+const CAMERA_OFFSET = detectTouchDevice() ? MOBILE_CAMERA_OFFSET : DESKTOP_CAMERA_OFFSET;
 const GROUND_PLANE = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _pointerNdc = new THREE.Vector2(0, 0);
 const _raycaster = new THREE.Raycaster();

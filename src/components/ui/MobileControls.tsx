@@ -182,12 +182,12 @@ const MobileJoystick = memo(
         ref={padRef}
         data-tour="mobile-joystick"
         style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-        className="pointer-events-auto relative w-28 h-28 rounded-full bg-stone-950/65 border-2 border-amber-400/45 flex items-center justify-center touch-none select-none shadow-2xl ml-1 mb-0.5"
+        className="pointer-events-auto relative w-[104px] h-[104px] rounded-full bg-stone-950/60 backdrop-blur-sm border-[1.5px] border-amber-400/45 flex items-center justify-center touch-none select-none shadow-[0_8px_24px_rgba(0,0,0,0.55)] ml-1 mb-0.5"
       >
-        <div className="w-14 h-14 rounded-full border border-amber-300/20 pointer-events-none" />
+        <div className="w-12 h-12 rounded-full border border-amber-300/20 pointer-events-none" />
         <div
           ref={knobRef}
-          className="absolute w-12 h-12 rounded-full bg-gradient-to-br from-amber-400/85 to-orange-500/85 border-2 border-amber-100/90 shadow-[0_0_16px_rgba(251,191,36,0.5)] pointer-events-none"
+          className="absolute w-11 h-11 rounded-full bg-gradient-to-br from-amber-300/90 via-amber-400/90 to-orange-500/90 border-2 border-amber-100/95 shadow-[0_0_16px_rgba(251,191,36,0.55)] pointer-events-none"
           style={{
             transform: 'translate3d(0px, 0px, 0)',
             willChange: 'transform',
@@ -275,6 +275,7 @@ export function MobileControls() {
   const torches = useGameStore((s) => s.player.torches);
   const tacticalItems = useGameStore((s) => s.player.tacticalItems);
   const isDowned = useGameStore((s) => s.playerState === 'DOWNED');
+  const isExhausted = useGameStore((s) => s.player.isExhausted);
   const isSwimming = useGameStore((s) => s.isSwimming);
   const nearbyLootId = useGameStore((s) => s.nearbyLootId);
   const nearbyChest = useGameStore((s) => s.nearbyChest);
@@ -310,6 +311,7 @@ export function MobileControls() {
   } | null>(null);
 
   const [now, setNow] = useState(performance.now());
+  const [sprintOn, setSprintOn] = useState(false);
 
   const setAimDotVisual = (kind: 'MELEE' | 'BOW' | 'ART' | null, dx = 0, dy = 0) => {
     const map: Record<'MELEE' | 'BOW' | 'ART', HTMLDivElement | null> = {
@@ -361,6 +363,8 @@ export function MobileControls() {
   useEffect(() => {
     if (!visible) {
       cancelAim();
+      mobileInput.sprinting = false;
+      setSprintOn(false);
       return;
     }
     setNow(performance.now());
@@ -372,6 +376,14 @@ export function MobileControls() {
     torchActiveUntil,
     arrowRegenStartedAt,
   ]);
+
+  // Auto-release Sprint toggle when stamina is exhausted or player is downed
+  useEffect(() => {
+    if ((isExhausted || isDowned) && sprintOn) {
+      mobileInput.sprinting = false;
+      setSprintOn(false);
+    }
+  }, [isExhausted, isDowned, sprintOn]);
 
   // Only tick at 10Hz WHILE a long cooldown (dodge/bow/art/torch/arrow regen) is active (0 re-renders on sword spam!)
   useEffect(() => {
@@ -622,94 +634,97 @@ export function MobileControls() {
     ? tr(language, 'BÀN RÈN', 'FORGE')
     : tr(language, 'MỞ', 'OPEN');
 
-  return (
-    <div className="fixed inset-0 pointer-events-none z-30 flex items-end justify-between safe-area-hud pb-3 px-4 select-none">
-      {/* LEFT THUMB: Isolated Native Touch-ID Virtual Joystick (0 re-renders, 100% anti-sticky!) */}
-      <MobileJoystick />
+  const toggleMobileSprint = () => {
+    if (isExhausted || isDowned) return;
+    const next = !sprintOn;
+    mobileInput.sprinting = next;
+    setSprintOn(next);
+  };
 
-      {/* RIGHT THUMB: Compact Ergonomic ARPG Cluster + Weapon Art + Tactical + Hold-Interact */}
+  return (
+    <div className="fixed inset-0 pointer-events-none z-30 flex items-end justify-between safe-area-hud pb-2.5 px-3 select-none">
+      {/* LEFT THUMB ZONE: Virtual Joystick + Ergonomic Sprint Toggle (zero overlap with Minimap!) */}
+      <div className="relative flex items-end gap-2.5">
+        <MobileJoystick />
+        {!isDowned && (
+          <button
+            type="button"
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              toggleMobileSprint();
+            }}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'touch') return;
+              e.stopPropagation();
+              toggleMobileSprint();
+            }}
+            style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
+            className={`pointer-events-auto relative mb-1.5 w-11 h-11 rounded-full backdrop-blur-sm border-[1.5px] flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none transition-all ${
+              isExhausted
+                ? 'bg-stone-950/60 border-stone-600/70 opacity-45'
+                : sprintOn
+                ? 'bg-cyan-500/25 border-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.65)] ring-2 ring-cyan-400/40'
+                : 'bg-stone-950/78 border-cyan-400/60'
+            }`}
+          >
+            <Zap
+              className={`w-4 h-4 pointer-events-none ${
+                sprintOn ? 'text-cyan-200 animate-pulse' : 'text-cyan-300'
+              }`}
+            />
+            <span className="text-[7px] font-extrabold text-cyan-100 leading-none mt-0.5 pointer-events-none tracking-wide">
+              {tr(language, 'CHẠY', 'RUN')}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* CENTER-BOTTOM: Contextual Tap/Hold Interact / Revive / Forge / Portal Pill */}
+      {!isDowned && canInteract && (
+        <button
+          type="button"
+          onTouchStart={(e) => {
+            e.stopPropagation();
+            if (isHoldContext) mobileInput.holdingInteract = true;
+            else mobileInput.triggerInteract?.();
+          }}
+          onTouchEnd={(e) => {
+            e.stopPropagation();
+            mobileInput.holdingInteract = false;
+          }}
+          onTouchCancel={() => {
+            mobileInput.holdingInteract = false;
+          }}
+          onPointerDown={(e) => {
+            if (e.pointerType === 'touch') return;
+            e.stopPropagation();
+            if (isHoldContext) mobileInput.holdingInteract = true;
+            else mobileInput.triggerInteract?.();
+          }}
+          onPointerUp={(e) => {
+            if (e.pointerType === 'touch') return;
+            e.stopPropagation();
+            mobileInput.holdingInteract = false;
+          }}
+          style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
+          className={`pointer-events-auto fixed bottom-3 left-1/2 -translate-x-1/2 px-4 py-2 min-h-[44px] rounded-full border-2 font-extrabold text-[11px] whitespace-nowrap flex items-center gap-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.6)] active:scale-95 touch-none select-none ${
+            nearbyDownedPlayerId
+              ? 'bg-gradient-to-r from-emerald-500 to-lime-400 border-emerald-100 text-stone-950'
+              : 'bg-gradient-to-r from-amber-500 to-yellow-400 border-amber-100 text-stone-950'
+          }`}
+        >
+          {nearbyDownedPlayerId ? <HeartPulse className="w-4 h-4" /> : <Hand className="w-4 h-4" />}
+          {interactLabel}
+        </button>
+      )}
+
+      {/* RIGHT THUMB ZONE: Compact Ergonomic ARPG Radial Arc (max height 124px — clear gap below Minimap!) */}
       {!isDowned && (
         <div
-          className="pointer-events-auto relative w-60 h-44 mr-1 mb-0.5 touch-none select-none"
+          className="pointer-events-auto relative w-[188px] h-[126px] mr-0.5 mb-0.5 touch-none select-none"
           style={{ touchAction: 'none' }}
         >
-          {/* Contextual Tap/Hold Interact / Revive / Airdrop Button */}
-          {canInteract && (
-            <button
-              type="button"
-              onTouchStart={(e) => {
-                e.stopPropagation();
-                if (isHoldContext) mobileInput.holdingInteract = true;
-                else mobileInput.triggerInteract?.();
-              }}
-              onTouchEnd={(e) => {
-                e.stopPropagation();
-                mobileInput.holdingInteract = false;
-              }}
-              onTouchCancel={() => {
-                mobileInput.holdingInteract = false;
-              }}
-              onPointerDown={(e) => {
-                if (e.pointerType === 'touch') return;
-                e.stopPropagation();
-                if (isHoldContext) mobileInput.holdingInteract = true;
-                else mobileInput.triggerInteract?.();
-              }}
-              onPointerUp={(e) => {
-                if (e.pointerType === 'touch') return;
-                e.stopPropagation();
-                mobileInput.holdingInteract = false;
-              }}
-              style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-              className={`absolute bottom-2 right-[156px] px-3 py-2 rounded-full border-2 font-extrabold text-[11px] whitespace-nowrap flex items-center gap-1 shadow-xl active:scale-95 touch-none select-none ${
-                nearbyDownedPlayerId
-                  ? 'bg-gradient-to-r from-emerald-500 to-lime-400 border-emerald-100 text-stone-950'
-                  : 'bg-gradient-to-r from-amber-500 to-yellow-400 border-amber-100 text-stone-950'
-              }`}
-            >
-              {nearbyDownedPlayerId ? <HeartPulse className="w-3.5 h-3.5" /> : <Hand className="w-3.5 h-3.5" />}
-              {interactLabel}
-            </button>
-          )}
-
-          {/* Weapon Art Skill Button (Hold & drag to aim, release to cast — locked while on CD!) */}
-          {activeArt && (
-            <button
-              type="button"
-              data-tour="mobile-skill"
-              onTouchStart={(e) => beginAimTouch('ART', e)}
-              onPointerDown={(e) => beginAimPointer('ART', e)}
-              onPointerMove={moveAimPointer}
-              onPointerUp={(e) => releaseAimPointer(e, true)}
-              onPointerCancel={(e) => releaseAimPointer(e, false)}
-              className={`absolute bottom-[74px] right-[140px] w-[52px] h-[52px] rounded-full bg-stone-950/88 border-2 flex flex-col items-center justify-center shadow-xl touch-none select-none transition-opacity ${
-                isSwimming ? 'opacity-35 grayscale' : artRemMs > 0 ? 'opacity-60' : ''
-              }`}
-              style={{
-                borderColor: activeArt.art.colorHex,
-                WebkitTapHighlightColor: 'transparent',
-                touchAction: 'none',
-              }}
-            >
-              {artCdPct > 0 && (
-                <div
-                  className="absolute inset-x-0 bottom-0 bg-stone-950/82 pointer-events-none rounded-b-full"
-                  style={{ height: `${artCdPct}%` }}
-                />
-              )}
-              <Zap className="w-4 h-4 relative z-10 pointer-events-none" style={{ color: activeArt.art.colorHex }} />
-              <span className="text-[8px] font-extrabold text-amber-100 relative z-10 leading-none mt-0.5 pointer-events-none">
-                {artRemMs > 0 ? `${(artRemMs / 1000).toFixed(1)}s` : 'SKILL'}
-              </span>
-              <div
-                ref={aimDotArtRef}
-                className="absolute w-5 h-5 rounded-full bg-amber-300/90 border-2 border-white shadow-[0_0_12px_#facc15] pointer-events-none z-20"
-                style={{ display: 'none', willChange: 'transform' }}
-              />
-            </button>
-          )}
-
-          {/* Tactical Gadget Button */}
+          {/* Tactical Gadget Button (shifted left of Minimap column, only shown when carrying gadgets) */}
           {nextTactical && (
             <button
               type="button"
@@ -723,7 +738,7 @@ export function MobileControls() {
                 mobileInput.triggerTactical?.();
               }}
               style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-              className="absolute bottom-[132px] right-[76px] w-11 h-11 rounded-full bg-stone-950/88 border-2 border-sky-400/85 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none"
+              className="absolute bottom-[104px] right-[112px] w-11 h-11 rounded-full bg-stone-950/80 backdrop-blur-sm border-[1.5px] border-sky-400/80 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none"
             >
               {nextTactical === 'BEAR_TRAP' ? (
                 <ShieldAlert className="w-3.5 h-3.5 text-rose-400 pointer-events-none" />
@@ -751,8 +766,10 @@ export function MobileControls() {
                 mobileInput.triggerTorch?.();
               }}
               style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-              className={`absolute bottom-[132px] right-2 w-11 h-11 rounded-full bg-stone-950/90 border-2 flex flex-col items-center justify-center overflow-hidden shadow-lg active:scale-90 touch-none select-none ${
-                torchActive ? 'border-amber-300' : 'border-orange-500/85'
+              className={`absolute bottom-[56px] right-[122px] w-11 h-11 rounded-full bg-stone-950/82 backdrop-blur-sm border-[1.5px] flex flex-col items-center justify-center overflow-hidden shadow-lg active:scale-90 touch-none select-none ${
+                torchActive
+                  ? 'border-amber-300 shadow-[0_0_12px_rgba(251,146,60,0.6)]'
+                  : 'border-orange-500/75'
               }`}
             >
               {torchActive && (
@@ -785,49 +802,54 @@ export function MobileControls() {
               healPlayerWithPotion();
             }}
             style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-            className="absolute bottom-[74px] right-[76px] w-12 h-12 rounded-full bg-stone-950/82 border-2 border-emerald-400/80 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none"
+            className={`absolute bottom-1 right-[136px] w-11 h-11 rounded-full bg-stone-950/80 backdrop-blur-sm border-[1.5px] border-emerald-400/80 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none ${
+              potions <= 0 ? 'opacity-45' : ''
+            }`}
           >
             <FlaskConical className="w-4 h-4 text-rose-400 pointer-events-none" />
-            <span className="text-[9px] font-mono font-bold text-emerald-300 leading-none mt-0.5 pointer-events-none">
+            <span className="text-[8.5px] font-mono font-bold text-emerald-300 leading-none mt-0.5 pointer-events-none">
               x{potions}
             </span>
           </button>
 
-          {/* Mobile Sprint Hold Button (44px+ touch target) */}
-          <button
-            type="button"
-            onTouchStart={(e) => {
-              e.stopPropagation();
-              mobileInput.sprinting = true;
-            }}
-            onTouchEnd={(e) => {
-              e.stopPropagation();
-              mobileInput.sprinting = false;
-            }}
-            onTouchCancel={() => {
-              mobileInput.sprinting = false;
-            }}
-            onPointerDown={(e) => {
-              if (e.pointerType === 'touch') return;
-              e.stopPropagation();
-              mobileInput.sprinting = true;
-            }}
-            onPointerUp={() => {
-              mobileInput.sprinting = false;
-            }}
-            onPointerLeave={() => {
-              mobileInput.sprinting = false;
-            }}
-            style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-            className="absolute bottom-[134px] right-2 w-11 h-11 rounded-full bg-stone-950/82 border-2 border-cyan-400/80 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none"
-          >
-            <Zap className="w-4 h-4 text-cyan-300 pointer-events-none" />
-            <span className="text-[7px] font-bold text-cyan-200 leading-none mt-0.5 pointer-events-none">
-              {tr(language, 'CHẠY', 'RUN')}
-            </span>
-          </button>
+          {/* Weapon Art Skill Button (Hold & drag to aim, release to cast — locked while on CD!) */}
+          {activeArt && (
+            <button
+              type="button"
+              data-tour="mobile-skill"
+              onTouchStart={(e) => beginAimTouch('ART', e)}
+              onPointerDown={(e) => beginAimPointer('ART', e)}
+              onPointerMove={moveAimPointer}
+              onPointerUp={(e) => releaseAimPointer(e, true)}
+              onPointerCancel={(e) => releaseAimPointer(e, false)}
+              className={`absolute bottom-[64px] right-[66px] w-12 h-12 rounded-full bg-stone-950/85 backdrop-blur-sm border-2 flex flex-col items-center justify-center shadow-xl touch-none select-none transition-opacity ${
+                isSwimming ? 'opacity-35 grayscale' : artRemMs > 0 ? 'opacity-60' : ''
+              }`}
+              style={{
+                borderColor: activeArt.art.colorHex,
+                WebkitTapHighlightColor: 'transparent',
+                touchAction: 'none',
+              }}
+            >
+              {artCdPct > 0 && (
+                <div
+                  className="absolute inset-x-0 bottom-0 bg-stone-950/82 pointer-events-none rounded-b-full"
+                  style={{ height: `${artCdPct}%` }}
+                />
+              )}
+              <Zap className="w-4 h-4 relative z-10 pointer-events-none" style={{ color: activeArt.art.colorHex }} />
+              <span className="text-[7.5px] font-extrabold text-amber-100 relative z-10 leading-none mt-0.5 pointer-events-none">
+                {artRemMs > 0 ? `${(artRemMs / 1000).toFixed(1)}s` : 'SKILL'}
+              </span>
+              <div
+                ref={aimDotArtRef}
+                className="absolute w-5 h-5 rounded-full bg-amber-300/90 border-2 border-white shadow-[0_0_12px_#facc15] pointer-events-none z-20"
+                style={{ display: 'none', willChange: 'transform' }}
+              />
+            </button>
+          )}
 
-          {/* Dodge Roll Button (locked while on CD!) */}
+          {/* Dodge Roll Button (top of right arc — cleanly below Minimap!) */}
           <button
             type="button"
             onTouchStart={(e) => {
@@ -842,7 +864,7 @@ export function MobileControls() {
               mobileInput.triggerDodge?.();
             }}
             style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
-            className={`absolute bottom-[74px] right-2 w-12 h-12 rounded-full bg-stone-950/82 border-2 border-sky-400/80 flex flex-col items-center justify-center overflow-hidden shadow-xl active:scale-90 touch-none select-none ${
+            className={`absolute bottom-[74px] right-[4px] w-12 h-12 rounded-full bg-stone-950/82 backdrop-blur-sm border-2 border-sky-400/80 flex flex-col items-center justify-center overflow-hidden shadow-xl active:scale-90 touch-none select-none ${
               dodgeRemMs > 0 ? 'opacity-60' : ''
             }`}
           >
@@ -853,7 +875,7 @@ export function MobileControls() {
               />
             )}
             <Wind className="w-4 h-4 text-sky-300 relative z-10 pointer-events-none" />
-            <span className="text-[8px] font-bold text-sky-200 relative z-10 leading-none mt-0.5 pointer-events-none">
+            <span className="text-[7.5px] font-bold text-sky-200 relative z-10 leading-none mt-0.5 pointer-events-none">
               {dodgeRemMs > 0 ? `${(dodgeRemMs / 1000).toFixed(1)}s` : tr(language, 'NÉ', 'ROLL')}
             </span>
           </button>
@@ -867,7 +889,7 @@ export function MobileControls() {
             onPointerMove={moveAimPointer}
             onPointerUp={(e) => releaseAimPointer(e, true)}
             onPointerCancel={(e) => releaseAimPointer(e, false)}
-            className={`absolute bottom-0 right-[76px] w-16 h-16 rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[2.5px] flex flex-col items-center justify-center shadow-[0_0_18px_rgba(168,85,247,0.35)] touch-none select-none transition-opacity ${
+            className={`absolute bottom-1 right-[74px] w-[54px] h-[54px] rounded-full bg-gradient-to-br from-stone-900/90 to-stone-950/95 backdrop-blur-sm border-2 flex flex-col items-center justify-center shadow-[0_0_16px_rgba(168,85,247,0.35)] touch-none select-none transition-opacity ${
               isSwimming ? 'opacity-35 grayscale' : bowShotRemMs > 0 || arrows <= 0 ? 'opacity-65' : ''
             }`}
             style={{
@@ -882,14 +904,14 @@ export function MobileControls() {
                 style={{ height: `${bowShotCdPct}%` }}
               />
             )}
-            <Crosshair className="w-5 h-5 relative z-10 pointer-events-none" style={{ color: bowColor }} />
-            <span className="text-[9px] font-extrabold text-amber-200 relative z-10 leading-none mt-0.5 pointer-events-none">
+            <Crosshair className="w-4 h-4 relative z-10 pointer-events-none" style={{ color: bowColor }} />
+            <span className="text-[8px] font-extrabold text-amber-200 relative z-10 leading-none mt-0.5 pointer-events-none">
               {tr(language, 'CUNG', 'BOW')}
             </span>
-            <span className="text-[8px] font-mono font-bold text-stone-200 relative z-10 leading-none mt-0.5 pointer-events-none">
+            <span className="text-[7.5px] font-mono font-bold text-stone-200 relative z-10 leading-none mt-0.5 pointer-events-none">
               {arrows}/{maxArrows}
             </span>
-            <div className="w-9 h-1 rounded-full bg-stone-900 overflow-hidden mt-0.5 relative z-10 pointer-events-none">
+            <div className="w-8 h-[3px] rounded-full bg-stone-900 overflow-hidden mt-0.5 relative z-10 pointer-events-none">
               <div
                 className={`h-full ${isRegenArrow ? 'bg-amber-400' : 'bg-emerald-400'}`}
                 style={{ width: `${arrowRegenPct}%` }}
@@ -897,7 +919,7 @@ export function MobileControls() {
             </div>
             <div
               ref={aimDotBowRef}
-              className="absolute w-6 h-6 rounded-full bg-purple-300/90 border-2 border-white shadow-[0_0_12px_#c084fc] pointer-events-none z-20"
+              className="absolute w-5 h-5 rounded-full bg-purple-300/90 border-2 border-white shadow-[0_0_12px_#c084fc] pointer-events-none z-20"
               style={{ display: 'none', willChange: 'transform' }}
             />
           </button>
@@ -911,7 +933,7 @@ export function MobileControls() {
             onPointerMove={moveAimPointer}
             onPointerUp={(e) => releaseAimPointer(e, true)}
             onPointerCancel={(e) => releaseAimPointer(e, false)}
-            className={`absolute bottom-0 right-0 w-[68px] h-[68px] rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 border-[3px] flex flex-col items-center justify-center shadow-[0_0_22px_rgba(245,158,11,0.4)] touch-none select-none overflow-hidden transition-opacity ${
+            className={`absolute bottom-0 right-0 w-16 h-16 rounded-full bg-gradient-to-br from-stone-900/92 to-stone-950/95 backdrop-blur-sm border-[2.5px] flex flex-col items-center justify-center shadow-[0_0_22px_rgba(245,158,11,0.45)] touch-none select-none overflow-hidden transition-opacity ${
               isSwimming ? 'opacity-35 grayscale' : ''
             }`}
             style={{
@@ -921,8 +943,8 @@ export function MobileControls() {
             }}
           >
             <MobileMeleeLiveOverlay />
-            <Sword className="w-7 h-7 relative z-10 pointer-events-none" style={{ color: meleeColor }} />
-            <span className="text-[9px] font-extrabold text-amber-200 relative z-10 mt-0.5 pointer-events-none">
+            <Sword className="w-6 h-6 relative z-10 pointer-events-none" style={{ color: meleeColor }} />
+            <span className="text-[8.5px] font-extrabold text-amber-200 relative z-10 mt-0.5 pointer-events-none tracking-wide">
               {tr(language, 'ĐÁNH', 'ATK')}
             </span>
             <div

@@ -274,6 +274,15 @@ const RemoteWarden = memo(function RemoteWarden({
     }
     if (canSee !== plateMountedRef.current) {
       plateMountedRef.current = canSee;
+      if (!canSee) {
+        // Reset cached DOM refs so when <Html> remounts it always syncs fresh level/HP/badges
+        lastHpPctRef.current = -1;
+        lastHpToneRef.current = '';
+        lastLowHpRef.current = null;
+        lastHpTextRef.current = '';
+        lastLvRef.current = -1;
+        lastDownedTextRef.current = null;
+      }
       setPlateMounted(canSee);
     }
     if (!canSee) return;
@@ -408,9 +417,12 @@ const RemoteWarden = memo(function RemoteWarden({
         hpTextRef.current.textContent = nextTxt;
       }
     }
-    if (lvSpanRef.current && rp.level !== lastLvRef.current) {
-      lastLvRef.current = rp.level;
-      lvSpanRef.current.textContent = `LV.${rp.level}`;
+    if (lvSpanRef.current) {
+      const nextLvTxt = `LV.${rp.level}`;
+      if (lvSpanRef.current.textContent !== nextLvTxt) {
+        lastLvRef.current = rp.level;
+        lvSpanRef.current.textContent = nextLvTxt;
+      }
     }
     if (downedBadgeRef.current) {
       const nextDowned = isDowned
@@ -474,7 +486,7 @@ const RemoteWarden = memo(function RemoteWarden({
               style={{ backgroundColor: meta.cloakColor }}
             />
             <span ref={lvSpanRef} className="text-amber-300 font-bold">
-              LV.{meta.level}
+              LV.{rpInitial?.level ?? meta.level}
             </span>
             <span>{meta.name}</span>
             {meta.isHost && <span className="text-amber-400">★</span>}
