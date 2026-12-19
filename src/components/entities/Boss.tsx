@@ -496,17 +496,20 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       const dirX = toPlayerX / dist;
       const dirZ = toPlayerZ / dist;
 
-      yawRef.current = Math.atan2(dirX, dirZ);
-
       if (b.phase >= 2 && !b.summonedMinions && !bossCreatureDef?.skills?.phases?.some((p) => p.onEnterSkillId)) {
         store.summonBossMinions(bossId);
       }
 
       timerRef.current += dt * speedFactor;
 
-      // Active DASH_CHARGE movement
+      // Active DASH_CHARGE movement (locked facing along dash vector)
       if (dashStateRef.current) {
         const ds = dashStateRef.current;
+        const dashDx = ds.endX - ds.startX;
+        const dashDz = ds.endZ - ds.startZ;
+        if (dashDx * dashDx + dashDz * dashDz > 0.001) {
+          yawRef.current = Math.atan2(dashDx, dashDz);
+        }
         ds.elapsed += dt;
         const frac = Math.min(1, ds.elapsed / Math.max(0.08, ds.durationSec));
         pos.x = ds.startX + (ds.endX - ds.startX) * frac;
@@ -539,7 +542,17 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
       let targetVz = 0;
 
       if (aiPhaseRef.current === 'CHASE') {
-        const baseSpeed = (dist > 6.8 ? 3.45 : 2.75) * speedFactor;
+        yawRef.current = Math.atan2(dirX, dirZ);
+        let bossSlowMult = 1.0;
+        const bSlow = gameRefs.bossSlow.get(bossId);
+        if (bSlow) {
+          if (now >= bSlow.until) {
+            gameRefs.bossSlow.delete(bossId);
+          } else {
+            bossSlowMult = Math.max(0.5, Math.min(1.0, bSlow.mult));
+          }
+        }
+        const baseSpeed = (dist > 6.8 ? 3.45 : 2.75) * speedFactor * bossSlowMult;
         const perpX = -dirZ * strafeDirRef.current;
         const perpZ = dirX * strafeDirRef.current;
         if (dist > 3.6) {
@@ -606,6 +619,8 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           activeSkillSlotRef.current = picked.slot;
           activeTelegraphPlanRef.current = plan;
           recoveryDurRef.current = plan.recoverySec || 0.95;
+          // Lock Boss facing to exact telegraph direction on cast start
+          yawRef.current = Number.isFinite(plan.yaw) ? plan.yaw : Math.atan2(dirX, dirZ);
 
           const legacySkill: BossSkill =
             picked.def.deliveryType === 'AOE_CIRCLE'
@@ -753,20 +768,19 @@ const SingleBoss = memo(function SingleBoss({ bossId }: { bossId: string }) {
           timerRef.current = 0;
         }
       } else if (aiPhaseRef.current === 'COOLDOWN') {
-        const recoverSpeed = 1.25 * speedFactor;
-        const perpX = -dirZ * strafeDirRef.current;
-        const perpZ = dirX * strafeDirRef.current;
-        targetVx = perpX * recoverSpeed + (dist > 5.5 ? dirX * recoverSpeed * 0.55 : 0);
-        targetVz = perpZ * recoverSpeed + (dist > 5.5 ? dirZ * recoverSpeed * 0.55 : 0);
+        // Stay planted and keep facing locked during post-cast recovery (matches server roomSim)
+        targetVx = 0;
+        targetVz = 0;
         if (timerRef.current >= (recoveryDurRef.current || 1.05)) {
           aiPhaseRef.current = 'CHASE';
           timerRef.current = 0;
         }
       }
 
-      // Smooth Boss acceleration/deceleration
-      velRef.current.x = THREE.MathUtils.damp(velRef.current.x, targetVx, 8, dt);
-      velRef.current.y = THREE.MathUtils.damp(velRef.current.y, targetVz, 8, dt);
+      // Smooth Boss acceleration/deceleration (sharp stop when entering TELEGRAPH / COOLDOWN)
+      const bossAccel = aiPhaseRef.current === 'CHASE' ? 8 : 22;
+      velRef.current.x = THREE.MathUtils.damp(velRef.current.x, targetVx, bossAccel, dt);
+      velRef.current.y = THREE.MathUtils.damp(velRef.current.y, targetVz, bossAccel, dt);
       pos.x += velRef.current.x * dt;
       pos.z += velRef.current.y * dt;
       movingSpeed = Math.hypot(velRef.current.x, velRef.current.y);

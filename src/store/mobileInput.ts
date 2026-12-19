@@ -16,7 +16,8 @@ export const mobileInput = {
 
   /** Hold-to-Aim state from Mobile Attack / Bow / Skill buttons */
   aimActive: false,
-  aimKind: 'MELEE' as 'MELEE' | 'BOW' | 'ART',
+  aimKind: 'MELEE' as 'MELEE' | 'BOW' | 'ART' | 'SKILL',
+  aimSkillSlot: 0,
   aimHasDir: false,
   aimYaw: Math.PI,
 
@@ -26,6 +27,7 @@ export const mobileInput = {
   triggerDodge: null as (() => void) | null,
   triggerInteract: null as (() => void) | null,
   triggerWeaponArt: null as ((overrideYaw?: number) => void) | null,
+  triggerCharacterSkill: null as ((slotIndex: number, overrideYaw?: number) => void) | null,
   triggerTactical: null as (() => void) | null,
   triggerTorch: null as (() => void) | null,
   triggerStaminaItem: null as (() => void) | null,

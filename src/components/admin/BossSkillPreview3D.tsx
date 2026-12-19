@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
+import { ModelDownloadButtons } from './ModelDownloadButtons';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Play, Repeat, RotateCcw, Sparkles } from 'lucide-react';
@@ -661,6 +662,14 @@ export function BossSkillPreview3D({
           <span className="rounded bg-stone-950/85 border border-stone-700/80 px-2 py-0.5 text-stone-200 font-mono">
             CD: <strong className="text-sky-300">{eff.cooldownSec}s</strong>
           </span>
+        </div>
+
+        <div className="absolute top-2 right-2 z-10">
+          <ModelDownloadButtons
+            modelUrl={activeBoss?.modelUrl || '/models/boss_guardian.glb'}
+            filenameBase={activeBoss?.slug || 'boss_model'}
+            compact
+          />
         </div>
 
         <div className="pointer-events-none absolute bottom-2 right-2 rounded bg-stone-950/80 px-1.5 py-0.5 text-[9px] text-stone-400">

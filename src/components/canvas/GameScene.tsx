@@ -7,6 +7,7 @@ import { VfxLayer } from './VfxLayer';
 import { NetworkSync } from './NetworkSync';
 import { ToxicFogZone } from './ToxicFogZone';
 import { Player } from '../entities/Player';
+import { SkillFieldManager } from './SkillFieldManager';
 import { RemotePlayers } from '../entities/RemotePlayers';
 import { EnemyManager } from '../entities/Enemy';
 import { Boss } from '../entities/Boss';
@@ -116,6 +117,7 @@ export function GameScene() {
           <ShaderPrewarmer worldVersion={worldVersion} />
           <WorldEnvironment />
           <Player />
+          <SkillFieldManager />
 
           <RemotePlayers />
           <EnemyManager />

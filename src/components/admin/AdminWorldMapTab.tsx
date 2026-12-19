@@ -63,6 +63,7 @@ import {
 import { applyLiveWorldRegions } from '../../data/worldRegionsStore';
 import { bakeWorldBiomeAssets } from '../../utils/biomeTextureBaker';
 import { AdminNumericInput } from './AdminNumericInput';
+import { AdminJsonToolkit } from './AdminJsonToolkit';
 import { FieldHelpLabel } from './FieldHelpLabel';
 import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
 import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
@@ -1002,6 +1003,29 @@ export function AdminWorldMapTab({
             accept="application/json"
             onChange={handleImportJson}
             className="hidden"
+          />
+          <AdminJsonToolkit<typeof draft>
+            sectionName="Bản Đồ & Vùng"
+            filePrefix="world_regions_config"
+            sampleData={draft}
+            currentData={draft}
+            compact
+            guideText="Import JSON để nạp nhanh cấu hình toàn bộ vùng (regions), sông/hồ và vật liệu địa hình (WorldRegionsConfig)."
+            validate={(parsed) => {
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { ok: false, error: 'JSON phải là object WorldRegionsConfig.' };
+              }
+              const merged = { ...draft, ...(parsed as Partial<typeof draft>) };
+              return {
+                ok: true,
+                data: merged,
+                summary: `Hợp lệ — ${merged.regions?.length ?? 0} vùng, ${merged.terrainMaterials?.length ?? 0} vật liệu`,
+              };
+            }}
+            onApply={(merged) => {
+              setDraft(merged);
+              setDirty(true);
+            }}
           />
           <button
             type="button"

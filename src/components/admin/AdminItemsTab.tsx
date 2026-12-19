@@ -42,6 +42,7 @@ import {
 } from '../../net/adminClient';
 import { applyLiveItemCatalog } from '../../store/useItemAssetStore';
 import { AdminNumericInput } from './AdminNumericInput';
+import { AdminJsonToolkit } from './AdminJsonToolkit';
 import { AdminLoreMetaSection } from './AdminLoreMetaSection';
 import { AssetMediaViewer } from './AssetMediaViewer';
 import { FieldHelpLabel } from './FieldHelpLabel';
@@ -763,14 +764,32 @@ export function AdminItemsTab({ pushToast }: AdminItemsTabProps) {
             ) : (
               <span className="text-[11px] text-stone-500">Vật phẩm hệ thống (chỉnh sửa & đồng bộ Live)</span>
             )}
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleSave()}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-extrabold shadow"
-            >
-              <Save className="w-4 h-4" /> {saving ? 'Đang lưu...' : 'Lưu & Đồng bộ Live'}
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <AdminJsonToolkit<typeof draft>
+                sectionName={`Vật phẩm: ${draft.name.vi}`}
+                filePrefix={`item_${draft.id}`}
+                sampleData={draft}
+                currentData={draft}
+                compact
+                guideText="Import JSON để áp dụng nhanh thông số stats, buyPrice, sellPrice, durability cho Vũ khí / Vật phẩm."
+                validate={(parsed) => {
+                  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    return { ok: false, error: 'JSON phải là object ItemAssetDefinition.' };
+                  }
+                  const merged = { ...draft, ...(parsed as Partial<typeof draft>), id: draft.id };
+                  return { ok: true, data: merged, summary: `Hợp lệ — cập nhật vật phẩm "${merged.name?.vi || merged.id}"` };
+                }}
+                onApply={(merged) => setDraft(merged)}
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSave()}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-extrabold shadow"
+              >
+                <Save className="w-4 h-4" /> {saving ? 'Đang lưu...' : 'Lưu & Đồng bộ Live'}
+              </button>
+            </div>
           </div>
         </div>
       </div>

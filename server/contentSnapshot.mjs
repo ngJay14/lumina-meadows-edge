@@ -38,7 +38,12 @@ function canonicalStringify(value) {
 function inferBlobExtension(mimeType, filename) {
   const cleanName = String(filename || '').trim().toLowerCase();
   const extMatch = cleanName.match(/(\.[a-z0-9]{2,6})$/);
-  if (extMatch && ['.glb', '.gltf', '.png', '.webp', '.jpg', '.jpeg', '.ktx2', '.bin'].includes(extMatch[1])) {
+  if (
+    extMatch &&
+    ['.glb', '.gltf', '.png', '.webp', '.jpg', '.jpeg', '.ktx2', '.bin', '.mp3', '.ogg', '.wav'].includes(
+      extMatch[1]
+    )
+  ) {
     return extMatch[1] === '.jpeg' ? '.jpg' : extMatch[1];
   }
   const mime = String(mimeType || '').toLowerCase();
@@ -47,6 +52,9 @@ function inferBlobExtension(mimeType, filename) {
   if (mime.includes('png')) return '.png';
   if (mime.includes('webp')) return '.webp';
   if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg';
+  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
+  if (mime.includes('ogg')) return '.ogg';
+  if (mime.includes('wav')) return '.wav';
   return '.bin';
 }
 
@@ -122,6 +130,8 @@ export async function exportContentSnapshot(
     allBlobsMetaRes,
     currenciesRes,
     itemsRes,
+    charactersRes,
+    characterSkinsRes,
   ] = await Promise.all([
     pool.query(`SELECT id, config, updated_by FROM game_config WHERE id = 'default' LIMIT 1`),
     pool.query(`SELECT id, config_json, version, updated_by FROM world_map_configs WHERE id = 'default' LIMIT 1`),
@@ -178,6 +188,21 @@ export async function exportContentSnapshot(
        FROM item_definitions
        ORDER BY id ASC`
     ).catch(() => ({ rows: [] })),
+    pool.query(
+      `SELECT id, slug, archetype, is_enabled, sort_order, name_json, title_json,
+              description_json, lore_json, icon_blob_sha256, default_skin_id,
+              base_stats_json, skills_json, unlock_config_json, is_builtin
+       FROM character_definitions
+       ORDER BY sort_order ASC, id ASC`
+    ).catch(() => ({ rows: [] })),
+    pool.query(
+      `SELECT id, slug, character_id, rarity, is_default, is_enabled, name_json,
+              description_json, lore_json, flavor_quote_json, origin_json,
+              icon_blob_sha256, model_blob_sha256, default_model_path, model_meta_json,
+              transform_json, animation_bindings_json, ambient_vfx_json, acquisition_json, is_builtin
+       FROM character_skins
+       ORDER BY character_id ASC, id ASC`
+    ).catch(() => ({ rows: [] })),
   ]);
 
   const gameConfigRow = gameConfigRes.rows[0] || null;
@@ -196,6 +221,13 @@ export async function exportContentSnapshot(
     if (row.model_blob_sha256) referencedShas.add(String(row.model_blob_sha256).toLowerCase());
   }
   for (const row of itemsRes.rows) {
+    if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
+    if (row.model_blob_sha256) referencedShas.add(String(row.model_blob_sha256).toLowerCase());
+  }
+  for (const row of charactersRes.rows) {
+    if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
+  }
+  for (const row of characterSkinsRes.rows) {
     if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
     if (row.model_blob_sha256) referencedShas.add(String(row.model_blob_sha256).toLowerCase());
   }
@@ -341,6 +373,45 @@ export async function exportContentSnapshot(
       modelBlobSha256: r.model_blob_sha256 ? String(r.model_blob_sha256).toLowerCase() : null,
       defaultModelPath: r.default_model_path || '',
       configJson: r.config_json || {},
+      isBuiltin: Boolean(r.is_builtin),
+    })),
+    characterDefinitions: charactersRes.rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      archetype: r.archetype || 'CUSTOM',
+      isEnabled: Boolean(r.is_enabled),
+      sortOrder: Number(r.sort_order) || 0,
+      nameJson: r.name_json || { vi: '', en: '' },
+      titleJson: r.title_json || { vi: '', en: '' },
+      descriptionJson: r.description_json || { vi: '', en: '' },
+      loreJson: r.lore_json || { vi: '', en: '' },
+      iconBlobSha256: r.icon_blob_sha256 ? String(r.icon_blob_sha256).toLowerCase() : null,
+      defaultSkinId: r.default_skin_id || '',
+      baseStatsJson: r.base_stats_json || {},
+      skillsJson: r.skills_json || [],
+      unlockConfigJson: r.unlock_config_json || { mode: 'FREE' },
+      isBuiltin: Boolean(r.is_builtin),
+    })),
+    characterSkins: characterSkinsRes.rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      characterId: r.character_id,
+      rarity: r.rarity || 'COMMON',
+      isDefault: Boolean(r.is_default),
+      isEnabled: Boolean(r.is_enabled),
+      nameJson: r.name_json || { vi: '', en: '' },
+      descriptionJson: r.description_json || { vi: '', en: '' },
+      loreJson: r.lore_json || { vi: '', en: '' },
+      flavorQuoteJson: r.flavor_quote_json || { vi: '', en: '' },
+      originJson: r.origin_json || { vi: '', en: '' },
+      iconBlobSha256: r.icon_blob_sha256 ? String(r.icon_blob_sha256).toLowerCase() : null,
+      modelBlobSha256: r.model_blob_sha256 ? String(r.model_blob_sha256).toLowerCase() : null,
+      defaultModelPath: r.default_model_path || '',
+      modelMetaJson: r.model_meta_json || {},
+      transformJson: r.transform_json || {},
+      animationBindingsJson: r.animation_bindings_json || {},
+      ambientVfxJson: r.ambient_vfx_json || {},
+      acquisitionJson: r.acquisition_json || { mode: 'FREE' },
       isBuiltin: Boolean(r.is_builtin),
     })),
     mapAssets: mapAssetsRes.rows.map((r) => ({
@@ -960,6 +1031,96 @@ export async function applyContentSnapshot(
           it.iconBlobSha256 || null, it.modelBlobSha256 || null,
           it.defaultModelPath || '', JSON.stringify(it.configJson || {}),
           Boolean(it.isBuiltin),
+        ]
+      );
+    }
+
+    // 6c. Upsert character_definitions & character_skins (if present in snapshot)
+    const charDefs = Array.isArray(doc.characterDefinitions) ? doc.characterDefinitions : [];
+    for (const ch of charDefs) {
+      await client.query(
+        `INSERT INTO character_definitions (
+           id, slug, archetype, is_enabled, sort_order, name_json, title_json,
+           description_json, lore_json, icon_blob_sha256, default_skin_id,
+           base_stats_json, skills_json, unlock_config_json, is_builtin, updated_at
+         )
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15,NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           archetype = EXCLUDED.archetype,
+           is_enabled = EXCLUDED.is_enabled,
+           sort_order = EXCLUDED.sort_order,
+           name_json = EXCLUDED.name_json,
+           title_json = EXCLUDED.title_json,
+           description_json = EXCLUDED.description_json,
+           lore_json = EXCLUDED.lore_json,
+           icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
+           default_skin_id = EXCLUDED.default_skin_id,
+           base_stats_json = EXCLUDED.base_stats_json,
+           skills_json = EXCLUDED.skills_json,
+           unlock_config_json = EXCLUDED.unlock_config_json,
+           is_builtin = EXCLUDED.is_builtin,
+           updated_at = NOW()`,
+        [
+          ch.id, ch.slug, ch.archetype || 'CUSTOM', Boolean(ch.isEnabled), Number(ch.sortOrder) || 0,
+          JSON.stringify(ch.nameJson || { vi: '', en: '' }),
+          JSON.stringify(ch.titleJson || { vi: '', en: '' }),
+          JSON.stringify(ch.descriptionJson || { vi: '', en: '' }),
+          JSON.stringify(ch.loreJson || { vi: '', en: '' }),
+          ch.iconBlobSha256 || null, ch.defaultSkinId || '',
+          JSON.stringify(ch.baseStatsJson || {}),
+          JSON.stringify(ch.skillsJson || []),
+          JSON.stringify(ch.unlockConfigJson || { mode: 'FREE' }),
+          Boolean(ch.isBuiltin),
+        ]
+      );
+    }
+
+    const charSkins = Array.isArray(doc.characterSkins) ? doc.characterSkins : [];
+    for (const sk of charSkins) {
+      await client.query(
+        `INSERT INTO character_skins (
+           id, slug, character_id, rarity, is_default, is_enabled, name_json,
+           description_json, lore_json, flavor_quote_json, origin_json,
+           icon_blob_sha256, model_blob_sha256, default_model_path, model_meta_json,
+           transform_json, animation_bindings_json, ambient_vfx_json, acquisition_json, is_builtin, updated_at
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15::jsonb,$16::jsonb,$17::jsonb,$18::jsonb,$19::jsonb,$20,NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           character_id = EXCLUDED.character_id,
+           rarity = EXCLUDED.rarity,
+           is_default = EXCLUDED.is_default,
+           is_enabled = EXCLUDED.is_enabled,
+           name_json = EXCLUDED.name_json,
+           description_json = EXCLUDED.description_json,
+           lore_json = EXCLUDED.lore_json,
+           flavor_quote_json = EXCLUDED.flavor_quote_json,
+           origin_json = EXCLUDED.origin_json,
+           icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
+           model_blob_sha256 = EXCLUDED.model_blob_sha256,
+           default_model_path = EXCLUDED.default_model_path,
+           model_meta_json = EXCLUDED.model_meta_json,
+           transform_json = EXCLUDED.transform_json,
+           animation_bindings_json = EXCLUDED.animation_bindings_json,
+           ambient_vfx_json = EXCLUDED.ambient_vfx_json,
+           acquisition_json = EXCLUDED.acquisition_json,
+           is_builtin = EXCLUDED.is_builtin,
+           updated_at = NOW()`,
+        [
+          sk.id, sk.slug, sk.characterId, sk.rarity || 'COMMON', Boolean(sk.isDefault), Boolean(sk.isEnabled),
+          JSON.stringify(sk.nameJson || { vi: '', en: '' }),
+          JSON.stringify(sk.descriptionJson || { vi: '', en: '' }),
+          JSON.stringify(sk.loreJson || { vi: '', en: '' }),
+          JSON.stringify(sk.flavorQuoteJson || { vi: '', en: '' }),
+          JSON.stringify(sk.originJson || { vi: '', en: '' }),
+          sk.iconBlobSha256 || null, sk.modelBlobSha256 || null, sk.defaultModelPath || '',
+          JSON.stringify(sk.modelMetaJson || {}),
+          JSON.stringify(sk.transformJson || {}),
+          JSON.stringify(sk.animationBindingsJson || {}),
+          JSON.stringify(sk.ambientVfxJson || {}),
+          JSON.stringify(sk.acquisitionJson || { mode: 'FREE' }),
+          Boolean(sk.isBuiltin),
         ]
       );
     }

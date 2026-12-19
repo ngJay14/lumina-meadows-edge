@@ -408,9 +408,8 @@ export function stepHostEnemyAi(
         );
         break;
       }
-      rt.yaw = Math.atan2(dirToPlayerX, dirToPlayerZ);
-      rt.attackDir.set(dirToPlayerX, 0, dirToPlayerZ);
-
+      // Direction and position are locked once TELEGRAPH begins so mobs cannot rotate or slide while casting
+      accelLambda = 24;
       const telegraphDur = enemy.kind === 'SLIME' ? 0.45 : enemy.kind === 'WISP' ? 0.6 : 0.35;
       if (rt.stateTimer >= telegraphDur) {
         rt.aiState = 'ATTACK';
@@ -526,37 +525,50 @@ export function stepHostEnemyAi(
       rt.aiState = 'PATROL';
   }
 
-  // Smooth damped velocity + soft mob-to-mob separation steering so packs fan out instead of stacking
+  // Smooth damped velocity + soft mob-to-mob separation steering (disabled during TELEGRAPH so casting mobs stay planted)
   const myRadius = getEnemySeparationRadius(enemy);
   let sepSteerX = 0;
   let sepSteerZ = 0;
   const allEnemies = store.enemies;
-  for (let i = 0; i < allEnemies.length; i++) {
-    const other = allEnemies[i];
-    if (other.id === enemy.id || other.state === 'DEAD') continue;
-    const otherPos = gameRefs.enemyPositions.get(other.id);
-    if (!otherPos) continue;
-    const dx = pos.x - otherPos.x;
-    const dz = pos.z - otherPos.z;
-    const minDist = myRadius + getEnemySeparationRadius(other) + 0.18;
-    const softDist = minDist * 1.35;
-    const distSq = dx * dx + dz * dz;
-    if (distSq < softDist * softDist) {
-      if (distSq > 0.0001) {
-        const d = Math.sqrt(distSq);
-        const weight = (softDist - d) / softDist;
-        sepSteerX += (dx / d) * weight * 3.8;
-        sepSteerZ += (dz / d) * weight * 3.8;
-      } else {
-        const ang = hashIdToAngle(enemy.id);
-        sepSteerX += Math.cos(ang) * 2.5;
-        sepSteerZ += Math.sin(ang) * 2.5;
+  if (rt.aiState !== 'TELEGRAPH') {
+    for (let i = 0; i < allEnemies.length; i++) {
+      const other = allEnemies[i];
+      if (other.id === enemy.id || other.state === 'DEAD') continue;
+      const otherPos = gameRefs.enemyPositions.get(other.id);
+      if (!otherPos) continue;
+      const dx = pos.x - otherPos.x;
+      const dz = pos.z - otherPos.z;
+      const minDist = myRadius + getEnemySeparationRadius(other) + 0.18;
+      const softDist = minDist * 1.35;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < softDist * softDist) {
+        if (distSq > 0.0001) {
+          const d = Math.sqrt(distSq);
+          const weight = (softDist - d) / softDist;
+          sepSteerX += (dx / d) * weight * 3.8;
+          sepSteerZ += (dz / d) * weight * 3.8;
+        } else {
+          const ang = hashIdToAngle(enemy.id);
+          sepSteerX += Math.cos(ang) * 2.5;
+          sepSteerZ += Math.sin(ang) * 2.5;
+        }
       }
     }
   }
 
-  rt.vel.x = THREE.MathUtils.damp(rt.vel.x, targetVx + sepSteerX, accelLambda, dt);
-  rt.vel.y = THREE.MathUtils.damp(rt.vel.y, targetVz + sepSteerZ, accelLambda, dt);
+  // Apply skill Slow Zone debuff (clamped 0.2..1.0, zero allocations)
+  let slowMult = 1.0;
+  const slowEntry = gameRefs.enemySlow.get(enemy.id);
+  if (slowEntry) {
+    if (now >= slowEntry.until) {
+      gameRefs.enemySlow.delete(enemy.id);
+    } else {
+      slowMult = Math.max(0.2, Math.min(1.0, slowEntry.mult));
+    }
+  }
+
+  rt.vel.x = THREE.MathUtils.damp(rt.vel.x, targetVx * slowMult + sepSteerX, accelLambda, dt);
+  rt.vel.y = THREE.MathUtils.damp(rt.vel.y, targetVz * slowMult + sepSteerZ, accelLambda, dt);
   pos.x += rt.vel.x * dt;
   pos.z += rt.vel.y * dt;
   rt.movingSpeed = Math.hypot(rt.vel.x, rt.vel.y);

@@ -14,6 +14,8 @@ import {
 import { sanitizeDifficultyConfig } from '../data/difficulty';
 import { gameRefs } from '../store/gameRefs';
 import { useGameStore } from '../store/useGameStore';
+import { useCharacterStore } from '../store/useCharacterStore';
+import { sanitizeSkillEffect, resolveFieldVfxStyle } from '../../shared/characterTypes.mjs';
 import { isPointInBossArena, isPointInSpecificBossArena, PLAYER_SPAWN } from '../data/worldLayout';
 import {
   clearLocalAuthSession,
@@ -1376,6 +1378,67 @@ class MultiplayerClient {
         if (proj) {
           store.spawnProjectile(proj);
         }
+        break;
+      }
+
+      case 'CHAR_SKILL_FIELD': {
+        const rawEff = payload.effect;
+        if (!rawEff || typeof rawEff !== 'object') break;
+        const eff = sanitizeSkillEffect(rawEff, 0);
+        const nowWall = Date.now();
+        const isCoop = store.mode === 'COOP';
+        const isInstantPulse = Boolean(payload.instantPulse);
+        const cx = Number(payload.casterX ?? 0);
+        const cz = Number(payload.casterZ ?? 0);
+        const cyaw = Number(payload.casterYaw ?? 0);
+
+        if (isInstantPulse) {
+          if (isCoop && (eff.targetTeam === 'ALLY' || eff.targetTeam === 'ALL')) {
+            const px = gameRefs.playerPosition.x;
+            const pz = gameRefs.playerPosition.z;
+            const dx = px - cx;
+            const dz = pz - cz;
+            const r = Math.max(0.5, eff.radius) + 0.6;
+            if (dx * dx + dz * dz <= r * r) {
+              if (eff.effectType === 'HEAL_ZONE' && eff.healPct > 0) {
+                store.applyLocalAllyHeal(eff.healPct);
+              }
+              if (eff.effectType === 'BUFF_ZONE') {
+                store.applyLocalAllyBuff({
+                  durationMs: Math.max(500, Math.round((eff.statusDurationSec || 3.5) * 1000)),
+                  buffStats: eff.buffStats,
+                  speedMult: eff.speedMult,
+                  atkMult: eff.atkMult,
+                  damageReductionPct: eff.damageReductionPct,
+                  staminaRegenMult: eff.staminaRegenMult,
+                });
+              }
+            }
+          }
+          break;
+        }
+
+        const durMs = Math.max(400, Math.round((eff.durationSec || 3.5) * 1000));
+        if (gameRefs.activeSkillFields.length >= 24) {
+          gameRefs.activeSkillFields.shift();
+        }
+        gameRefs.activeSkillFields.push({
+          id: String(payload.id || `rfield_${senderId}_${nowWall}`),
+          casterId: senderId,
+          isLocalCaster: false,
+          isFromAlly: isCoop,
+          casterX: cx,
+          casterZ: cz,
+          casterYaw: cyaw,
+          vfxColorHex: String(payload.vfxColorHex || eff.vfxColorHex || '#38bdf8'),
+          vfxStyle: resolveFieldVfxStyle(eff),
+          effect: eff,
+          createdAt: nowWall,
+          expiresAt: nowWall + durMs,
+          lastTickAt: 0,
+          atkBuffAtCast: 1.0,
+        });
+        useCharacterStore.getState().bumpSkillFieldVersion();
         break;
       }
 

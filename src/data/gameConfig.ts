@@ -3,6 +3,21 @@
  * Loaded from GET /api/game-config on boot and updated live via WebSocket GAME_CONFIG_UPDATED.
  */
 
+import {
+  buildDefaultAudioBgmConfig,
+  sanitizeAudioBgmConfig,
+  type AudioBgmConfig,
+} from '../../shared/bgmCatalog.mjs';
+
+export interface GameModesConfig {
+  soloEnabled: boolean;
+  coopEnabled: boolean;
+  pvpEnabled: boolean;
+  tutorialEnabled: boolean;
+  lockReasonVi: string;
+  lockReasonEn: string;
+}
+
 export interface GameBalanceConfig {
   map: {
     baseHalfSize: number;
@@ -116,6 +131,8 @@ export interface GameBalanceConfig {
     successRateDecayPerLevel: number;
     downgradeOnFail: boolean;
   };
+  gameModes: GameModesConfig;
+  audio: AudioBgmConfig;
 }
 
 export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
@@ -231,6 +248,15 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
     successRateDecayPerLevel: 0.15,
     downgradeOnFail: false,
   },
+  gameModes: {
+    soloEnabled: true,
+    coopEnabled: true,
+    pvpEnabled: true,
+    tutorialEnabled: true,
+    lockReasonVi: 'Chế độ này đang tạm khoá bảo trì. Vui lòng quay lại sau!',
+    lockReasonEn: 'This mode is temporarily locked for maintenance. Please check back later!',
+  },
+  audio: buildDefaultAudioBgmConfig(),
 };
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -267,6 +293,8 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
   const durability = src.durability ?? {};
   const inventory = src.inventory ?? {};
   const forge = src.forge ?? {};
+  const gameModes = src.gameModes ?? {};
+  const audio = src.audio ?? {};
 
   return {
     map: {
@@ -408,6 +436,21 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
       successRateDecayPerLevel: clampFloat(forge.successRateDecayPerLevel, d.forge.successRateDecayPerLevel, 0, 0.4, 2),
       downgradeOnFail: Boolean(forge.downgradeOnFail),
     },
+    gameModes: {
+      soloEnabled: gameModes.soloEnabled !== false,
+      coopEnabled: gameModes.coopEnabled !== false,
+      pvpEnabled: gameModes.pvpEnabled !== false,
+      tutorialEnabled: gameModes.tutorialEnabled !== false,
+      lockReasonVi:
+        typeof gameModes.lockReasonVi === 'string' && gameModes.lockReasonVi.trim().length > 0
+          ? gameModes.lockReasonVi.trim().slice(0, 160)
+          : d.gameModes.lockReasonVi,
+      lockReasonEn:
+        typeof gameModes.lockReasonEn === 'string' && gameModes.lockReasonEn.trim().length > 0
+          ? gameModes.lockReasonEn.trim().slice(0, 160)
+          : d.gameModes.lockReasonEn,
+    },
+    audio: sanitizeAudioBgmConfig(audio),
   };
 }
 

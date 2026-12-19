@@ -13,10 +13,14 @@ function getLanIp() {
   return null;
 }
 
-const serverProc = spawn(process.execPath, ['server/multiplayer.mjs'], {
-  stdio: 'inherit',
-  env: { ...process.env, WS_PORT: process.env.WS_PORT || '3001' },
-});
+const serverProc = spawn(
+  process.execPath,
+  ['--watch-path=server', '--watch-path=shared', 'server/multiplayer.mjs'],
+  {
+    stdio: 'inherit',
+    env: { ...process.env, WS_PORT: process.env.WS_PORT || '3001' },
+  }
+);
 
 const viteProc = spawn(
   process.platform === 'win32' ? 'npx.cmd' : 'npx',

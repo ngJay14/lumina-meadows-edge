@@ -844,6 +844,42 @@ export async function downloadAdminGltfTemplate(presetKey: string, filename: str
   }
 }
 
+export async function downloadAdminModelFile(
+  modelUrl: string,
+  filenameBase: string,
+  format: 'glb' | 'gltf' = 'glb'
+): Promise<boolean> {
+  if (!modelUrl || !modelUrl.trim()) return false;
+  try {
+    const safeName =
+      String(filenameBase || modelUrl.split('/').pop() || 'model')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/\.(glb|gltf)$/i, '')
+        .slice(0, 80) || 'model';
+    const qs = new URLSearchParams({
+      url: modelUrl.trim(),
+      format,
+      name: safeName,
+    });
+    const res = await fetch(`/api/admin/model-download?${qs.toString()}`, {
+      headers: adminHeaders(),
+    });
+    if (!res.ok) return false;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = `${safeName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchAdminItemCatalog(): Promise<{
   ok: boolean;
   currencies?: CurrencyDefinition[];
@@ -958,5 +994,29 @@ export async function uploadAdminItemIcon(file: File): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể tải ảnh icon 2D lên máy chủ.' };
+  }
+}
+
+export async function adminUploadAudioBlob(file: File): Promise<{
+  ok: boolean;
+  sha256?: string;
+  url?: string;
+  byteSize?: number;
+  mimeType?: string;
+  filename?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/audio/upload', {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': file.type || 'audio/mpeg',
+        'X-Asset-Filename': encodeURIComponent(file.name || 'bgm.mp3'),
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải file audio lên máy chủ.' };
   }
 }

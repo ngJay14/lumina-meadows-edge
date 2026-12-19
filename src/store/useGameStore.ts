@@ -927,6 +927,20 @@ export interface GameStoreState {
   applyLocalBurn: (durationMs: number) => void;
   applyEnemyRoot: (enemyId: string, durationMs: number) => void;
   applyEnemyBurn: (enemyId: string, durationMs: number, dps?: number) => void;
+  applyEnemySlow: (enemyId: string, durationMs: number, slowPct: number) => void;
+  applyEnemyVulnerable: (enemyId: string, durationMs: number, vulnerablePct: number) => void;
+  applyBossSlow: (durationMs: number, slowPct: number, bossId?: string) => void;
+  applyBossVulnerable: (durationMs: number, vulnerablePct: number, bossId?: string) => void;
+  applyLocalAllyHeal: (healPct: number, worldPos?: [number, number, number]) => void;
+  applyLocalAllyBuff: (params: {
+    durationMs: number;
+    buffStats: string[];
+    speedMult?: number;
+    atkMult?: number;
+    damageReductionPct?: number;
+    staminaRegenMult?: number;
+  }) => void;
+  applyLocalSkillSlow: (durationMs: number, slowPct: number) => void;
   applyBossBurn: (durationMs: number, dps?: number, bossId?: string) => void;
   bleedOutDownedPlayer: () => void;
   reviveLocalPlayer: (reviverName?: string) => void;
@@ -1167,8 +1181,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       typeof providedPlayerCount === 'number'
         ? Math.max(1, Math.min(5, providedPlayerCount))
         : mode === 'SOLO'
-        ? 1
-        : Math.max(1, Math.min(5, current.roomPlayers.length || 1));
+          ? 1
+          : Math.max(1, Math.min(5, current.roomPlayers.length || 1));
 
     gameRefs.tutorialForceNight = false;
     gameRefs.tutorialCameraFocusPos = null;
@@ -1262,6 +1276,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.pvpInitialPlayerCount = playerCount;
     gameRefs.enemyRootUntil.clear();
     gameRefs.enemyBurn.clear();
+    gameRefs.enemySlow.clear();
+    gameRefs.enemyVulnerable.clear();
+    gameRefs.bossSlow.clear();
+    gameRefs.bossVulnerable.clear();
+    gameRefs.activeSkillFields.length = 0;
+    gameRefs.playerSkillBuff.untilMs = 0;
+    gameRefs.playerSkillBuff.speedMult = 1.0;
+    gameRefs.playerSkillBuff.atkMult = 1.0;
+    gameRefs.playerSkillBuff.damageReductionPct = 0;
+    gameRefs.playerSkillBuff.staminaRegenMult = 1.0;
+    gameRefs.playerSkillBuff.activeStats = [];
+    gameRefs.playerSkillSlow.untilMs = 0;
+    gameRefs.playerSkillSlow.mult = 1.0;
     gameRefs.bossBurn.until = 0;
     gameRefs.lastAttackerId = null;
     gameRefs.lastAttackedAt = 0;
@@ -1277,19 +1304,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const initialTotalLevel = mode === 'SOLO' ? 1 : Math.max(1, playerCount);
     const enemies = isPvp
       ? createPvpInitialEnemies(
-          seed,
-          playerCount,
-          activeDifficulty,
-          initialTotalLevel,
-          reservedSpawns
-        )
+        seed,
+        playerCount,
+        activeDifficulty,
+        initialTotalLevel,
+        reservedSpawns
+      )
       : createDistributedEnemies({
-          mode,
-          seed,
-          playerCount,
-          difficulty: activeDifficulty,
-          totalPlayerLevel: initialTotalLevel,
-        });
+        mode,
+        seed,
+        playerCount,
+        difficulty: activeDifficulty,
+        totalPlayerLevel: initialTotalLevel,
+      });
     const bosses = createInitialBosses(bundle.bossArenas, playerCount, activeDifficulty, mode);
     const bossArenas = bundle.bossArenas.map((a) => ({ ...a, isAwakened: false, isCleared: false }));
     const fog = createInitialFog(fogCenter ?? [0, 0], isPvp, playerCount, mode);
@@ -1340,8 +1367,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       eventBannerText: null,
       eventBannerUntil: 0,
       pendingPerkChoices: [],
-  perkFlashUntil: 0,
-  perkFlashColor: '#facc15',
+      perkFlashUntil: 0,
+      perkFlashColor: '#facc15',
       inStealthBush: false,
       inMudSlow: false,
       inBossMud: false,
@@ -1567,8 +1594,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       snapshot.bosses && snapshot.bosses.length > 0
         ? snapshot.bosses
         : snapshot.boss
-        ? [snapshot.boss]
-        : [];
+          ? [snapshot.boss]
+          : [];
     for (let i = 0; i < snapBosses.length; i++) {
       const nb = snapBosses[i];
       const bid = nb.id || `boss-${i + 1}`;
@@ -1646,10 +1673,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     const difficultyChanged = Boolean(
       snapshot.difficultyConfig &&
-        (snapshot.difficultyConfig.preset !== current.difficultyConfig.preset ||
-          snapshot.difficultyConfig.bossHpMult !== current.difficultyConfig.bossHpMult ||
-          snapshot.difficultyConfig.bossAtkMult !== current.difficultyConfig.bossAtkMult ||
-          snapshot.difficultyConfig.bossSpeedMult !== current.difficultyConfig.bossSpeedMult)
+      (snapshot.difficultyConfig.preset !== current.difficultyConfig.preset ||
+        snapshot.difficultyConfig.bossHpMult !== current.difficultyConfig.bossHpMult ||
+        snapshot.difficultyConfig.bossAtkMult !== current.difficultyConfig.bossAtkMult ||
+        snapshot.difficultyConfig.bossSpeedMult !== current.difficultyConfig.bossSpeedMult)
     );
 
     let lootChanged = Boolean(
@@ -1666,9 +1693,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     const fogChanged = Boolean(
       snapshot.fog &&
-        (Math.abs(snapshot.fog.radius - current.pvpFog.radius) >= 0.05 ||
-          snapshot.fog.phase !== current.pvpFog.phase ||
-          snapshot.fog.shrinking !== current.pvpFog.shrinking)
+      (Math.abs(snapshot.fog.radius - current.pvpFog.radius) >= 0.05 ||
+        snapshot.fog.phase !== current.pvpFog.phase ||
+        snapshot.fog.shrinking !== current.pvpFog.shrinking)
     );
 
     const flagsChanged =
@@ -1676,47 +1703,47 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     const podsChanged = Boolean(
       snapshot.explosivePods &&
-        (snapshot.explosivePods.length !== current.explosivePods.length ||
-          snapshot.explosivePods.some(
-            (p, idx) =>
-              p.exploded !== current.explosivePods[idx]?.exploded ||
-              Boolean(p.detonatingAt) !== Boolean(current.explosivePods[idx]?.detonatingAt)
-          ))
+      (snapshot.explosivePods.length !== current.explosivePods.length ||
+        snapshot.explosivePods.some(
+          (p, idx) =>
+            p.exploded !== current.explosivePods[idx]?.exploded ||
+            Boolean(p.detonatingAt) !== Boolean(current.explosivePods[idx]?.detonatingAt)
+        ))
     );
     const shrinesChanged = Boolean(
       snapshot.windShrines &&
-        (snapshot.windShrines.length !== current.windShrines.length ||
-          snapshot.windShrines.some(
-            (ws, idx) =>
-              Math.abs((ws.cooldownUntil || 0) - (current.windShrines[idx]?.cooldownUntil || 0)) > 500
-          ))
+      (snapshot.windShrines.length !== current.windShrines.length ||
+        snapshot.windShrines.some(
+          (ws, idx) =>
+            Math.abs((ws.cooldownUntil || 0) - (current.windShrines[idx]?.cooldownUntil || 0)) > 500
+        ))
     );
     const airdropsChanged = Boolean(
       snapshot.airdropChests &&
-        (snapshot.airdropChests.length !== current.airdropChests.length ||
-          snapshot.airdropChests.some(
-            (a, idx) =>
-              a.id !== current.airdropChests[idx]?.id || a.opened !== current.airdropChests[idx]?.opened
-          ))
+      (snapshot.airdropChests.length !== current.airdropChests.length ||
+        snapshot.airdropChests.some(
+          (a, idx) =>
+            a.id !== current.airdropChests[idx]?.id || a.opened !== current.airdropChests[idx]?.opened
+        ))
     );
     const trapsChanged = Boolean(
       snapshot.bearTraps &&
-        (snapshot.bearTraps.length !== current.bearTraps.length ||
-          snapshot.bearTraps.some(
-            (t, idx) =>
-              t.id !== current.bearTraps[idx]?.id || t.triggered !== current.bearTraps[idx]?.triggered
-          ))
+      (snapshot.bearTraps.length !== current.bearTraps.length ||
+        snapshot.bearTraps.some(
+          (t, idx) =>
+            t.id !== current.bearTraps[idx]?.id || t.triggered !== current.bearTraps[idx]?.triggered
+        ))
     );
     const smokeChanged = Boolean(
       snapshot.smokeClouds &&
-        (snapshot.smokeClouds.length !== current.smokeClouds.length ||
-          snapshot.smokeClouds.some((c, idx) => c.id !== current.smokeClouds[idx]?.id))
+      (snapshot.smokeClouds.length !== current.smokeClouds.length ||
+        snapshot.smokeClouds.some((c, idx) => c.id !== current.smokeClouds[idx]?.id))
     );
 
     const dayNightChanged = Boolean(
       snapshot.dayNight &&
-        (snapshot.dayNight.isNight !== current.isNight ||
-          Math.abs(snapshot.dayNight.remainingSec - current.dayNightRemainingSec) >= 1)
+      (snapshot.dayNight.isNight !== current.isNight ||
+        Math.abs(snapshot.dayNight.remainingSec - current.dayNightRemainingSec) >= 1)
     );
 
     if (snapshot.dayNight) {
@@ -1761,8 +1788,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const nextHurtUntil = ne.isHurt
           ? Math.max(prev?.hurtFlashUntil ?? 0, now + 150)
           : prev && now < prev.hurtFlashUntil
-          ? prev.hurtFlashUntil
-          : 0;
+            ? prev.hurtFlashUntil
+            : 0;
         // Preserve exact previous object reference when nothing render-relevant changed (enables React.memo!)
         if (
           prev &&
@@ -1807,8 +1834,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const nextBossHurtUntil = nb.isHurt
           ? Math.max(prev.hurtFlashUntil, now + 150)
           : now < prev.hurtFlashUntil
-          ? prev.hurtFlashUntil
-          : 0;
+            ? prev.hurtFlashUntil
+            : 0;
         return {
           ...prev,
           id: bid,
@@ -1952,63 +1979,63 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const nextBosses: BossEntity[] =
       rawBosses.length > 0
         ? rawBosses.map((nb, idx) => {
-            const bid = String(nb.id ?? `boss-${idx + 1}`);
-            const prev = existingBossById.get(bid) ?? current.bosses[idx] ?? current.boss;
-            const posArr = (Array.isArray(nb.position) ? nb.position : prev.position) as [
-              number,
-              number,
-              number,
-            ];
-            const centerArr = (Array.isArray(nb.arenaCenter)
-              ? nb.arenaCenter
-              : prev.arenaCenter) as [number, number];
-            const yaw = Number(nb.yaw ?? 0);
-            const tPos = (Array.isArray(nb.telegraphPos)
-              ? nb.telegraphPos
-              : [centerArr[0], 0.14, centerArr[1]]) as [number, number, number];
+          const bid = String(nb.id ?? `boss-${idx + 1}`);
+          const prev = existingBossById.get(bid) ?? current.bosses[idx] ?? current.boss;
+          const posArr = (Array.isArray(nb.position) ? nb.position : prev.position) as [
+            number,
+            number,
+            number,
+          ];
+          const centerArr = (Array.isArray(nb.arenaCenter)
+            ? nb.arenaCenter
+            : prev.arenaCenter) as [number, number];
+          const yaw = Number(nb.yaw ?? 0);
+          const tPos = (Array.isArray(nb.telegraphPos)
+            ? nb.telegraphPos
+            : [centerArr[0], 0.14, centerArr[1]]) as [number, number, number];
 
-            gameRefs.bossNetTargets.set(bid, {
-              pos: new THREE.Vector3(posArr[0], posArr[1], posArr[2]),
-              vx: 0,
-              vz: 0,
-              yaw,
-              receivedAt: now,
-            });
-            gameRefs.bossTargetPositions.set(bid, new THREE.Vector3(posArr[0], posArr[1], posArr[2]));
-            gameRefs.bossTargetYaws.set(bid, yaw);
-            gameRefs.bossPositions.set(bid, new THREE.Vector3(posArr[0], posArr[1], posArr[2]));
-            gameRefs.bossYaws.set(bid, yaw);
-            if (idx === 0) {
-              gameRefs.bossTargetPos.set(posArr[0], posArr[1], posArr[2]);
-              gameRefs.bossPosition.set(posArr[0], posArr[1], posArr[2]);
-              gameRefs.bossTargetYaw = yaw;
-              gameRefs.bossYaw = yaw;
-            }
+          gameRefs.bossNetTargets.set(bid, {
+            pos: new THREE.Vector3(posArr[0], posArr[1], posArr[2]),
+            vx: 0,
+            vz: 0,
+            yaw,
+            receivedAt: now,
+          });
+          gameRefs.bossTargetPositions.set(bid, new THREE.Vector3(posArr[0], posArr[1], posArr[2]));
+          gameRefs.bossTargetYaws.set(bid, yaw);
+          gameRefs.bossPositions.set(bid, new THREE.Vector3(posArr[0], posArr[1], posArr[2]));
+          gameRefs.bossYaws.set(bid, yaw);
+          if (idx === 0) {
+            gameRefs.bossTargetPos.set(posArr[0], posArr[1], posArr[2]);
+            gameRefs.bossPosition.set(posArr[0], posArr[1], posArr[2]);
+            gameRefs.bossTargetYaw = yaw;
+            gameRefs.bossYaw = yaw;
+          }
 
-            return {
-              ...prev,
-              id: bid,
-              arenaId: String(nb.arenaId ?? bid),
-              arenaIndex: typeof nb.arenaIndex === 'number' ? nb.arenaIndex : idx,
-              arenaCenter: [centerArr[0], centerArr[1]],
-              creatureId: typeof nb.creatureId === 'string' ? nb.creatureId : prev.creatureId,
-              name: String(nb.name ?? prev.name),
-              active: Boolean(nb.active),
-              defeated: Boolean(nb.defeated),
-              phase: (Number(nb.phase ?? 1) === 2 ? 2 : 1) as 1 | 2,
-              hp: Number(nb.hp ?? prev.hp),
-              maxHp: Number(nb.maxHp ?? prev.maxHp),
-              position: [posArr[0], posArr[1], posArr[2]],
-              state: String(nb.state ?? 'IDLE') as EnemyState,
-              currentSkill: String(nb.currentSkill ?? 'NONE') as BossSkill,
-              telegraphPos: tPos,
-              telegraphTargets: Array.isArray(nb.telegraphTargets)
-                ? (nb.telegraphTargets as [number, number, number][])
-                : [],
-              telegraphRadius: Number(nb.telegraphRadius ?? 3.5),
-              hurtFlashUntil: 0,
-            };
-          })
+          return {
+            ...prev,
+            id: bid,
+            arenaId: String(nb.arenaId ?? bid),
+            arenaIndex: typeof nb.arenaIndex === 'number' ? nb.arenaIndex : idx,
+            arenaCenter: [centerArr[0], centerArr[1]],
+            creatureId: typeof nb.creatureId === 'string' ? nb.creatureId : prev.creatureId,
+            name: String(nb.name ?? prev.name),
+            active: Boolean(nb.active),
+            defeated: Boolean(nb.defeated),
+            phase: (Number(nb.phase ?? 1) === 2 ? 2 : 1) as 1 | 2,
+            hp: Number(nb.hp ?? prev.hp),
+            maxHp: Number(nb.maxHp ?? prev.maxHp),
+            position: [posArr[0], posArr[1], posArr[2]],
+            state: String(nb.state ?? 'IDLE') as EnemyState,
+            currentSkill: String(nb.currentSkill ?? 'NONE') as BossSkill,
+            telegraphPos: tPos,
+            telegraphTargets: Array.isArray(nb.telegraphTargets)
+              ? (nb.telegraphTargets as [number, number, number][])
+              : [],
+            telegraphRadius: Number(nb.telegraphRadius ?? 3.5),
+            hurtFlashUntil: 0,
+          };
+        })
         : current.bosses;
 
     const rawBossById = new Map(rawBosses.map((nb, idx) => [String(nb.id ?? `boss-${idx + 1}`), nb]));
@@ -2269,43 +2296,43 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const activeDiff = current.difficultyConfig;
       const baseList: EnemyEntity[] = roster
         ? roster.map((re) => {
-            const id = String(re.id);
-            const prev = _simExistingEnemyById.get(id);
-            if (prev) return prev;
-            const kind = String(re.kind ?? 'SLIME') as EnemyKind;
-            const tpl = ENEMY_TEMPLATES[kind] ?? ENEMY_TEMPLATES.SLIME;
-            const lv = Number(re.level ?? 1);
-            const scaled = computeScaledEnemyStats(kind, lv, activeDiff);
-            const posArr = (Array.isArray(re.position) ? re.position : [0, 0, 0]) as [
-              number,
-              number,
-              number,
-            ];
-            const spawnArr = (Array.isArray(re.spawnPos) ? re.spawnPos : posArr) as [
-              number,
-              number,
-              number,
-            ];
-            return {
-              id,
-              kind,
-              name: String(re.name ?? tpl.name),
-              level: lv,
-              spawnPos: [spawnArr[0], spawnArr[1], spawnArr[2]],
-              position: [posArr[0], posArr[1], posArr[2]],
-              hp: Number(re.hp ?? scaled.maxHp),
-              maxHp: Number(re.maxHp ?? scaled.maxHp),
-              attack: scaled.attack,
-              defense: scaled.defense,
-              speed: tpl.speed,
-              expReward: scaled.expReward,
-              state: String(re.state ?? 'PATROL') as EnemyState,
-              respawnAt: null,
-              hurtFlashUntil: 0,
-              isMinion: Boolean(re.isMinion),
-              arenaId: re.arenaId ? String(re.arenaId) : undefined,
-            };
-          })
+          const id = String(re.id);
+          const prev = _simExistingEnemyById.get(id);
+          if (prev) return prev;
+          const kind = String(re.kind ?? 'SLIME') as EnemyKind;
+          const tpl = ENEMY_TEMPLATES[kind] ?? ENEMY_TEMPLATES.SLIME;
+          const lv = Number(re.level ?? 1);
+          const scaled = computeScaledEnemyStats(kind, lv, activeDiff);
+          const posArr = (Array.isArray(re.position) ? re.position : [0, 0, 0]) as [
+            number,
+            number,
+            number,
+          ];
+          const spawnArr = (Array.isArray(re.spawnPos) ? re.spawnPos : posArr) as [
+            number,
+            number,
+            number,
+          ];
+          return {
+            id,
+            kind,
+            name: String(re.name ?? tpl.name),
+            level: lv,
+            spawnPos: [spawnArr[0], spawnArr[1], spawnArr[2]],
+            position: [posArr[0], posArr[1], posArr[2]],
+            hp: Number(re.hp ?? scaled.maxHp),
+            maxHp: Number(re.maxHp ?? scaled.maxHp),
+            attack: scaled.attack,
+            defense: scaled.defense,
+            speed: tpl.speed,
+            expReward: scaled.expReward,
+            state: String(re.state ?? 'PATROL') as EnemyState,
+            respawnAt: null,
+            hurtFlashUntil: 0,
+            isMinion: Boolean(re.isMinion),
+            arenaId: re.arenaId ? String(re.arenaId) : undefined,
+          };
+        })
         : current.enemies;
 
       patch.enemies = baseList.map((prev) => {
@@ -2323,8 +2350,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const nextHurtUntil = hurt
           ? Math.max(prev.hurtFlashUntil, now + 150)
           : now < prev.hurtFlashUntil
-          ? prev.hurtFlashUntil
-          : 0;
+            ? prev.hurtFlashUntil
+            : 0;
         if (
           prev.hp === hp &&
           prev.maxHp === maxHp &&
@@ -2373,8 +2400,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const nextBossHurtUntil = hurt
           ? Math.max(prev.hurtFlashUntil, now + 150)
           : now < prev.hurtFlashUntil
-          ? prev.hurtFlashUntil
-          : 0;
+            ? prev.hurtFlashUntil
+            : 0;
 
         const sameTelegraphPos =
           prev.telegraphPos &&
@@ -2495,12 +2522,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       enemies: s.enemies.map((e) =>
         e.id === enemyId
           ? {
-              ...e,
-              hp,
-              maxHp,
-              state: enemyState,
-              hurtFlashUntil,
-            }
+            ...e,
+            hp,
+            maxHp,
+            state: enemyState,
+            hurtFlashUntil,
+          }
           : e
       ),
     }));
@@ -2533,31 +2560,31 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses = s.bosses.map((b) =>
         b.id === bossId
           ? {
-              ...b,
-              hp,
-              maxHp,
-              active,
-              defeated,
-              phase,
-              state: (defeated ? 'DEAD' : active ? 'CHASE' : 'IDLE') as EnemyState,
-              ...(isReset
-                ? {
-                    position: [b.arenaCenter[0], 0, b.arenaCenter[1] - 2.5] as [
-                      number,
-                      number,
-                      number
-                    ],
-                    currentSkill: 'NONE' as BossSkill,
-                    telegraphPos: [b.arenaCenter[0], 0, b.arenaCenter[1]] as [
-                      number,
-                      number,
-                      number
-                    ],
-                    telegraphTargets: [],
-                  }
-                : {}),
-              hurtFlashUntil,
-            }
+            ...b,
+            hp,
+            maxHp,
+            active,
+            defeated,
+            phase,
+            state: (defeated ? 'DEAD' : active ? 'CHASE' : 'IDLE') as EnemyState,
+            ...(isReset
+              ? {
+                position: [b.arenaCenter[0], 0, b.arenaCenter[1] - 2.5] as [
+                  number,
+                  number,
+                  number
+                ],
+                currentSkill: 'NONE' as BossSkill,
+                telegraphPos: [b.arenaCenter[0], 0, b.arenaCenter[1]] as [
+                  number,
+                  number,
+                  number
+                ],
+                telegraphTargets: [],
+              }
+              : {}),
+            hurtFlashUntil,
+          }
           : b
       );
       const nextArenas = s.bossArenas.map((a) =>
@@ -2627,8 +2654,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           : null;
       const killerName = recentKiller
         ? gameRefs.remotePlayers.get(recentKiller)?.name ??
-          state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
-          null
+        state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
+        null
         : null;
       const cause = killerName ? `Sương Mù Độc (${killerName})` : 'Sương Mù Độc';
       gameRefs.matchDeaths += 1;
@@ -2904,13 +2931,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses = s.bosses.map((b) =>
         b.id === bossId
           ? {
-              ...b,
-              hp: 0,
-              active: false,
-              defeated: true,
-              state: 'DEAD' as EnemyState,
-              currentSkill: 'NONE' as BossSkill,
-            }
+            ...b,
+            hp: 0,
+            active: false,
+            defeated: true,
+            state: 'DEAD' as EnemyState,
+            currentSkill: 'NONE' as BossSkill,
+          }
           : b
       );
       const nextArenas = s.bossArenas.map((a) =>
@@ -3005,6 +3032,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.enemyAiRuntime.clear();
     gameRefs.enemyRootUntil.clear();
     gameRefs.enemyBurn.clear();
+    gameRefs.enemySlow.clear();
+    gameRefs.enemyVulnerable.clear();
+    gameRefs.bossSlow.clear();
+    gameRefs.bossVulnerable.clear();
+    gameRefs.activeSkillFields.length = 0;
+    gameRefs.playerSkillBuff.untilMs = 0;
+    gameRefs.playerSkillBuff.speedMult = 1.0;
+    gameRefs.playerSkillBuff.atkMult = 1.0;
+    gameRefs.playerSkillBuff.damageReductionPct = 0;
+    gameRefs.playerSkillBuff.staminaRegenMult = 1.0;
+    gameRefs.playerSkillBuff.activeStats = [];
+    gameRefs.playerSkillSlow.untilMs = 0;
+    gameRefs.playerSkillSlow.mult = 1.0;
     gameRefs.bossBurn.until = 0;
     gameRefs.bossKnockback.set(0, 0, 0);
     gameRefs.bossPosition.set(SHRINE_CENTER[0], 0, SHRINE_CENTER[1] - 2.5);
@@ -3087,8 +3127,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       eventBannerText: null,
       eventBannerUntil: 0,
       pendingPerkChoices: [],
-  perkFlashUntil: 0,
-  perkFlashColor: '#facc15',
+      perkFlashUntil: 0,
+      perkFlashColor: '#facc15',
       inStealthBush: false,
       inMudSlow: false,
       inBossMud: false,
@@ -3973,9 +4013,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       if (!silent) {
         get().showEventBanner(
           res.error ??
-            (get().language === 'en'
-              ? '⚠️ Failed to save progress'
-              : '⚠️ Lưu tiến trình thất bại'),
+          (get().language === 'en'
+            ? '⚠️ Failed to save progress'
+            : '⚠️ Lưu tiến trình thất bại'),
           3000
         );
       }
@@ -3993,10 +4033,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const safePos: [number, number, number] =
       Array.isArray(save.playerPos) && save.playerPos.length >= 3
         ? [
-            Number.isFinite(Number(save.playerPos[0])) ? Number(save.playerPos[0]) : PLAYER_SPAWN[0],
-            1.35,
-            Number.isFinite(Number(save.playerPos[2])) ? Number(save.playerPos[2]) : PLAYER_SPAWN[2],
-          ]
+          Number.isFinite(Number(save.playerPos[0])) ? Number(save.playerPos[0]) : PLAYER_SPAWN[0],
+          1.35,
+          Number.isFinite(Number(save.playerPos[2])) ? Number(save.playerPos[2]) : PLAYER_SPAWN[2],
+        ]
         : [...PLAYER_SPAWN];
 
     await get().launchWithGeneratedMap(
@@ -4050,13 +4090,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses = s.bosses.map((b) =>
         defeatedSet.has(b.id)
           ? {
-              ...b,
-              hp: 0,
-              active: false,
-              defeated: true,
-              state: 'DEAD' as EnemyState,
-              currentSkill: 'NONE' as BossSkill,
-            }
+            ...b,
+            hp: 0,
+            active: false,
+            defeated: true,
+            state: 'DEAD' as EnemyState,
+            currentSkill: 'NONE' as BossSkill,
+          }
           : b
       );
       const nextArenas = s.bossArenas.map((a) =>
@@ -4196,13 +4236,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses = s.bosses.map((b) =>
         defeatedSet.has(b.id)
           ? {
-              ...b,
-              hp: 0,
-              active: false,
-              defeated: true,
-              state: 'DEAD' as EnemyState,
-              currentSkill: 'NONE' as BossSkill,
-            }
+            ...b,
+            hp: 0,
+            active: false,
+            defeated: true,
+            state: 'DEAD' as EnemyState,
+            currentSkill: 'NONE' as BossSkill,
+          }
           : b
       );
       const nextArenas = s.bossArenas.map((a) =>
@@ -4340,8 +4380,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             : null;
         const killerName = recentKiller
           ? gameRefs.remotePlayers.get(recentKiller)?.name ??
-            state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
-            null
+          state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
+          null
           : null;
         const cause = killerName ? `${sourceLabel} (${killerName})` : sourceLabel;
         gameRefs.deathCause = cause;
@@ -4483,7 +4523,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     if (now < gameRefs.playerHurtFlashUntil + 220) return;
 
-    const dmg = Math.max(1, Math.floor(rawAttack - state.player.defense));
+    const buffDr =
+      now < gameRefs.playerSkillBuff.untilMs
+        ? Math.max(0, Math.min(0.65, gameRefs.playerSkillBuff.damageReductionPct || 0))
+        : 0;
+    const rawDmg = Math.max(1, Math.floor(rawAttack - state.player.defense));
+    const dmg = Math.max(1, Math.round(rawDmg * (1 - buffDr)));
     const minHp = state.tutorialMode ? Math.min(60, Math.floor(state.player.maxHp * 0.3)) : 0;
     const nextHp = Math.max(minHp, state.player.currentHp - dmg);
     const actualLoss = Math.max(0, state.player.currentHp - nextHp);
@@ -4540,8 +4585,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           : null;
       const killerName = recentKiller
         ? gameRefs.remotePlayers.get(recentKiller)?.name ??
-          state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
-          null
+        state.roomPlayers.find((rp) => rp.id === recentKiller)?.name ??
+        null
         : null;
       const cause = killerName ? `${resolvedSource} (${killerName})` : resolvedSource;
       gameRefs.deathCause = cause;
@@ -4790,9 +4835,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pendingPerkChoices: nextPerkChoices,
       ...(leveledUp
         ? {
-            levelUpBannerUntil: performance.now() + 2400,
-            lastLevelReached: level,
-          }
+          levelUpBannerUntil: performance.now() + 2400,
+          lastLevelReached: level,
+        }
         : {}),
     }));
 
@@ -4823,8 +4868,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
               ? 'MAX LEVEL 15!'
               : 'CẤP TỐI ĐA 15!'
             : state.language === 'en'
-            ? 'LEVEL UP!'
-            : 'LÊN CẤP!',
+              ? 'LEVEL UP!'
+              : 'LÊN CẤP!',
         position: [p.x, p.y + 2.3, p.z],
         color: '#facc15',
         isLevelUp: true,
@@ -4956,7 +5001,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const target = state.enemies.find((e) => e.id === enemyId);
     if (!target || target.state === 'DEAD') return;
 
-    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, target.defense);
+    const vulnNow = performance.now();
+    const eVuln = gameRefs.enemyVulnerable.get(enemyId);
+    const vulnMult = eVuln && vulnNow < eVuln.until ? 1 + eVuln.bonusMult : 1.0;
+    if (eVuln && vulnNow >= eVuln.until) gameRefs.enemyVulnerable.delete(enemyId);
+    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier * vulnMult, target.defense);
     gameRefs.matchDamageDealt += damage;
     state.breakLocalStealth();
     state.degradeEquippedWeapon(weapon.type === 'BOW' ? 'BOW' : 'MELEE', 1);
@@ -5011,10 +5060,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         enemies: s.enemies.map((e) =>
           e.id === enemyId
             ? {
-                ...e,
-                hp: optimisticHp,
-                hurtFlashUntil: optimisticNow + 150,
-              }
+              ...e,
+              hp: optimisticHp,
+              hurtFlashUntil: optimisticNow + 150,
+            }
             : e
         ),
       }));
@@ -5097,12 +5146,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         enemies: s.enemies.map((e) =>
           e.id === enemyId
             ? {
-                ...e,
-                hp: 0,
-                state: 'DEAD',
-                respawnAt: e.isMinion ? null : now + (s.mode === 'PVP' ? 22000 : 30000),
-                hurtFlashUntil: now + 180,
-              }
+              ...e,
+              hp: 0,
+              state: 'DEAD',
+              respawnAt: e.isMinion ? null : now + (s.mode === 'PVP' ? 22000 : 30000),
+              hurtFlashUntil: now + 180,
+            }
             : e
         ),
       }));
@@ -5165,10 +5214,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         enemies: s.enemies.map((e) =>
           e.id === enemyId
             ? {
-                ...e,
-                hp: nextHp,
-                hurtFlashUntil: now + 150,
-              }
+              ...e,
+              hp: nextHp,
+              hurtFlashUntil: now + 150,
+            }
             : e
         ),
       }));
@@ -5195,10 +5244,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       enemies: s.enemies.map((e) =>
         e.id === enemyId
           ? {
-              ...e,
-              state: enemyState,
-              position: pos ?? e.position,
-            }
+            ...e,
+            state: enemyState,
+            position: pos ?? e.position,
+          }
           : e
       ),
     }));
@@ -5215,18 +5264,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       enemies: s.enemies.map((e) =>
         e.id === enemyId && scaled
           ? {
-              ...e,
-              level: scaled.level,
-              hp: scaled.maxHp,
-              maxHp: scaled.maxHp,
-              attack: scaled.attack,
-              defense: scaled.defense,
-              expReward: scaled.expReward,
-              state: 'PATROL',
-              position: [...e.spawnPos],
-              respawnAt: null,
-              hurtFlashUntil: 0,
-            }
+            ...e,
+            level: scaled.level,
+            hp: scaled.maxHp,
+            maxHp: scaled.maxHp,
+            attack: scaled.attack,
+            defense: scaled.defense,
+            expReward: scaled.expReward,
+            state: 'PATROL',
+            position: [...e.spawnPos],
+            respawnAt: null,
+            hurtFlashUntil: 0,
+          }
           : e
       ),
     }));
@@ -5328,8 +5377,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         s.mode === 'PVP'
           ? Math.max(1, s.roomPlayers.filter((rp) => rp.alive !== false).length || s.roomPlayers.length || 1)
           : s.mode === 'COOP'
-          ? Math.max(1, s.roomPlayers.length || 1)
-          : 1;
+            ? Math.max(1, s.roomPlayers.length || 1)
+            : 1;
       const newDodgeCdMs = getScaledDodgeCooldownMs(s.mode, activePlayerCount);
       const nextDodgeUntil =
         s.dodgeCooldownUntil > now
@@ -5441,16 +5490,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses = s.bosses.map((b) =>
         b.id === targetBoss.id
           ? {
-              ...b,
-              active: true,
-              state: 'CHASE' as EnemyState,
-              hp: stats.maxHp,
-              maxHp: stats.maxHp,
-              attack: stats.attack,
-              defense: stats.defense,
-              expReward: stats.expReward,
-              phase2Threshold: stats.phase2Threshold,
-            }
+            ...b,
+            active: true,
+            state: 'CHASE' as EnemyState,
+            hp: stats.maxHp,
+            maxHp: stats.maxHp,
+            attack: stats.attack,
+            defense: stats.defense,
+            expReward: stats.expReward,
+            phase2Threshold: stats.phase2Threshold,
+          }
           : b
       );
       const nextArenas = s.bossArenas.map((a) =>
@@ -5507,7 +5556,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const boss = state.bosses.find((b) => b.id === bossId) ?? state.bosses[0];
     if (!boss || !boss.active || boss.defeated) return;
 
-    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier, boss.defense);
+    const bVulnNow = performance.now();
+    const bVuln = gameRefs.bossVulnerable.get(bossId);
+    const bVulnMult = bVuln && bVulnNow < bVuln.until ? 1 + bVuln.bonusMult : 1.0;
+    if (bVuln && bVulnNow >= bVuln.until) gameRefs.bossVulnerable.delete(bossId);
+    const { damage, isCrit } = state.calculatePlayerDamage(weapon, comboMultiplier * bVulnMult, boss.defense);
     gameRefs.matchDamageDealt += damage;
     state.breakLocalStealth();
     state.degradeEquippedWeapon(weapon.type === 'BOW' ? 'BOW' : 'MELEE', 1);
@@ -5556,10 +5609,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const nextBosses = s.bosses.map((b) =>
           b.id === boss.id
             ? {
-                ...b,
-                hp: Math.max(1, b.hp - damage),
-                hurtFlashUntil: optNow + 150,
-              }
+              ...b,
+              hp: Math.max(1, b.hp - damage),
+              hurtFlashUntil: optNow + 150,
+            }
             : b
         );
         return {
@@ -5624,14 +5677,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const nextBosses = state.bosses.map((b) =>
         b.id === boss.id
           ? {
-              ...b,
-              hp: 0,
-              active: false,
-              defeated: true,
-              state: 'DEAD' as EnemyState,
-              currentSkill: 'NONE' as BossSkill,
-              telegraphProgress: 0,
-            }
+            ...b,
+            hp: 0,
+            active: false,
+            defeated: true,
+            state: 'DEAD' as EnemyState,
+            currentSkill: 'NONE' as BossSkill,
+            telegraphProgress: 0,
+          }
           : b
       );
       const nextArenas = state.bossArenas.map((a) =>
@@ -5745,11 +5798,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const nextBosses = s.bosses.map((b) =>
           b.id === boss.id
             ? {
-                ...b,
-                hp: nextHp,
-                phase: nextPhase,
-                hurtFlashUntil: now + 150,
-              }
+              ...b,
+              hp: nextHp,
+              phase: nextPhase,
+              hurtFlashUntil: now + 150,
+            }
             : b
         );
         return {
@@ -6564,21 +6617,21 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       dayNightRemainingSec: rounded,
       ...(enteringNight
         ? {
-            eventBannerText:
-              s.language === 'en'
-                ? '🌙 Night has fallen — Vision reduced & Monsters deal +25% DMG!'
-                : '🌙 Màn đêm buông xuống — Tầm nhìn bị thu hẹp & Quái vật mạnh hơn!',
-            eventBannerUntil: performance.now() + 5500,
-          }
+          eventBannerText:
+            s.language === 'en'
+              ? '🌙 Night has fallen — Vision reduced & Monsters deal +25% DMG!'
+              : '🌙 Màn đêm buông xuống — Tầm nhìn bị thu hẹp & Quái vật mạnh hơn!',
+          eventBannerUntil: performance.now() + 5500,
+        }
         : enteringDay
-        ? {
+          ? {
             eventBannerText:
               s.language === 'en'
                 ? '☀️ Dawn breaks — Full vision restored across the meadow!'
                 : '☀️ Bình minh ló rạng — Tầm nhìn toàn bản đồ đã được khôi phục!',
             eventBannerUntil: performance.now() + 4500,
           }
-        : {}),
+          : {}),
     });
   },
 
@@ -6911,15 +6964,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const lootItems: DroppedItem[] = [
       ...(airdropWeapon
         ? [
-            {
-              id: nextUid('airdrop-weapon'),
-              type: 'WEAPON' as const,
-              weapon: ensureWeaponDurability(airdropWeapon),
-              spawnOrigin: origin,
-              position: [chest.x, 0, chest.z + 1.4] as [number, number, number],
-              createdAt: now,
-            },
-          ]
+          {
+            id: nextUid('airdrop-weapon'),
+            type: 'WEAPON' as const,
+            weapon: ensureWeaponDurability(airdropWeapon),
+            spawnOrigin: origin,
+            position: [chest.x, 0, chest.z + 1.4] as [number, number, number],
+            createdAt: now,
+          },
+        ]
         : []),
       {
         id: nextUid('airdrop-potion'),
@@ -7127,6 +7180,117 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       gameRefs.bossBurn.dps = dps;
       if (gameRefs.bossBurn.lastTickAt === 0) gameRefs.bossBurn.lastTickAt = now;
     }
+  },
+
+  applyEnemySlow: (enemyId, durationMs, slowPct) => {
+    const now = performance.now();
+    const clampedPct = Math.max(0.05, Math.min(0.85, slowPct || 0.35));
+    const nextMult = Math.max(0.15, 1 - clampedPct);
+    const prev = gameRefs.enemySlow.get(enemyId);
+    gameRefs.enemySlow.set(enemyId, {
+      until: Math.max(prev?.until ?? 0, now + Math.max(300, durationMs)),
+      mult: prev && now < prev.until ? Math.min(prev.mult, nextMult) : nextMult,
+    });
+  },
+
+  applyEnemyVulnerable: (enemyId, durationMs, vulnerablePct) => {
+    const now = performance.now();
+    const bonus = Math.max(0.05, Math.min(0.85, vulnerablePct || 0.25));
+    const prev = gameRefs.enemyVulnerable.get(enemyId);
+    gameRefs.enemyVulnerable.set(enemyId, {
+      until: Math.max(prev?.until ?? 0, now + Math.max(400, durationMs)),
+      bonusMult: prev && now < prev.until ? Math.max(prev.bonusMult, bonus) : bonus,
+    });
+  },
+
+  applyBossSlow: (durationMs, slowPct, bossId = 'boss-1') => {
+    const now = performance.now();
+    const clampedPct = Math.max(0.05, Math.min(0.5, slowPct || 0.3));
+    const nextMult = Math.max(0.5, 1 - clampedPct);
+    const prev = gameRefs.bossSlow.get(bossId);
+    gameRefs.bossSlow.set(bossId, {
+      until: Math.max(prev?.until ?? 0, now + Math.max(300, durationMs)),
+      mult: prev && now < prev.until ? Math.min(prev.mult, nextMult) : nextMult,
+    });
+  },
+
+  applyBossVulnerable: (durationMs, vulnerablePct, bossId = 'boss-1') => {
+    const now = performance.now();
+    const bonus = Math.max(0.05, Math.min(0.65, vulnerablePct || 0.25));
+    const prev = gameRefs.bossVulnerable.get(bossId);
+    gameRefs.bossVulnerable.set(bossId, {
+      until: Math.max(prev?.until ?? 0, now + Math.max(400, durationMs)),
+      bonusMult: prev && now < prev.until ? Math.max(prev.bonusMult, bonus) : bonus,
+    });
+  },
+
+  applyLocalAllyHeal: (healPct, worldPos) => {
+    const state = get();
+    if (state.gameOver || state.playerState === 'DEAD' || state.playerState === 'DOWNED') return;
+    const clamped = Math.max(0.01, Math.min(0.6, healPct || 0));
+    const healAmt = Math.max(3, Math.round(state.player.maxHp * clamped));
+    const actualHeal = Math.max(
+      0,
+      Math.min(state.player.maxHp, state.player.currentHp + healAmt) - state.player.currentHp
+    );
+    if (actualHeal <= 0) return;
+    gameRefs.matchHealingDone += actualHeal;
+    set((st) => ({
+      player: { ...st.player, currentHp: Math.min(st.player.maxHp, st.player.currentHp + actualHeal) },
+      localMatchStats: { ...st.localMatchStats, healingDone: gameRefs.matchHealingDone },
+    }));
+    const p = worldPos || [gameRefs.playerPosition.x, gameRefs.playerPosition.y + 1.85, gameRefs.playerPosition.z];
+    state.addFloatingDamage({
+      text: `+${actualHeal}`,
+      position: p,
+      color: '#4ade80',
+      isHeal: true,
+    });
+  },
+
+  applyLocalAllyBuff: ({ durationMs, buffStats, speedMult = 1, atkMult = 1, damageReductionPct = 0, staminaRegenMult = 1 }) => {
+    const now = performance.now();
+    const stats = Array.isArray(buffStats) ? buffStats : [];
+    const cur = gameRefs.playerSkillBuff;
+    const isActive = now < cur.untilMs;
+    const nextStats = new Set<string>(isActive ? cur.activeStats : []);
+    let nextSpeed = isActive ? cur.speedMult : 1.0;
+    let nextAtk = isActive ? cur.atkMult : 1.0;
+    let nextDr = isActive ? cur.damageReductionPct : 0;
+    let nextStam = isActive ? cur.staminaRegenMult : 1.0;
+
+    if (stats.includes('SPEED') && speedMult > 1.01) {
+      nextSpeed = Math.max(nextSpeed, speedMult);
+      nextStats.add('SPEED');
+    }
+    if (stats.includes('ATK') && atkMult > 1.01) {
+      nextAtk = Math.max(nextAtk, atkMult);
+      nextStats.add('ATK');
+    }
+    if (stats.includes('DAMAGE_REDUCTION') && damageReductionPct > 0.01) {
+      nextDr = Math.max(nextDr, Math.min(0.65, damageReductionPct));
+      nextStats.add('DAMAGE_REDUCTION');
+    }
+    if (stats.includes('STAMINA_REGEN') && staminaRegenMult > 1.01) {
+      nextStam = Math.max(nextStam, staminaRegenMult);
+      nextStats.add('STAMINA_REGEN');
+    }
+
+    if (nextStats.size === 0) return;
+    cur.untilMs = Math.max(cur.untilMs, now + Math.max(400, durationMs));
+    cur.speedMult = nextSpeed;
+    cur.atkMult = nextAtk;
+    cur.damageReductionPct = nextDr;
+    cur.staminaRegenMult = nextStam;
+    cur.activeStats = Array.from(nextStats);
+  },
+
+  applyLocalSkillSlow: (durationMs, slowPct) => {
+    const now = performance.now();
+    const nextMult = Math.max(0.25, 1 - Math.max(0.05, Math.min(0.75, slowPct || 0.35)));
+    const cur = gameRefs.playerSkillSlow;
+    cur.mult = now < cur.untilMs ? Math.min(cur.mult, nextMult) : nextMult;
+    cur.untilMs = Math.max(cur.untilMs, now + Math.max(300, durationMs));
   },
 
   bleedOutDownedPlayer: () => {

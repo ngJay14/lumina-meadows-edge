@@ -1282,9 +1282,8 @@ export class RoomSimulation {
           e.stateTimer = 0;
           break;
         }
-        e.yaw = Math.atan2(dirX, dirZ);
-        e.attackDirX = dirX;
-        e.attackDirZ = dirZ;
+        // Lock yaw & movement once TELEGRAPH begins
+        accelLambda = 24;
         const dur = e.kind === 'SLIME' ? 0.45 : e.kind === 'WISP' ? 0.6 : 0.35;
         if (e.stateTimer >= dur) {
           e.state = 'ATTACK';
@@ -1554,7 +1553,6 @@ export class RoomSimulation {
     const dist = Math.max(0.001, nearest.dist);
     const dirX = (nearest.x - b.x) / dist;
     const dirZ = (nearest.z - b.z) / dist;
-    b.yaw = Math.atan2(dirX, dirZ);
 
     const creatureList = getActiveCreatureAssets();
     const bossAsset =
@@ -1596,9 +1594,14 @@ export class RoomSimulation {
     let targetVx = 0;
     let targetVz = 0;
 
-    // Active DASH_CHARGE movement phase
+    // Active DASH_CHARGE movement phase (locked facing along dash vector)
     if (b.dashState) {
       const ds = b.dashState;
+      const dashDx = ds.endX - ds.startX;
+      const dashDz = ds.endZ - ds.startZ;
+      if (dashDx * dashDx + dashDz * dashDz > 0.001) {
+        b.yaw = Math.atan2(dashDx, dashDz);
+      }
       ds.elapsed += dt;
       const frac = Math.min(1, ds.elapsed / Math.max(0.08, ds.durationSec));
       b.x = ds.startX + (ds.endX - ds.startX) * frac;
@@ -1640,6 +1643,7 @@ export class RoomSimulation {
     }
 
     if (b.aiPhase === 'CHASE') {
+      b.yaw = Math.atan2(dirX, dirZ);
       b.state = 'CHASE';
       b.skill = 'NONE';
       const strafeDir = b.strafeDir || 1;
@@ -1705,6 +1709,7 @@ export class RoomSimulation {
         b.activeSkillSlot = picked.slot;
         b.activeTelegraphPlan = plan;
         b.recoveryDur = plan.recoverySec || 1.0;
+        b.yaw = Number.isFinite(plan.yaw) ? plan.yaw : Math.atan2(dirX, dirZ);
 
         // Legacy compatibility fields for compact 20Hz tuple
         b.skill =
@@ -1758,8 +1763,9 @@ export class RoomSimulation {
       }
     }
 
-    b.vx = damp(b.vx, targetVx, 8.5, dt);
-    b.vz = damp(b.vz, targetVz, 8.5, dt);
+    const bossAccel = b.aiPhase === 'CHASE' ? 8.5 : 22;
+    b.vx = damp(b.vx, targetVx, bossAccel, dt);
+    b.vz = damp(b.vz, targetVz, bossAccel, dt);
     b.x += b.vx * dt;
     b.z += b.vz * dt;
 

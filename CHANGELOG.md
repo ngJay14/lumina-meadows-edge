@@ -2,6 +2,135 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.16.0] - 2026-12-19
+
+### Added
+- **Multi-Context Background Music (BGM) System & 50 Built-In Tracks (`shared/bgmCatalog.mjs`, `src/utils/wavSynth.ts`, `src/utils/audio.ts`, `src/App.tsx`, `src/components/admin/AdminBgmTab.tsx`, `server/db.mjs`, `server/multiplayer.mjs`, `server/contentSnapshot.mjs`)**:
+  - Added 8 dynamic game BGM contexts (`MENU`, `SAFE_ZONE`, `EXPLORE_DAY`, `EXPLORE_NIGHT`, `COMBAT`, `BOSS`, `PVP`, `VICTORY`) with **50 lazy-synthesized built-in procedural tracks** (6–7 per context, `0ms` boot overhead), smooth Web Audio crossfade, Single/Shuffle play modes, and live Admin preview.
+  - Added `POST /api/admin/audio/upload` (`<= 5MB`, `.mp3/.ogg/.wav`) storing custom BGM audio directly in PostgreSQL `asset_blobs` with automatic `contentSnapshot.mjs` sync and orphan-blob tracking.
+- **Game Mode Feature Toggles (`server/gameConfig.mjs`, `src/data/gameConfig.ts`, `server/multiplayer.mjs`, `src/components/ui/Overlays.tsx`, `src/components/admin/AdminGameModesTab.tsx`)**:
+  - Added live Admin enable/disable toggles for `Solo`, `Co-op`, `PvP`, and `Tutorial` modes plus bilingual lock notice messages.
+  - Enforced locks both visually on the Title Screen (`Overlays.tsx`, with live WebSocket auto-fallback) and authoritatively on the WebSocket server (`CREATE_ROOM`, `JOIN_ROOM`, `START_GAME` reject disabled modes with `MODE_DISABLED`).
+- **Universal Admin JSON Import & Sample Template Toolkit (`src/components/admin/AdminJsonToolkit.tsx`)**:
+  - Added one-click **Download Sample Template (`.json`)**, **Export Current JSON**, and **Import & Validate JSON** (file upload or paste with preview summary) across all 7 parameter-heavy Admin sections (`Game Config`, `Audio BGM`, `Characters`, `Creatures & Bosses`, `Boss Skills`, `Items & Weapons`, and `World Map & Regions`).
+- **Centralized PC Keybinds & Quick Utility Drawer (`src/data/keybinds.ts`, `src/components/ui/HUD.tsx`, `src/components/entities/Player.tsx`)**:
+  - Created a Single Source of Truth keybind catalog (`src/data/keybinds.ts`) and interactive `[F1]` Keybinds Cheat-Sheet modal.
+  - Consolidated non-combat HUD buttons (`Bag [I]`, `Hero Locker [H]`, `Map [M]`, `Audio [N]`, `Graphics`, `Language`, `Fullscreen`, `Keybinds [F1]`) into a single collapsible Top-Right **Quick Utility Drawer (`[U]`)**.
+
+### Changed
+- **Skill Cast Movement & Rotation Lock for Player, Mob & Boss (`src/components/entities/Player.tsx`, `src/utils/enemyAi.ts`, `src/components/entities/Boss.tsx`, `server/roomSim.mjs`)**:
+  - Locked Player movement and facing rotation (`skillMoveRotLockUntilRef`) during Character Skill casts and Weapon Arts while still allowing authored skill dash trajectories.
+  - Locked Mob movement (including pack separation drift) and facing rotation once `TELEGRAPH` begins on both Client Solo (`enemyAi.ts`) and Server 20Hz (`roomSim.mjs`).
+  - Locked Boss facing rotation and movement during `TELEGRAPH`, `DASH_CHARGE`, and `COOLDOWN` recovery (fixing Boss model rotation desync against its own ground telegraphs) identically on Client Solo (`Boss.tsx`) and Server (`roomSim.mjs`).
+- **Icon-First Progressive Disclosure for Shop & Inventory (`src/components/ui/ForgeModal.tsx`, `src/components/ui/InventoryModal.tsx`)**:
+  - Redesigned `SHOP` and `CODEX` into clean icon-first card grids without inline description clutter; clicking any item opens quick actions or `ItemInspectModal` for full stats & lore.
+  - Upgraded `FORGE` to a focused two-step Weapon Picker → Single Anvil Card layout, and streamlined the `BAG` Action Drawer to concise stat chips + `Details` button.
+- **Game-Styled Admin Console Modernization & Audit Deduplication (`src/components/admin/AdminPage.tsx`, `src/components/admin/AdminUiPrimitives.tsx`, `src/components/admin/FieldHelpLabel.tsx`, `src/components/admin/AdminBlobStorageTab.tsx`)**:
+  - Reorganized 15 flat tabs into **6 cohesive game-styled Domain Groups** (`Vận Hành`, `Hệ Thống & Âm Thanh`, `Nhân Vật`, `Thế Giới`, `Quái & Kỹ Năng`, `Vật Phẩm & Kinh Tế`), demoting legacy `SKINS` into `Vận Hành → Legacy 3D Skins (Cũ)`.
+  - Made Game Config sections collapsible with `"Fallback mặc định"` badges, fixed the `"Tất cả (12)"` counter, hid redundant inline help paragraphs in `FieldHelpLabel` (accessible via `(?)` popover), collapsed `AdminBlobStorageTab`'s explanation banner, and expanded `listAssetBlobsWithUsage()` in `server/db.mjs` to track Item, Currency, Character Skin, and Audio BGM blobs.
+
+## [1.15.2] - 2026-12-18
+
+### Fixed
+- **Suppressed Default Projectile & Impact VFX When Skill VFX Is Disabled (`src/types/game.ts`, `src/store/vfxPool.ts`, `src/components/entities/ProjectileManager.tsx`, `src/components/entities/Player.tsx`)**:
+  - Added a zero-allocation `hideVisual` flag to `ProjectileEntity` and `PooledProjectile`.
+  - When a character skill (such as Skill 2 projectile skills) has `vfxPreset === 'NONE'` (*Chỉ VFX file .GLB*) or an effect has `vfxEnabled === false` (*Chỉ thông số*), `Player.tsx` now marks spawned projectiles with `hideVisual: true` and skips broadcasting cosmetic-only network projectiles.
+  - `ProjectileManager.tsx` preserves 100% of movement, obstacle collision, and Mob/Boss/PvP damage simulation for `hideVisual` projectiles while rendering zero default 3D meshes (`ARCANE_BOLT`/`SHURIKEN`/`RADIANT_WAVE`) and zero impact shockwave rings.
+
+### Changed
+- **Bow-Style Hold-to-Aim & Release-to-Cast Character Skill Controls (`src/store/gameRefs.ts`, `src/store/mobileInput.ts`, `src/components/canvas/AimTelegraph.tsx`, `src/components/entities/Player.tsx`, `src/components/ui/CharacterSkillBar.tsx`)**:
+  - Upgraded Character Skills (`1–4`) to display data-driven 3D directional aiming arrows/shapes while held and cast on release—matching the Bow aiming feel on both Desktop and Mobile.
+  - Upgraded `AimTelegraph.tsx` (zero per-frame allocations) to render dynamic `1–7`-arrow projectile fans (`PROJECTILE`), dynamic-angle cone sectors with forward aiming arrows (`CONE`), directional dash/line corridors (`BOX`), and ground AoE rings with directional pointer arrows (`CIRCLE`/`RING`/`SELF_BUFF`).
+  - **Desktop**: Hold `1–4` to aim continuously toward the cursor (smoothly turning the hero), release to cast; cancel cleanly via `Space`, `Escape`, or Right-Click without spending stamina or triggering cooldown.
+  - **Mobile & HUD Skill Bar**: Hold & drag any skill slot on `CharacterSkillBar.tsx` to aim 360° with an aim-dot knob (isolated via `touch.identifier` from the left virtual joystick) or quick-tap to auto-aim at the nearest enemy, then release to cast.
+
+## [1.15.1] - 2026-12-18
+
+### Added
+- **Dynamic Skill 3D VFX Mode (`NONE` / GLB-Only vs System VFX Overlay) (`shared/characterTypes.mjs`, `shared/characterTypes.d.mts`, `shared/characterSkillFromModel.mjs`, `src/components/admin/AdminCharactersTab.tsx`, `src/components/shared/CharacterPreview3D.tsx`, `src/components/entities/Player.tsx`)**:
+  - Added `'NONE'` to `SKILL_VFX_PRESETS` and updated `resolveSkillVfxPreset()` to return `null` when `'NONE'` is selected, allowing every character skill to dynamically choose between using only the `.glb` model's embedded VFX or overlaying a system 3D VFX preset (`AUTO` or any concrete preset).
+  - Added a 2-mode **Nguồn Hiệu Ứng 3D Kỹ Năng (VFX)** selector (`Chỉ VFX file .GLB` vs `+ Thêm VFX Hệ Thống`) in `AdminCharactersTab.tsx`.
+  - Defaulted newly created custom characters, uploaded custom `.glb` characters, and GLB-extracted skills (`extractCharacterSkillsFromGltf()`) to `vfxPreset: 'NONE'` so uploaded `.glb` skill VFX are no longer unexpectedly overlapped by default system VFX.
+- **Per-Effect VFX Toggle (`vfxEnabled`) in Dynamic Skill Effect Stack (`shared/characterTypes.mjs`, `shared/characterTypes.d.mts`, `src/components/admin/AdminCharactersTab.tsx`, `src/components/shared/CharacterPreview3D.tsx`, `src/components/canvas/SkillFieldManager.tsx`)**:
+  - Added `vfxEnabled` (default `true`, backwards-compatible) to `SkillEffectDefinition`.
+  - Added a per-effect toggle button (`VFX + Thông số` vs `Chỉ thông số`) on each effect card plus a master toggle in the **Danh Sách Hiệu Ứng Kỹ Năng** header.
+  - When disabled, `CharacterPreview3D` and `SkillFieldManager` (Solo + Multiplayer Co-op/PvP) suppress `SkillFieldVfx3D` visuals while still executing all gameplay stats/parameters (damage, DoT, slow, root, heal, buff, vulnerable, knockback/pull).
+
+## [1.15.0] - 2026-12-18
+
+### Changed
+- **Stylized Low-Poly Character Optimization in Blender 5.2.1 LTS (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`, `public/models/player.glb`, `public/models/player_warden.glb`, `public/models/templates/lumina_character_hero_template.gltf`)**:
+  - Converted all 6 character models and canonical fallback/template to crisp flat-shaded Stylized Low-Poly geometry (`6–8` sided lofts, faceted icospheres, low-poly capes, stripped unused UV buffers), reducing polygon counts by **60–65%** (from `5,460–7,368` tris down to **`2,208–2,584` tris**) while keeping 100% compatibility with the 14-joint rig, `DMG_ZONE_Skill1..4`, and runtime materials.
+- **Punchy Low-Poly Skill Animations & Runtime Playback (`scripts/blender_build_characters.py`, `src/components/entities/WardenModel.tsx`, `src/components/shared/CharacterPreview3D.tsx`)**:
+  - Upgraded all 12 archetype skill NLA clips (`Skill_1..Skill_4` × 3 classes) with low-poly squash-and-stretch, 2-frame impact hitstop holds on strike frames, wider weapon/cloak arcs, and clean `set_combat_ready` scale resets.
+  - Updated `WardenModel.tsx` to preserve weapon visibility and weapon ambient VFX while playing embedded skill clips and refined fast crossfade transitions in `CharacterPreview3D.tsx`.
+
+### Fixed
+- **New Character `.GLB` Upload & Live Preview Refresh (`server/itemAssets.mjs`, `server/multiplayer.mjs`, `src/net/characterClient.ts`, `src/components/admin/AdminCharactersTab.tsx`)**:
+  - Fixed `storeItemGlbBlob()` reading `inspected.meta` properly (restoring `triangleCount`, `meshCount`, `animations`, `detectedDamageZones`, and `detectedSkills`) and returning both `url` and `modelUrl` so newly uploaded `.glb` files immediately load and render in `CharacterPreview3D`.
+  - Added a dedicated **"Model 3D Nhân Vật Mặc Định (.GLB)"** upload & metadata card directly inside Tab `1. Thông Tin` of `AdminCharactersTab.tsx` (so creating a new character immediately provides a `.glb` upload input + one-click skill extraction).
+  - Upgraded `POST /api/admin/characters` and `saveAdminCharacter()` to atomically persist both the new character and its default skin (with uploaded `.glb` blob and metadata) in one click, preventing orphaned uploads and PostgreSQL foreign-key errors.
+
+## [1.14.0] - 2026-12-18
+
+### Changed
+- **Blender 14-Joint Realistic Anatomical Character Models & Skins (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`, `public/models/player.glb`, `public/models/player_warden.glb`)**:
+  - Upgraded all 6 character skins (`char_swordsman_default`, `char_swordsman_obsidian`, `char_rogue_default`, `char_rogue_bloodmoon`, `char_mage_default`, `char_mage_ashfall`) and fallback `player.glb`/`player_warden.glb` in Blender 5.2 with realistic ~1.78m heroic proportions and complete anatomical body parts: contoured pelvis/belt/tassets, sculpted chest/ribcage/cuirass, cylindrical neck, sculpted head (chin, jaw, cheekbones, nose bridge, mouth line, ears, sclera/iris/pupil eyes, eyebrows), layered class-specific headgear/hair/helms/hoods/hats/crowns, shoulders/upper-arms, articulated elbows/forearms/wrists/hands (palm + thumb + curled fingers), thighs/knee-guards, articulated knees/calves/greaves/ankles/sculpted boots, independent flowing capes/mantles, and ornate multi-part weapons (`262–303 KB`, `5,460–7,368` tris each).
+- **Fluid 14-Joint Skill & Locomotion Animations (`scripts/blender_build_characters.py`, `src/components/entities/WardenModel.tsx`)**:
+  - Re-authored all 10 NLA clips per archetype (`idle`, `walk`, `run`, `dodge`, `hurt`, `death`, `Skill_1..Skill_4`) at 30 FPS across all 14 joints (`Body`, `Chest`, `Head`, `Arm_L`, `Forearm_L`, `Arm_R`, `Forearm_R`, `Weapon`, `Leg_L`, `Shin_L`, `Leg_R`, `Shin_R`, `Cloak`) with anatomical elbow/knee bending, pelvis-led / chest-counter-twisted torque, head gaze stabilization, trailing cloak physics, and 5-beat combat choreography.
+  - Upgraded `WardenModel.tsx` to bind optional secondary joints (`Chest`, `Forearm_L/R`, `Shin_L/R`, `Cloak`) with 100% backward compatibility for legacy 7-node custom `.glb` skins, fixed the per-frame `fadeOut` re-trigger bug when exiting skill clips, and added zero-allocation procedural elbow/knee/chest/cloak articulation and smooth post-skill recovery damping.
+- **Canonical Blender-Authored `.glTF` Template Format (`public/models/templates/lumina_character_hero_template.gltf`, `server/gltfTemplateGenerator.mjs`, `server/assetCatalog.mjs`, `src/data/assetCatalog.ts`)**:
+  - Exported a self-contained Blender-authored v3 `.gltf` template (`lumina_character_hero_template.gltf`) containing the 14-joint anatomical hierarchy, `DMG_ZONE_Skill1..4`, `VFX_Origin`, `extras.luminaCharacterSkills`, `extras.luminaCharacterSkillsDoc`, and all 10 smooth 30 FPS clips; updated `server/gltfTemplateGenerator.mjs` and catalog rig hints to serve and document it.
+
+### Fixed
+- **Skin Tab Filtering Across Admin, Locker & Shop (`src/components/admin/AdminCharactersTab.tsx`, `src/components/ui/ForgeModal.tsx`, `src/components/ui/CharacterLockerModal.tsx`)**:
+  - Removed the `Tất Cả Skin` (`ALL_SKINS`) sub-tab from `AdminCharactersTab.tsx` so opening the Skin tab displays only skins belonging to the currently selected character.
+  - Filtered in-game `ForgeModal.tsx` Shop and Barter Exchange skin sections strictly by `selectedCharacterId`.
+  - Hardened `CharacterLockerModal.tsx` so `viewingSkinId` always remains synced to the active character's skins on async catalog refresh.
+
+## [1.13.0] - 2026-12-17
+
+### Added
+- **Data-Driven Multi-Effect Character Skill Engine (`shared/characterTypes.mjs`, `shared/characterSkillEngine.mjs`, `src/components/canvas/SkillFieldManager.tsx`, `src/components/entities/Player.tsx`, `src/net/multiplayerClient.ts`)**:
+  - Upgraded every character skill to support **1–6 dynamically configurable effects** (`effects[]`) across 8 effect types: `INSTANT_DAMAGE`, `PERSISTENT_DOT` (poison/burn/frost over time), `SLOW_ZONE`, `STUN_ROOT`, `HEAL_ZONE` (self & Co-op allies), `BUFF_ZONE` (with dynamic per-stat selection `buffStats`: `SPEED`, `ATK`, `DAMAGE_REDUCTION`, `STAMINA_REGEN`, or **ALL**), `DEBUFF_VULNERABLE`, and `KNOCKBACK_PULL` (push/vortex pull).
+  - Added full Enemy vs Ally targeting (`ENEMY`, `ALLY`, `SELF`, `ALL`), persistent ground & caster-following aura fields (`durationSec`, `tickIntervalSec`, `followCaster`), zero-allocation `SkillFieldManager` simulation, `CHAR_SKILL_FIELD` Co-op/PvP multiplayer sync, enemy/boss slow & vulnerability debuffs (`enemyAi.ts`, `Boss.tsx`), and active skill buff/debuff HUD pills (`HUD.tsx`).
+- **3D Persistent Skill Field VFX (`src/components/shared/CharacterSkillVfx3D.tsx`)**: Added zero-allocation `SkillFieldVfx3D` supporting 8 distinct 3D zone styles (`HEAL_SANCTUARY`, `FROST_FIELD`, `POISON_CLOUD`, `FLAME_GROUND`, `BUFF_BANNER`, `VORTEX_WELL`, `CURSE_SIGIL`, `SHOCKWAVE`) shared between Live World and Admin 3D Preview.
+- **Dynamic Multi-Effect Editor & Universal `.GLB`/`.GLTF` Model Download-Back (`src/components/admin/AdminCharactersTab.tsx`, `src/components/admin/ModelDownloadButtons.tsx`, `src/components/admin/GlbPreview3D.tsx`, `src/components/admin/BossSkillPreview3D.tsx`, `server/multiplayer.mjs`)**:
+  - Replaced single-zone skill editing in `/admin` with a full Multi-Effect Stack Editor featuring quick-add presets and dynamic `BUFF_ZONE` stat toggles (individual stats or ALL).
+  - Added lossless server endpoint `GET /api/admin/model-download?url=...&format=glb|gltf` and one-click `.GLB` / `.GLTF` download-back buttons across all 3D model previews in `/admin` (Characters/Skins, Creatures/Bosses, Map Assets, Items/Weapons, Economy, World Map Preview, and Blob Storage).
+
+### Changed
+- **Blender 30fps Realistic Character Skill Animations (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`)**: Upgraded all 12 archetype skill animations (`Skill_1..4` × 3 archetypes) across all 6 character `.glb` models from 24fps to **30fps** with 7-joint articulation (`Body`, `Head`, `Arm_L`, `Arm_R`, `Leg_L`, `Leg_R`, `Weapon`), anticipation/strike/hold/follow-through/settle curves, and `AUTO_CLAMPED` / `VECTOR` Bezier easing (103–119 KB per `.glb`).
+- **Upgraded `.gltf` Format Example & Built-In Kits (`server/gltfTemplateGenerator.mjs`, `shared/characterSkillFromModel.mjs`, `server/characterAssets.mjs`)**: Updated `lumina_character_hero_template.gltf` with v2 multi-effect `luminaCharacterSkillsDoc`, 4 multi-effect skill examples, and smoother multi-joint `Skill_1..4` clips; upgraded built-in Swordsman, Rogue, and Mage kits with multi-effect combos (Healing Sanctuary, Frost Slow+DoT Field, Toxic Mist, Vulnerability Nova, Blink Sanctuary).
+
+## [1.12.1] - 2026-12-16
+
+### Fixed
+- **Admin Characters & Skins List Not Loading (`src/net/characterClient.ts`, `src/components/admin/AdminCharactersTab.tsx`)**: Fixed `/api/admin/characters*` and `/api/admin/character-skins*` client calls sending the player token key (`lumina_auth_token_v1`) instead of the admin bearer token (`lumina_admin_token_v1`), which caused `401 Unauthorized` and an empty character/skin list in `/admin`. Added character/skin count headers and retry error UI.
+- **Character Skill Damage & Dash Snap-Back (`src/components/entities/Player.tsx`)**: Fixed skill dashes mutating `gameRefs.playerPosition` instead of `posRef.current` (which caused immediate snap-back and shifted melee/dash hitboxes past targets). Implemented smooth obstacle-checked `skillDashRef` interpolation, dash-segment hit detection, `getDomain` arena checks, full `store.bosses` iteration, `explosivePods` and `PVP` target support, and live `SPEED_STEALTH` / `ATK_BOOST` status buffs.
+
+### Changed
+- **Concrete Data-Driven 3D Skill VFX & Real Pooled Projectiles (`shared/characterTypes.mjs`, `server/characterAssets.mjs`, `src/components/shared/CharacterSkillVfx3D.tsx`, `src/components/shared/CharacterPreview3D.tsx`, `src/components/entities/ProjectileManager.tsx`, `src/components/entities/Player.tsx`, `src/components/entities/WardenModel.tsx`)**:
+  - Replaced all monotonous flat colored geometric overlays (`DamageZoneOverlay3D` and `worldZoneFlashes`) with a zero-allocation, data-driven `vfxPreset` 3D VFX renderer shared across Live World, Admin Preview, and Character Locker (editable per skill in Admin → `2. 4 Kỹ Năng`).
+  - Added pooled 3D `'SHURIKEN'` (spinning 4-blade steel + emissive throwing stars) and `'ARCANE_BOLT'` (glowing magic orbs with orbiting crystalline rune rings) projectiles in `ProjectileManager` so Rogue's *Fan of Daggers* physically throws 5 spinning shurikens, Mage's *Astral Bolt* fires 3 flying magic orbs, and Swordsman's *Crescent Wave* launches a piercing 3D crescent wave — all dealing real collision damage and syncing in Co-op/PvP.
+  - Smoothed character skill animation transitions with `fadeIn` / `fadeOut` / `crossFadeTo` and duration-matched `timeScale` in `WardenModel.tsx` and `CharacterPreview3D.tsx`.
+
+## [1.12.0] - 2026-12-16
+
+### Added
+- **100% Data-Driven Character Roster, Dynamic 4-Skill Kits & Skin Wardrobe (`server/characterAssets.mjs`, `shared/characterTypes.mjs`, `shared/characterSkillEngine.mjs`, `shared/characterSkillFromModel.mjs`)**: Added full multi-character selection (Forest Warden / Swordsman, Shadow Rogue, Astral Mage) with bilingual metadata, base stats, Admin enable/disable toggle (`isEnabled`), 4 stamina-consuming active skills per character (keys `1`–`4` + HUD & Mobile touch bar), and a per-character Skin Wardrobe with lore, rarity, dynamic currency pricing, item barter recipes, and configurable exchange locations (`SHOP`, `EXCHANGE`, `FORGE`, `LOCKER`).
+- **Damage Zone Marker `.gltf` Format & Zero-DOM Parser (`server/gltfTemplateGenerator.mjs`, `server/glbInspector.mjs`)**: Added the `character_hero` `.gltf` template (`lumina_character_hero_template.gltf`) featuring 4 canonical `DMG_ZONE_Skill1..4` marker nodes (`extras.luminaDamageZone`), `extras.luminaCharacterSkills`, and 10 sample clips so Admins/artists can author character models in Blender and auto-apply skills & hitboxes on upload.
+- **6 New Articulated & Animated Blender Character/Skin `.glb` Models (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`)**: Built 3 characters × 2 skins (*Meadow Warden*, *Obsidian Flameblade*, *Shadow Rogue*, *Bloodmoon Assassin*, *Astral Mage*, *Ashfall Archmage*), each with 10 NLA animation clips (`idle`, `walk`, `run`, `dodge`, `hurt`, `death`, `Skill_1..4`) and 4 embedded `DMG_ZONE_*` markers (~93–108 KB each).
+- **Live 3D Character, Animation & Skill Preview (`src/components/shared/CharacterPreview3D.tsx`, `src/components/ui/CharacterLockerModal.tsx`, `src/components/admin/AdminCharactersTab.tsx`)**: Added interactive 3D preview with skin switching, animation playback, and live 3D Damage Zone overlays (`CIRCLE`, `CONE`, `BOX`, `RING`, `PROJECTILE`, `SELF_BUFF`) in both the Player Character Locker and lazy-loaded `/admin` Characters & Skins studio.
+- **Atomic Skin Shop & Barter Integration (`src/components/ui/ForgeModal.tsx`, `server/multiplayer.mjs`)**: Integrated skin purchases (Lumina Shards) and item barters (Mana Stones) into in-game Shop/Exchange tabs and Locker using PostgreSQL `SELECT ... FOR UPDATE` transactions to prevent concurrent double-spend.
+
+### Changed
+- **Dynamic Skin & Skill Animation Playback (`src/components/entities/WardenModel.tsx`, `src/components/entities/Player.tsx`, `src/components/entities/RemotePlayers.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/Overlays.tsx`)**: Upgraded `WardenModel` with bounded skin GLB caching and `THREE.AnimationMixer` playback for embedded `Skill_1..4` clips (preserving procedural fallback), wired `1`–`4` skill casting with 3D world-space damage zone flashes, and synced `characterId`/`skinId` across multiplayer rooms.
+- **Content-as-Code Snapshot (`server/contentSnapshot.mjs`)**: Extended snapshot export/validate/apply to include `character_definitions` and `character_skins` while strictly excluding player unlock tables.
+
+### Database
+- Added idempotent migration `server/migrations/0009_characters_skins_skills.sql` creating/upgrading `character_definitions`, `character_skins`, `player_character_unlocks`, and additive `players.selected_character_id` / `players.selected_skins_json` columns.
+
 ## [1.11.2] - 2026-12-14
 
 ### Fixed

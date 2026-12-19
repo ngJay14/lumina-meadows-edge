@@ -75,6 +75,7 @@ export interface PooledProjectile {
   createdAt: number;
   maxLifeMs: number;
   cosmeticOnly: boolean;
+  hideVisual: boolean;
   pierceObstacles: boolean;
   pierceTargets: boolean;
   damageMultiplier: number;
@@ -169,6 +170,7 @@ function createEmptyProjectile(): PooledProjectile {
     createdAt: 0,
     maxLifeMs: 2000,
     cosmeticOnly: false,
+    hideVisual: false,
     pierceObstacles: false,
     pierceTargets: false,
     damageMultiplier: 1,
@@ -369,6 +371,7 @@ export function spawnPooledProjectile(
   slot.createdAt = performance.now();
   slot.maxLifeMs = proj.maxLifeMs;
   slot.cosmeticOnly = Boolean(proj.cosmeticOnly);
+  slot.hideVisual = Boolean(proj.hideVisual);
   slot.pierceObstacles = Boolean(proj.pierceObstacles);
   slot.pierceTargets = Boolean(proj.pierceTargets);
   slot.damageMultiplier = proj.damageMultiplier ?? 1;

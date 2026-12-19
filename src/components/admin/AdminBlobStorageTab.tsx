@@ -4,7 +4,6 @@ import {
   Database,
   Eye,
   HardDrive,
-  Info,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -21,6 +20,7 @@ import {
 } from '../../net/adminClient';
 import type { AssetKey } from '../../data/assetCatalog';
 import { GlbPreview3D } from './GlbPreview3D';
+import { AdminInfoToggle } from './AdminUiPrimitives';
 
 interface AdminBlobStorageTabProps {
   pushToast: (kind: 'ok' | 'err', text: string) => void;
@@ -37,6 +37,10 @@ const SOURCE_LABELS: Record<string, { label: string; cls: string }> = {
   MAP_ASSET: { label: 'Kho Asset Bản Đồ', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
   CREATURE: { label: 'Kho Quái & Boss', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
   TERRAIN: { label: 'Vật Liệu Địa Hình', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+  ITEM: { label: 'Vũ Khí & Item', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
+  CURRENCY: { label: 'Tiền Tệ', cls: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40' },
+  CHARACTER_SKIN: { label: 'Skin Nhân Vật', cls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
+  AUDIO_BGM: { label: 'Nhạc Nền BGM', cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40' },
 };
 
 export function AdminBlobStorageTab({ pushToast }: AdminBlobStorageTabProps) {
@@ -188,27 +192,21 @@ export function AdminBlobStorageTab({ pushToast }: AdminBlobStorageTabProps) {
         </button>
       </div>
 
-      {/* Explanation Card */}
-      <div className="rounded-2xl border border-sky-500/30 bg-sky-950/25 p-4 text-xs text-sky-100/90 space-y-2">
-        <div className="flex items-center gap-2 font-bold text-sky-300">
-          <Info className="h-4 w-4 shrink-0" />
-          Giải thích: &ldquo;Blob thừa&rdquo; là gì và xoá có an toàn không?
-        </div>
+      {/* Collapsible Explanation Card (progressive disclosure) */}
+      <AdminInfoToggle label="Giải thích: Blob thừa là gì & xoá có an toàn không?">
         <ul className="list-disc pl-5 space-y-1 text-[11px] leading-relaxed text-stone-300">
           <li>
-            <strong className="text-stone-100">Blob (.glb)</strong> là dữ liệu nhị phân 3D được lưu chung trong bảng{' '}
-            <code className="rounded bg-stone-900 px-1 py-0.5 text-sky-300">asset_blobs</code> (khử trùng lặp bằng mã SHA-256) dùng cho{' '}
-            <strong>Kho Asset Bản Đồ</strong>, <strong>Kho Quái &amp; Boss</strong> và <strong>Kho Vật Liệu Địa Hình</strong>.
+            <strong className="text-stone-100">Blob (.glb / icon / audio)</strong> lưu chung trong bảng{' '}
+            <code className="rounded bg-stone-900 px-1 py-0.5 text-sky-300">asset_blobs</code> (khử trùng lặp SHA-256) dùng cho Bản đồ, Quái/Boss, Vật liệu, Item, Skin và Nhạc nền BGM.
           </li>
           <li>
-            <strong className="text-amber-300">Blob thừa (Orphan Blob)</strong> sinh ra khi bạn{' '}
-            <em>upload file .glb mới đè lên file cũ</em>, <em>gỡ .glb về mặc định</em>, hoặc <em>xoá một Asset</em> — file nhị phân cũ không còn mục nào tham chiếu tới nhưng vẫn nằm trong database.
+            <strong className="text-amber-300">Blob thừa (Orphan Blob)</strong> là file cũ không còn mục nào tham chiếu tới sau khi upload đè hoặc xoá asset.
           </li>
           <li>
-            <strong className="text-emerald-300">100% an toàn khi dọn:</strong> Máy chủ tự động đối chiếu với toàn bộ Map Assets, Quái/Boss và Vật Liệu Địa Hình. Các file <strong>Đang sử dụng</strong> bị khoá cứng nút xoá, chỉ cho phép xoá các file thực sự không còn dùng.
+            <strong className="text-emerald-300">100% an toàn:</strong> Server đối chiếu toàn bộ bảng dữ liệu trước khi cho phép xoá.
           </li>
         </ul>
-      </div>
+      </AdminInfoToggle>
 
       {/* Summary stats cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

@@ -84,6 +84,7 @@ import {
   type EmbeddedBossSkill,
 } from '../../../shared/bossSkillFromModel.mjs';
 import { AdminNumericInput } from './AdminNumericInput';
+import { AdminJsonToolkit } from './AdminJsonToolkit';
 import { FieldHelpLabel } from './FieldHelpLabel';
 import { GlbInspectStats, GlbPreview3D } from './GlbPreview3D';
 import { ModelAnimationListPanel, SelectedModelAnimation } from './ModelAnimationListPanel';
@@ -866,8 +867,24 @@ export function AdminCreatureAssetsTab({ pushToast }: AdminCreatureAssetsTabProp
             </div>
           </div>
 
-          {/* Save / Duplicate / Delete Actions */}
+          {/* Save / Duplicate / Delete + JSON Import Actions */}
           <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-800">
+            <AdminJsonToolkit<typeof draft>
+              sectionName={`Quái/Boss: ${draft.name.vi}`}
+              filePrefix={`creature_${draft.id}`}
+              sampleData={draft}
+              currentData={draft}
+              compact
+              guideText="Import JSON để áp dụng nhanh bộ chỉ số combatStats, aiBehavior, rewards và skills cho Quái/Boss."
+              validate={(parsed) => {
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                  return { ok: false, error: 'JSON phải là object CreatureAssetDefinition.' };
+                }
+                const merged = { ...draft, ...(parsed as Partial<typeof draft>), id: draft.id };
+                return { ok: true, data: merged, summary: `Hợp lệ — cập nhật "${merged.name?.vi || merged.id}"` };
+              }}
+              onApply={(merged) => setDraft(merged)}
+            />
             <button
               type="button"
               onClick={handleSave}

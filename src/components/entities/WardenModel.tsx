@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Rarity, WeaponType } from '../../types/game';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { useGameStore } from '../../store/useGameStore';
@@ -19,6 +20,42 @@ import {
 const PLAYER_GLB_PATH = '/models/player.glb';
 const BOW_GLB_PATH = '/models/weapon_bow.glb';
 const TORCH_GLB_PATH = '/models/torch.glb';
+
+// Bounded module-level cache for loaded character skin GLBs (scene + animation clips)
+const CHAR_SKIN_CACHE = new Map<string, { scene: THREE.Group; animations: THREE.AnimationClip[] }>();
+const CHAR_SKIN_PENDING = new Map<string, Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] } | null>>();
+
+function loadCachedCharacterSkinGlb(
+  url: string
+): Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] } | null> {
+  const cached = CHAR_SKIN_CACHE.get(url);
+  if (cached) return Promise.resolve(cached);
+  const pending = CHAR_SKIN_PENDING.get(url);
+  if (pending) return pending;
+  const loader = new GLTFLoader();
+  const prom = new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] } | null>((resolve) => {
+    loader.load(
+      url,
+      (gltf) => {
+        const entry = { scene: gltf.scene, animations: gltf.animations || [] };
+        if (CHAR_SKIN_CACHE.size >= 16) {
+          const oldest = CHAR_SKIN_CACHE.keys().next().value;
+          if (oldest) CHAR_SKIN_CACHE.delete(oldest);
+        }
+        CHAR_SKIN_CACHE.set(url, entry);
+        CHAR_SKIN_PENDING.delete(url);
+        resolve(entry);
+      },
+      undefined,
+      () => {
+        CHAR_SKIN_PENDING.delete(url);
+        resolve(null);
+      }
+    );
+  });
+  CHAR_SKIN_PENDING.set(url, prom);
+  return prom;
+}
 
 // Module-level pre-allocated colors & shared rescue-beacon geometries (zero per-frame allocations)
 const COLOR_WHITE = new THREE.Color('#ffffff');
@@ -285,6 +322,10 @@ export interface WardenModelProps {
   bowAmbientVfx?: AssetAmbientVfxConfig | null;
   castShadows?: boolean;
   animInputRef: React.MutableRefObject<WardenAnimInput>;
+  /** Optional dynamic character skin .glb URL */
+  characterSkinUrl?: string | null;
+  /** Optional active character skill clip to play via AnimationMixer */
+  activeSkillClip?: { clip: string; startedAt: number; durationMs: number } | null;
 }
 
 function cloneSceneWithMaterials(
@@ -297,6 +338,9 @@ function cloneSceneWithMaterials(
   const clone = source.clone(true);
   const materials: THREE.Material[] = [];
   clone.traverse((child) => {
+    if (/^(dmg_zone|damage_zone|hitbox)/i.test(child.name)) {
+      child.visible = false;
+    }
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
       mesh.castShadow = castShadows;
@@ -338,10 +382,41 @@ export function WardenModel({
   bowAmbientVfx = null,
   castShadows = true,
   animInputRef,
+  characterSkinUrl = null,
+  activeSkillClip = null,
 }: WardenModelProps) {
-  const playerScene = useResolvedAssetScene('player');
+  const defaultPlayerScene = useResolvedAssetScene('player');
+  const [skinEntry, setSkinEntry] = useState<{ scene: THREE.Group; animations: THREE.AnimationClip[] } | null>(() =>
+    characterSkinUrl ? CHAR_SKIN_CACHE.get(characterSkinUrl) ?? null : null
+  );
+
+  useEffect(() => {
+    if (!characterSkinUrl) {
+      setSkinEntry(null);
+      return;
+    }
+    const cached = CHAR_SKIN_CACHE.get(characterSkinUrl);
+    if (cached) {
+      setSkinEntry(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadCachedCharacterSkinGlb(characterSkinUrl).then((entry) => {
+      if (!cancelled) setSkinEntry(entry);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [characterSkinUrl]);
+
+  const playerScene = skinEntry?.scene ?? defaultPlayerScene;
+  const skinClips = skinEntry?.animations ?? [];
   const bowScene = useResolvedAssetScene('weapon_bow');
   const torchScene = useResolvedAssetScene('torch');
+
+  const skillMixerRef = useRef<THREE.AnimationMixer | null>(null);
+  const lastPlayedSkillKeyRef = useRef<string>('');
+  const skillFadeOutTriggeredRef = useRef<boolean>(false);
 
   const runPhaseRef = useRef(0);
   const swimPhaseRef = useRef(0);
@@ -433,12 +508,18 @@ export function WardenModel({
     }
 
     const body = p.clone.getObjectByName('Body') ?? null;
+    const chest = p.clone.getObjectByName('Chest') ?? null;
     const head = p.clone.getObjectByName('Head') ?? null;
     const armL = p.clone.getObjectByName('Arm_L') ?? null;
+    const forearmL = p.clone.getObjectByName('Forearm_L') ?? null;
     const armR = p.clone.getObjectByName('Arm_R') ?? null;
+    const forearmR = p.clone.getObjectByName('Forearm_R') ?? null;
     const weapon = p.clone.getObjectByName('Weapon') ?? null;
     const legL = p.clone.getObjectByName('Leg_L') ?? null;
+    const shinL = p.clone.getObjectByName('Shin_L') ?? null;
     const legR = p.clone.getObjectByName('Leg_R') ?? null;
+    const shinR = p.clone.getObjectByName('Shin_R') ?? null;
+    const cloak = p.clone.getObjectByName('Cloak') ?? null;
 
     // Ensure Leg_L & Leg_R follow Body (pelvis) even on legacy custom player .glb skins
     if (body) {
@@ -447,11 +528,13 @@ export function WardenModel({
       if (legR && legR.parent !== body) body.attach(legR);
     }
 
-    // Attach custom melee weapon holder at Weapon's palm grip position (standalone weapon GLBs are Y-up -> rotate X +90° to match player.glb's +Z blade axis)
+    // Attach custom melee weapon holder at Weapon's palm grip position (supports both 14-joint Forearm_R and legacy Arm_R)
     const customMeleeHolder = new THREE.Group();
     customMeleeHolder.name = 'CustomMeleeHolder';
     if (weapon) {
       customMeleeHolder.position.copy(weapon.position);
+    } else if (forearmR) {
+      customMeleeHolder.position.set(-0.02, -0.30, 0.04);
     } else {
       customMeleeHolder.position.set(-0.04, -0.46, 0.02);
     }
@@ -465,15 +548,19 @@ export function WardenModel({
     const meleeVfxRig = createPooledWeaponVfxRig('MeleeAmbientVfxRig');
     customMeleeHolder.add(meleeVfxRig.group);
 
-    if (armR) {
-      armR.add(customMeleeHolder);
+    const meleeParent = (weapon && weapon.parent) || forearmR || armR;
+    if (meleeParent) {
+      meleeParent.add(customMeleeHolder);
     }
 
-    // Attach bow holder to left arm (Arm_L) for authentic right-handed archer stance:
-    // Arm_L extends forward holding bow upright; Arm_R draws bowstring + nocked arrow back to cheek!
+    // Attach bow holder to left hand (Forearm_L on 14-joint rig, Arm_L on legacy rig) for right-handed archer stance
     const bowHolder = new THREE.Group();
     bowHolder.name = 'BowHolder';
-    bowHolder.position.set(0.04, -0.46, 0.04);
+    if (forearmL) {
+      bowHolder.position.set(0.02, -0.30, 0.05);
+    } else {
+      bowHolder.position.set(0.04, -0.46, 0.04);
+    }
     bowHolder.rotation.set(Math.PI / 2, 0, 0);
     bowHolder.visible = false;
     bowHolder.add(b.clone);
@@ -512,20 +599,25 @@ export function WardenModel({
     const bowVfxRig = createPooledWeaponVfxRig('BowAmbientVfxRig');
     bowHolder.add(bowVfxRig.group);
 
-    if (armL) {
-      armL.add(bowHolder);
-    } else if (armR) {
-      armR.add(bowHolder);
+    const bowParent = forearmL || armL || armR;
+    if (bowParent) {
+      bowParent.add(bowHolder);
     }
 
-    // Attach Torch directly onto left arm (Arm_L) at left palm grip
+    // Attach Torch directly onto left hand (Forearm_L on 14-joint rig, Arm_L on legacy rig)
     const torchHolder = new THREE.Group();
     torchHolder.name = 'TorchHolder';
-    torchHolder.position.set(0.05, -0.44, 0.14);
+    if (forearmL) {
+      torchHolder.position.set(0.02, -0.28, 0.09);
+    } else {
+      torchHolder.position.set(0.05, -0.44, 0.14);
+    }
     torchHolder.rotation.set(0.45, 0, -0.1);
     torchHolder.visible = false;
     torchHolder.add(tc.clone);
-    if (armL) {
+    if (forearmL) {
+      forearmL.add(torchHolder);
+    } else if (armL) {
       armL.add(torchHolder);
     } else if (body) {
       torchHolder.position.set(0.46, 0.42, 0.25);
@@ -544,15 +636,21 @@ export function WardenModel({
     return {
       scene: p.clone,
       body,
+      chest,
       head,
       armL,
+      forearmL,
       armR,
+      forearmR,
       weapon,
       customMeleeHolder,
       customMeleeModelRoot,
       meleeVfxRig,
       legL,
+      shinL,
       legR,
+      shinR,
+      cloak,
       bowHolder,
       defaultBowMesh: b.clone,
       customBowModelRoot,
@@ -751,14 +849,30 @@ export function WardenModel({
     };
   }, [rig.ownedMats]);
 
+  // Mount AnimationMixer for embedded character skin skill clips
+  useEffect(() => {
+    if (!rig.scene || skinClips.length === 0) {
+      skillMixerRef.current = null;
+      return;
+    }
+    const mixer = new THREE.AnimationMixer(rig.scene);
+    skillMixerRef.current = mixer;
+    lastPlayedSkillKeyRef.current = '';
+    return () => {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(rig.scene);
+      skillMixerRef.current = null;
+    };
+  }, [rig.scene, skinClips]);
+
   // Procedural Articulated Joint Animation Loop (zero useState, zero new THREE.Vector3)
   useFrame((state, rawDelta) => {
     if (useGameStore.getState().pvpMatchEnded) return;
-    const dt = Math.min(rawDelta, 0.1);
+    const dt = Math.min(rawDelta, 0.05);
     const t = state.clock.elapsedTime;
     const input = animInputRef.current;
 
-    const { body, head, armL, armR, weapon, customMeleeHolder, legL, legR, bowHolder, bodyBaseY } = rig;
+    const { body, chest, head, armL, forearmL, armR, forearmR, weapon, customMeleeHolder, legL, shinL, legR, shinR, cloak, bowHolder, bodyBaseY } = rig;
 
     const isSwimming = Boolean(input.isSwimming) && input.state !== 'DEAD';
 
@@ -789,6 +903,49 @@ export function WardenModel({
       t,
       0.85
     );
+
+    // If a dynamic character skill clip is actively playing and exists in the skin GLB, drive it smoothly via AnimationMixer
+    const mixer = skillMixerRef.current;
+    const nowWall = Date.now();
+    if (mixer && activeSkillClip && nowWall < activeSkillClip.startedAt + activeSkillClip.durationMs) {
+      const playKey = `${activeSkillClip.clip}_${activeSkillClip.startedAt}`;
+      if (lastPlayedSkillKeyRef.current !== playKey) {
+        const clipObj =
+          skinClips.find((c) => c.name === activeSkillClip.clip) ||
+          skinClips.find((c) => c.name.toLowerCase() === activeSkillClip.clip.toLowerCase());
+        if (clipObj) {
+          mixer.stopAllAction();
+          const act = mixer.clipAction(clipObj);
+          act.reset();
+          act.setLoop(THREE.LoopOnce, 1);
+          act.clampWhenFinished = true;
+          const targetSec = Math.max(0.28, activeSkillClip.durationMs / 1000);
+          act.timeScale = clipObj.duration > 0.05 ? Math.max(0.65, Math.min(2.2, clipObj.duration / targetSec)) : 1.0;
+          act.fadeIn(0.06);
+          act.play();
+          lastPlayedSkillKeyRef.current = playKey;
+          skillFadeOutTriggeredRef.current = false;
+        }
+      }
+      if (lastPlayedSkillKeyRef.current === playKey) {
+        const remainingMs = activeSkillClip.startedAt + activeSkillClip.durationMs - nowWall;
+        if (remainingMs < 130 && !skillFadeOutTriggeredRef.current) {
+          const clipObj =
+            skinClips.find((c) => c.name === activeSkillClip.clip) ||
+            skinClips.find((c) => c.name.toLowerCase() === activeSkillClip.clip.toLowerCase());
+          if (clipObj) {
+            mixer.clipAction(clipObj).fadeOut(0.12);
+            skillFadeOutTriggeredRef.current = true;
+          }
+        }
+        mixer.update(dt);
+        return;
+      }
+    } else if (mixer && lastPlayedSkillKeyRef.current !== '') {
+      mixer.stopAllAction();
+      lastPlayedSkillKeyRef.current = '';
+      skillFadeOutTriggeredRef.current = false;
+    }
 
     // Normalize Body.rotation.x right when exiting Dodge Roll so it settles cleanly back to 0 without unwinding
     if (wasDodgingRef.current && input.state !== 'DODGE' && body) {
@@ -1275,6 +1432,111 @@ export function WardenModel({
         head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.1 * sb + Math.sin(t * 1.5) * 0.025, 10, dt);
         head.rotation.y = THREE.MathUtils.damp(head.rotation.y, hasSword ? -0.1 : 0, 12, dt);
       }
+    }
+
+    // Smoothly damp 14-joint secondary anatomical articulation (Chest, Elbows, Knees, Cloak, Body XZ/Scale, Weapon)
+    // Ensures fluid non-stiff locomotion and seamless recovery after Blender skill clips (zero allocations!)
+    const isMovingNow = input.state === 'RUN' && !isSwimming;
+    const isSprintingNow = isMovingNow && Boolean(input.isSprinting);
+    const rtSec = runPhaseRef.current;
+    if (body && input.state !== 'DEAD') {
+      body.position.x = THREE.MathUtils.damp(body.position.x, 0, 14, dt);
+      body.position.z = THREE.MathUtils.damp(body.position.z, 0, 14, dt);
+      body.scale.x = THREE.MathUtils.damp(body.scale.x, 1, 14, dt);
+      body.scale.y = THREE.MathUtils.damp(body.scale.y, 1, 14, dt);
+      body.scale.z = THREE.MathUtils.damp(body.scale.z, 1, 14, dt);
+    }
+    if (weapon && input.state !== 'DEAD') {
+      weapon.rotation.x = THREE.MathUtils.damp(weapon.rotation.x, -0.10, 14, dt);
+      weapon.rotation.y = THREE.MathUtils.damp(weapon.rotation.y, 0, 14, dt);
+      weapon.rotation.z = THREE.MathUtils.damp(weapon.rotation.z, 0, 14, dt);
+    }
+    if (chest) {
+      const targetChestX = input.state === 'DEAD' ? 0 : isSprintingNow ? 0.10 : isMovingNow ? 0.05 : 0.03 + 0.06 * sb + Math.sin(t * 2.8) * 0.02;
+      const targetChestY = input.state === 'DEAD' ? 0 : isMovingNow ? -Math.sin(rtSec) * (isSprintingNow ? 0.16 : 0.09) : 0;
+      chest.rotation.x = THREE.MathUtils.damp(chest.rotation.x, targetChestX, 12, dt);
+      chest.rotation.y = THREE.MathUtils.damp(chest.rotation.y, targetChestY, 12, dt);
+      chest.rotation.z = THREE.MathUtils.damp(chest.rotation.z, 0, 12, dt);
+    }
+    if (forearmL) {
+      const targetFL =
+        input.state === 'DEAD'
+          ? -0.25
+          : input.state === 'ATTACK' && input.usingBow
+            ? -0.14
+            : isSprintingNow
+              ? -0.95 - Math.max(0, -Math.sin(rtSec)) * 0.35
+              : isMovingNow
+                ? -0.48 - Math.max(0, -Math.sin(rtSec)) * 0.25
+                : -0.44 - 0.18 * sb;
+      forearmL.rotation.x = THREE.MathUtils.damp(forearmL.rotation.x, targetFL, 14, dt);
+      forearmL.rotation.y = THREE.MathUtils.damp(forearmL.rotation.y, 0, 14, dt);
+      forearmL.rotation.z = THREE.MathUtils.damp(forearmL.rotation.z, 0.06, 14, dt);
+    }
+    if (forearmR) {
+      const targetFR =
+        input.state === 'DEAD'
+          ? -0.25
+          : input.state === 'ATTACK'
+            ? input.usingBow
+              ? -1.25
+              : -0.35
+            : isSprintingNow
+              ? -0.92 - Math.max(0, Math.sin(rtSec)) * 0.35
+              : isMovingNow
+                ? -0.52 - Math.max(0, Math.sin(rtSec)) * 0.22
+                : -0.48 - 0.18 * sb;
+      forearmR.rotation.x = THREE.MathUtils.damp(forearmR.rotation.x, targetFR, 14, dt);
+      forearmR.rotation.y = THREE.MathUtils.damp(forearmR.rotation.y, 0, 14, dt);
+      forearmR.rotation.z = THREE.MathUtils.damp(forearmR.rotation.z, -0.06, 14, dt);
+    }
+    if (shinL) {
+      const liftL = Math.max(0, -Math.cos(rtSec));
+      const targetSL =
+        input.state === 'DEAD'
+          ? 0.20
+          : input.state === 'DODGE'
+            ? 1.15
+            : isSprintingNow
+              ? 0.20 + liftL * 1.05
+              : isMovingNow
+                ? 0.12 + liftL * 0.62
+                : 0.12 + 0.42 * sb;
+      shinL.rotation.x = THREE.MathUtils.damp(shinL.rotation.x, targetSL, 15, dt);
+      shinL.rotation.y = THREE.MathUtils.damp(shinL.rotation.y, 0, 14, dt);
+      shinL.rotation.z = THREE.MathUtils.damp(shinL.rotation.z, 0, 14, dt);
+    }
+    if (shinR) {
+      const liftR = Math.max(0, Math.cos(rtSec));
+      const targetSR =
+        input.state === 'DEAD'
+          ? 0.18
+          : input.state === 'DODGE'
+            ? 0.95
+            : isSprintingNow
+              ? 0.20 + liftR * 1.05
+              : isMovingNow
+                ? 0.12 + liftR * 0.62
+                : 0.10 + 0.38 * sb;
+      shinR.rotation.x = THREE.MathUtils.damp(shinR.rotation.x, targetSR, 15, dt);
+      shinR.rotation.y = THREE.MathUtils.damp(shinR.rotation.y, 0, 14, dt);
+      shinR.rotation.z = THREE.MathUtils.damp(shinR.rotation.z, 0, 14, dt);
+    }
+    if (cloak) {
+      const targetCloakX =
+        input.state === 'DEAD'
+          ? 0.05
+          : input.state === 'DODGE'
+            ? 0.88
+            : isSprintingNow
+              ? 0.56 + Math.sin(rtSec * 2) * 0.10
+              : isMovingNow
+                ? 0.24 + Math.sin(rtSec * 2) * 0.06
+                : 0.09 + Math.sin(t * 2.1) * 0.04;
+      const targetCloakZ = isMovingNow ? Math.sin(rtSec) * 0.08 : Math.sin(t * 1.4) * 0.025;
+      cloak.rotation.x = THREE.MathUtils.damp(cloak.rotation.x, targetCloakX, 10, dt);
+      cloak.rotation.y = THREE.MathUtils.damp(cloak.rotation.y, 0, 10, dt);
+      cloak.rotation.z = THREE.MathUtils.damp(cloak.rotation.z, targetCloakZ, 10, dt);
     }
 
     // Nocked arrow pull-back & bow tension flex during bow draw (zero allocations!)

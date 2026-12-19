@@ -1,7 +1,7 @@
 {
   "name": "lumina-meadows-edge",
   "private": true,
-  "version": "1.11.2",
+  "version": "1.16.0",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -10,7 +10,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:client": "vite --host",
     "dev:models": "vite --host 127.0.0.1 --open /models-preview.html",
-    "dev:server": "node server/multiplayer.mjs",
+    "dev:server": "node --watch-path=server --watch-path=shared server/multiplayer.mjs",
     "start": "node server/multiplayer.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",

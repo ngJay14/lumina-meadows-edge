@@ -4,6 +4,7 @@ import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AlertTriangle, CircleDot, Film, Pause, Play, RotateCw, Sparkles } from 'lucide-react';
+import { ModelDownloadButtons } from './ModelDownloadButtons';
 import type {
   AssetAmbientVfxConfig,
   PlayerInteractionEffectConfig,
@@ -882,6 +883,7 @@ export function GlbPreview3D({
               {radiusPreview.radius.toFixed(1)}m
             </button>
           )}
+          {url && !error && <ModelDownloadButtons modelUrl={url} filenameBase={label} compact />}
           <button
             type="button"
             onClick={() => setAutoRotate((v) => !v)}

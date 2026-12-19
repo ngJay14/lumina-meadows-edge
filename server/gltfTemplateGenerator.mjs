@@ -10,7 +10,21 @@ import {
   PLAYER_EFFECT_PRESETS,
 } from '../shared/mapAssetTypes.mjs';
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BLENDER_HERO_TEMPLATE_PATH = path.resolve(
+  __dirname,
+  '..',
+  'public',
+  'models',
+  'templates',
+  'lumina_character_hero_template.gltf'
+);
 
 function packFloat32(arr) {
   const buf = Buffer.alloc(arr.length * 4);
@@ -640,10 +654,21 @@ export const GLTF_TEMPLATE_PRESETS = {
   },
   humanoid_player: {
     filename: 'lumina_humanoid_player_template.gltf',
-    label: { vi: 'Mẫu Nhân Vật Chuẩn (HumanoidRig — Idle/Walk/Sprint/Dodge)', en: 'Canonical Player HumanoidRig Template' },
+    label: { vi: 'Mẫu Nhân Vật Chuẩn 14 Khớp (Blender HumanoidRig — Idle/Walk/Run/Skill)', en: 'Canonical 14-Joint Blender HumanoidRig Template' },
     desc: {
-      vi: 'Cây khớp chuẩn: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Kèm 6 clip mẫu: idle, walk, sprint, dodge_roll, attack_melee và bow_draw.',
-      en: 'Canonical articulated hierarchy: PlayerRoot → Body → (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R) with 6 sample clips: idle, walk, sprint, dodge_roll, attack_melee, and bow_draw.',
+      vi: 'File mẫu xuất từ Blender với hệ 14 khớp giải phẫu: PlayerRoot → Body → [Chest → (Head, Arm_L → Forearm_L, Arm_R → Forearm_R → Weapon, Cloak, VFX_Origin), Leg_L → Shin_L, Leg_R → Shin_R] kèm 10 clip mượt 30 FPS (tương thích ngược với model 7-node cũ).',
+      en: 'Blender-authored 14-joint anatomical rig: PlayerRoot → Body → [Chest → (Head, Arm_L → Forearm_L, Arm_R → Forearm_R → Weapon, Cloak, VFX_Origin), Leg_L → Shin_L, Leg_R → Shin_R] with 10 smooth 30 FPS clips (backward-compatible with legacy 7-node models).',
+    },
+  },
+  character_hero: {
+    filename: 'lumina_character_hero_template.gltf',
+    label: {
+      vi: 'Mẫu Nhân Vật 14 Khớp + 4 Kỹ Năng + Vùng Sát Thương (Blender .glTF)',
+      en: 'Blender 14-Joint Character Hero 4-Skill Template (DMG_ZONE_* + extras)',
+    },
+    desc: {
+      vi: 'File mẫu v3 xuất trực tiếp từ Blender: hệ 14 khớp đầy đủ (Body → Chest → Head, Arm_L/R → Forearm_L/R → Weapon, Cloak, Leg_L/R → Shin_L/R, VFX_Origin) + 4 node đánh dấu vùng gây sát thương (DMG_ZONE_Skill1..4) + 10 animation mượt 30 FPS (idle, walk, run, dodge, hurt, death, Skill_1..4) + extras.luminaCharacterSkills. Upload .glb lên /admin là tự nhận diện & apply ngay!',
+      en: 'v3 Blender-authored character template: full 14-joint anatomical rig (Body → Chest → Head, Arm_L/R → Forearm_L/R → Weapon, Cloak, Leg_L/R → Shin_L/R, VFX_Origin) + 4 Damage Zone marker nodes (DMG_ZONE_Skill1..4) + 10 smooth 30 FPS clips (idle, walk, run, dodge, hurt, death, Skill_1..4) + extras.luminaCharacterSkills.',
     },
   },
   weapon_melee: {
@@ -1017,7 +1042,20 @@ export function generateGltfTemplate(presetKey) {
     };
   }
 
-  if (key === 'humanoid_player') {
+  if (key === 'humanoid_player' || key === 'character_hero') {
+    // Prefer the canonical Blender-authored 14-joint anatomical .gltf template if present
+    try {
+      if (fs.existsSync(BLENDER_HERO_TEMPLATE_PATH)) {
+        const rawJson = fs.readFileSync(BLENDER_HERO_TEMPLATE_PATH, 'utf8');
+        return {
+          filename: GLTF_TEMPLATE_PRESETS[key].filename,
+          json: rawJson,
+        };
+      }
+    } catch {
+      // Fall through to procedural fallback below
+    }
+    const isHeroTemplate = key === 'character_hero';
     const materials = [
       {
         name: 'Mat_Cloak_Crimson',
@@ -1044,8 +1082,342 @@ export function generateGltfTemplate(presetKey) {
     // 0: PlayerRoot -> [1]
     // 1: Body (hip center Y = 0.56) -> [2:Head, 3:Arm_L, 4:Arm_R, 6:Leg_L, 7:Leg_R]
     // 4: Arm_R -> [5:Weapon]
+    const heroDamageZoneNodes = isHeroTemplate
+      ? [
+          {
+            name: 'VFX_Origin',
+            translation: [0, 0.95, 0],
+          },
+          {
+            name: 'DMG_ZONE_Skill1',
+            translation: [0, 0.9, 2.1],
+            scale: [2.2, 1.0, 4.4],
+            extras: {
+              luminaDamageZone: {
+                skillSlot: 1,
+                shape: 'BOX',
+                width: 2.2,
+                length: 4.4,
+                radius: 2.2,
+                offsetX: 0,
+                offsetY: 0.9,
+                offsetZ: 2.1,
+                hitTimeSec: 0.28,
+                damageMult: 1.45,
+                knockback: 2.5,
+                staminaCost: 22,
+                cooldownSec: 4.0,
+                vfxColorHex: '#38bdf8',
+              },
+            },
+          },
+          {
+            name: 'DMG_ZONE_Skill2',
+            translation: [0, 0.85, 0],
+            scale: [3.4, 1.0, 3.4],
+            extras: {
+              luminaDamageZone: {
+                skillSlot: 2,
+                shape: 'CIRCLE',
+                radius: 3.4,
+                offsetX: 0,
+                offsetY: 0.85,
+                offsetZ: 0,
+                hitTimeSec: 0.34,
+                damageMult: 1.65,
+                knockback: 3.2,
+                staminaCost: 28,
+                cooldownSec: 6.0,
+                vfxColorHex: '#f59e0b',
+              },
+            },
+          },
+          {
+            name: 'DMG_ZONE_Skill3',
+            translation: [0, 0.9, 0.4],
+            scale: [5.0, 1.0, 5.0],
+            extras: {
+              luminaDamageZone: {
+                skillSlot: 3,
+                shape: 'CONE',
+                radius: 5.0,
+                angleDeg: 95,
+                offsetX: 0,
+                offsetY: 0.9,
+                offsetZ: 0.4,
+                hitTimeSec: 0.36,
+                damageMult: 1.75,
+                knockback: 3.5,
+                staminaCost: 26,
+                cooldownSec: 5.5,
+                vfxColorHex: '#fbbf24',
+              },
+            },
+          },
+          {
+            name: 'DMG_ZONE_Skill4',
+            translation: [0, 0.3, 1.2],
+            scale: [4.2, 1.0, 4.2],
+            extras: {
+              luminaDamageZone: {
+                skillSlot: 4,
+                shape: 'RING',
+                innerRadius: 0.6,
+                radius: 4.2,
+                offsetX: 0,
+                offsetY: 0.3,
+                offsetZ: 1.2,
+                hitTimeSec: 0.42,
+                damageMult: 2.1,
+                knockback: 4.4,
+                staminaCost: 34,
+                cooldownSec: 9.5,
+                vfxColorHex: '#f97316',
+              },
+            },
+          },
+        ]
+      : [];
+
+    const heroSkillsExtras = isHeroTemplate
+      ? {
+          luminaCharacterSkillsDoc: {
+            vi: 'File mẫu v2 hỗ trợ Kỹ Năng Đa Hiệu Ứng (effects[]). Đặt các node Empty tên DMG_ZONE_Skill1..4 (kèm custom property luminaDamageZone) để đánh dấu vùng trong Blender. 1 skill có thể chứa 1..6 hiệu ứng với effectType: INSTANT_DAMAGE | PERSISTENT_DOT | SLOW_ZONE | STUN_ROOT | HEAL_ZONE | BUFF_ZONE | DEBUFF_VULNERABLE | KNOCKBACK_PULL; targetTeam: ENEMY | ALLY | SELF | ALL; BUFF_ZONE hỗ trợ chọn động buffStats: [SPEED, ATK, DAMAGE_REDUCTION, STAMINA_REGEN] hoặc ALL. Clip Skill_1..4 tự liên kết khi upload lên /admin.',
+            en: 'v2 Multi-Effect Character Template (effects[]). Place Empty nodes named DMG_ZONE_Skill1..4 (with custom property luminaDamageZone) in Blender. Each skill supports 1..6 effects with effectType: INSTANT_DAMAGE | PERSISTENT_DOT | SLOW_ZONE | STUN_ROOT | HEAL_ZONE | BUFF_ZONE | DEBUFF_VULNERABLE | KNOCKBACK_PULL; targetTeam: ENEMY | ALLY | SELF | ALL; BUFF_ZONE supports dynamic buffStats: [SPEED, ATK, DAMAGE_REDUCTION, STAMINA_REGEN] or ALL. Clips Skill_1..4 auto-bind on /admin upload.',
+            shapes: ['CIRCLE', 'CONE', 'BOX', 'RING', 'PROJECTILE', 'SELF_BUFF'],
+            effectTypes: [
+              'INSTANT_DAMAGE',
+              'PERSISTENT_DOT',
+              'SLOW_ZONE',
+              'STUN_ROOT',
+              'HEAL_ZONE',
+              'BUFF_ZONE',
+              'DEBUFF_VULNERABLE',
+              'KNOCKBACK_PULL',
+            ],
+            targetTeams: ['ENEMY', 'ALLY', 'SELF', 'ALL'],
+            buffStats: ['SPEED', 'ATK', 'DAMAGE_REDUCTION', 'STAMINA_REGEN'],
+            vfxStyles: [
+              'AUTO',
+              'FROST_FIELD',
+              'POISON_CLOUD',
+              'FLAME_GROUND',
+              'HEAL_SANCTUARY',
+              'BUFF_BANNER',
+              'VORTEX_WELL',
+              'SHOCKWAVE',
+              'CURSE_SIGIL',
+            ],
+          },
+          luminaCharacterSkills: [
+            {
+              slot: 1,
+              slug: 'hero_skill_1',
+              name: { vi: 'Kỹ Năng 1 · Xung Kích Băng', en: 'Skill 1 · Frost Lunge' },
+              description: {
+                vi: 'Lướt thẳng gây sát thương đường thẳng và làm chậm kẻ địch trúng đòn.',
+                en: 'Dash forward dealing line damage and slowing struck enemies.',
+              },
+              clip: 'Skill_1',
+              staminaCost: 22,
+              cooldownSec: 4.0,
+              castTimeSec: 0.65,
+              dashDistance: 4.0,
+              vfxColorHex: '#38bdf8',
+              effects: [
+                {
+                  id: 'tpl_s1_dmg',
+                  effectType: 'INSTANT_DAMAGE',
+                  targetTeam: 'ENEMY',
+                  shape: 'BOX',
+                  width: 2.2,
+                  length: 4.2,
+                  radius: 2.2,
+                  offsetZ: 2.0,
+                  delaySec: 0.25,
+                  durationSec: 0,
+                  damageMult: 1.45,
+                  knockback: 2.4,
+                  vfxStyle: 'SHOCKWAVE',
+                },
+                {
+                  id: 'tpl_s1_slow',
+                  effectType: 'SLOW_ZONE',
+                  targetTeam: 'ENEMY',
+                  shape: 'BOX',
+                  width: 2.4,
+                  length: 4.2,
+                  radius: 2.4,
+                  offsetZ: 2.0,
+                  delaySec: 0.28,
+                  durationSec: 0,
+                  slowPct: 0.35,
+                  statusDurationSec: 2.5,
+                  vfxColorHex: '#38bdf8',
+                  vfxStyle: 'FROST_FIELD',
+                },
+              ],
+            },
+            {
+              slot: 2,
+              slug: 'hero_skill_2',
+              name: { vi: 'Kỹ Năng 2 · Xoay Vòng Phá Giáp', en: 'Skill 2 · Sundering Cyclone' },
+              description: {
+                vi: 'Tấn công vòng tròn xung quanh và phá giáp khiến kẻ địch chịu thêm 25% sát thương.',
+                en: 'Deals circular AoE damage around the caster and applies +25% Vulnerability.',
+              },
+              clip: 'Skill_2',
+              staminaCost: 28,
+              cooldownSec: 6.0,
+              castTimeSec: 0.75,
+              dashDistance: 0,
+              vfxColorHex: '#f59e0b',
+              effects: [
+                {
+                  id: 'tpl_s2_dmg',
+                  effectType: 'INSTANT_DAMAGE',
+                  targetTeam: 'ENEMY',
+                  shape: 'CIRCLE',
+                  radius: 3.6,
+                  delaySec: 0.28,
+                  durationSec: 0,
+                  damageMult: 1.65,
+                  knockback: 3.2,
+                  vfxStyle: 'SHOCKWAVE',
+                },
+                {
+                  id: 'tpl_s2_vuln',
+                  effectType: 'DEBUFF_VULNERABLE',
+                  targetTeam: 'ENEMY',
+                  shape: 'CIRCLE',
+                  radius: 3.8,
+                  delaySec: 0.3,
+                  durationSec: 0,
+                  vulnerablePct: 0.25,
+                  statusDurationSec: 4.0,
+                  vfxColorHex: '#ec4899',
+                  vfxStyle: 'CURSE_SIGIL',
+                },
+              ],
+            },
+            {
+              slot: 3,
+              slug: 'hero_skill_3',
+              name: { vi: 'Kỹ Năng 3 · Vùng Bão Băng Độc', en: 'Skill 3 · Frost Venom Field' },
+              description: {
+                vi: 'Tạo vùng băng giá 4.5s làm chậm kẻ địch và rút máu từ từ mỗi 0.75s.',
+                en: 'Summon a 4.5s frost field that slows enemies and deals DoT every 0.75s.',
+              },
+              clip: 'Skill_3',
+              staminaCost: 26,
+              cooldownSec: 6.5,
+              castTimeSec: 0.75,
+              dashDistance: 0,
+              vfxColorHex: '#22d3ee',
+              effects: [
+                {
+                  id: 'tpl_s3_burst',
+                  effectType: 'INSTANT_DAMAGE',
+                  targetTeam: 'ENEMY',
+                  shape: 'CONE',
+                  radius: 4.5,
+                  angleDeg: 100,
+                  offsetZ: 0.4,
+                  delaySec: 0.3,
+                  durationSec: 0,
+                  damageMult: 1.5,
+                  knockback: 2.0,
+                  vfxStyle: 'SHOCKWAVE',
+                },
+                {
+                  id: 'tpl_s3_field',
+                  effectType: 'SLOW_ZONE',
+                  targetTeam: 'ENEMY',
+                  shape: 'CIRCLE',
+                  radius: 4.0,
+                  offsetZ: 3.2,
+                  delaySec: 0.35,
+                  durationSec: 4.5,
+                  tickIntervalSec: 0.75,
+                  slowPct: 0.45,
+                  damageMult: 0.4,
+                  statusDurationSec: 1.5,
+                  vfxColorHex: '#38bdf8',
+                  vfxStyle: 'FROST_FIELD',
+                },
+              ],
+            },
+            {
+              slot: 4,
+              slug: 'hero_skill_4',
+              name: { vi: 'Kỹ Năng 4 · Thánh Vực Chiến Kỳ', en: 'Skill 4 · Sanctuary Banner' },
+              description: {
+                vi: 'Kích nổ sát thương lớn, đồng thời mở vùng hồi máu & tăng tốc + ATK cho bản thân và đồng đội trong 4.5s.',
+                en: 'Detonate heavy AoE damage and create a 4.5s Healing + Speed/ATK Buff zone for allies.',
+              },
+              clip: 'Skill_4',
+              staminaCost: 34,
+              cooldownSec: 9.5,
+              castTimeSec: 0.85,
+              dashDistance: 1.2,
+              vfxColorHex: '#f97316',
+              effects: [
+                {
+                  id: 'tpl_s4_ring',
+                  effectType: 'INSTANT_DAMAGE',
+                  targetTeam: 'ENEMY',
+                  shape: 'RING',
+                  innerRadius: 0.6,
+                  radius: 4.4,
+                  delaySec: 0.35,
+                  durationSec: 0,
+                  damageMult: 2.1,
+                  knockback: 4.2,
+                  vfxColorHex: '#f97316',
+                  vfxStyle: 'SHOCKWAVE',
+                },
+                {
+                  id: 'tpl_s4_heal',
+                  effectType: 'HEAL_ZONE',
+                  targetTeam: 'ALLY',
+                  shape: 'CIRCLE',
+                  radius: 4.5,
+                  delaySec: 0.35,
+                  durationSec: 4.5,
+                  tickIntervalSec: 0.9,
+                  healPct: 0.05,
+                  vfxColorHex: '#22c55e',
+                  vfxStyle: 'HEAL_SANCTUARY',
+                },
+                {
+                  id: 'tpl_s4_buff',
+                  effectType: 'BUFF_ZONE',
+                  targetTeam: 'ALLY',
+                  shape: 'CIRCLE',
+                  radius: 4.5,
+                  delaySec: 0.35,
+                  durationSec: 4.5,
+                  tickIntervalSec: 0.9,
+                  buffStats: ['SPEED', 'ATK', 'DAMAGE_REDUCTION'],
+                  speedMult: 1.25,
+                  atkMult: 1.2,
+                  damageReductionPct: 0.2,
+                  statusDurationSec: 2.0,
+                  vfxColorHex: '#eab308',
+                  vfxStyle: 'BUFF_BANNER',
+                },
+              ],
+            },
+          ],
+        }
+      : undefined;
+
     const nodes = [
-      { name: 'PlayerRoot', children: [1] },
+      {
+        name: 'PlayerRoot',
+        children: isHeroTemplate ? [1, 8, 9, 10, 11, 12] : [1],
+        ...(heroSkillsExtras ? { extras: heroSkillsExtras } : {}),
+      },
       { name: 'Body', translation: [0, 0.56, 0], mesh: 0, children: [2, 3, 4, 6, 7] },
       { name: 'Head', translation: [0, 0.68, 0], mesh: 1 },
       { name: 'Arm_L', translation: [0.275, 0.62, 0], mesh: 2 },
@@ -1053,6 +1425,7 @@ export function generateGltfTemplate(presetKey) {
       { name: 'Weapon', translation: [-0.04, -0.46, 0.02], mesh: 4 },
       { name: 'Leg_L', translation: [0.135, 0, 0], mesh: 3 },
       { name: 'Leg_R', translation: [-0.135, 0, 0], mesh: 3 },
+      ...heroDamageZoneNodes,
     ];
 
     const tIdle = b.addFloatAccessor([0, 1.0, 2.0], 'SCALAR', [0], [2.0]);
@@ -1143,6 +1516,45 @@ export function generateGltfTemplate(presetKey) {
       'VEC4'
     );
 
+    // Smooth 30fps-authored multi-joint Skill_1..4 sample clips (Body + Arms + Legs + Weapon)
+    const tSk1 = b.addFloatAccessor([0, 0.14, 0.28, 0.42, 0.64], 'SCALAR', [0], [0.64]);
+    const pSk1Body = b.addFloatAccessor(
+      [0, 0.56, 0,  0, 0.49, -0.08,  0, 0.54, 0.24,  0, 0.52, 0.14,  0, 0.56, 0],
+      'VEC3'
+    );
+    const qSk1Body = b.addFloatAccessor(
+      [0, 0, 0, 1,  0.1, -0.26, 0, 0.96,  0.18, 0.34, 0, 0.923,  0.1, 0.22, 0, 0.97,  0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSk1ArmR = b.addFloatAccessor(
+      [0, 0, 0, 1,  -0.78, -0.22, -0.18, 0.556,  0.44, 0.25, 0.28, 0.816,  0.32, 0.18, 0.2, 0.908,  0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSk1LegL = b.addFloatAccessor(
+      [0, 0, 0, 1,  -0.25, 0, 0, 0.968,  0.42, 0, 0, 0.907,  0.28, 0, 0, 0.96,  0, 0, 0, 1],
+      'VEC4'
+    );
+
+    const tSk2 = b.addFloatAccessor([0, 0.18, 0.36, 0.54, 0.72], 'SCALAR', [0], [0.72]);
+    const qSk2Spin = b.addFloatAccessor(
+      [0, 0, 0, 1,  0, 0.707, 0, 0.707,  0, 1, 0, 0,  0, -0.707, 0, 0.707,  0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSk2ArmOut = b.addFloatAccessor(
+      [0, 0, 0, 1,  0, 0, -0.64, 0.768,  0, 0, -0.68, 0.733,  0, 0, -0.58, 0.814,  0, 0, 0, 1],
+      'VEC4'
+    );
+
+    const tSk4 = b.addFloatAccessor([0, 0.16, 0.34, 0.50, 0.66, 0.84], 'SCALAR', [0], [0.84]);
+    const pSk4Body = b.addFloatAccessor(
+      [0, 0.56, 0,  0, 0.44, -0.05,  0, 1.02, 0.08,  0, 0.36, 0.14,  0, 0.38, 0.12,  0, 0.56, 0],
+      'VEC3'
+    );
+    const qSk4ArmR = b.addFloatAccessor(
+      [0, 0, 0, 1,  -0.55, 0, 0, 0.835,  -0.96, 0, 0, 0.28,  0.52, 0, 0, 0.854,  0.48, 0, 0, 0.877,  0, 0, 0, 1],
+      'VEC4'
+    );
+
     const animations = [
       {
         name: 'idle',
@@ -1201,6 +1613,74 @@ export function generateGltfTemplate(presetKey) {
           { sampler: 1, target: { node: 1, path: 'rotation' } },
         ],
       },
+      ...(isHeroTemplate
+        ? [
+            {
+              name: 'run',
+              samplers: [
+                { input: tSprint, output: qSprintFwd, interpolation: 'LINEAR' },
+                { input: tSprint, output: qSprintBack, interpolation: 'LINEAR' },
+              ],
+              channels: [
+                { sampler: 0, target: { node: 6, path: 'rotation' } },
+                { sampler: 1, target: { node: 7, path: 'rotation' } },
+              ],
+            },
+            {
+              name: 'dodge',
+              samplers: [{ input: tDodge, output: qDodge, interpolation: 'LINEAR' }],
+              channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }],
+            },
+            {
+              name: 'Skill_1',
+              samplers: [
+                { input: tSk1, output: pSk1Body, interpolation: 'LINEAR' },
+                { input: tSk1, output: qSk1Body, interpolation: 'LINEAR' },
+                { input: tSk1, output: qSk1ArmR, interpolation: 'LINEAR' },
+                { input: tSk1, output: qSk1LegL, interpolation: 'LINEAR' },
+              ],
+              channels: [
+                { sampler: 0, target: { node: 1, path: 'translation' } },
+                { sampler: 1, target: { node: 1, path: 'rotation' } },
+                { sampler: 2, target: { node: 4, path: 'rotation' } },
+                { sampler: 3, target: { node: 6, path: 'rotation' } },
+              ],
+            },
+            {
+              name: 'Skill_2',
+              samplers: [
+                { input: tSk2, output: qSk2Spin, interpolation: 'LINEAR' },
+                { input: tSk2, output: qSk2ArmOut, interpolation: 'LINEAR' },
+              ],
+              channels: [
+                { sampler: 0, target: { node: 1, path: 'rotation' } },
+                { sampler: 1, target: { node: 4, path: 'rotation' } },
+              ],
+            },
+            {
+              name: 'Skill_3',
+              samplers: [
+                { input: tSk1, output: qSk1Body, interpolation: 'LINEAR' },
+                { input: tSk1, output: qSk1ArmR, interpolation: 'LINEAR' },
+              ],
+              channels: [
+                { sampler: 0, target: { node: 1, path: 'rotation' } },
+                { sampler: 1, target: { node: 4, path: 'rotation' } },
+              ],
+            },
+            {
+              name: 'Skill_4',
+              samplers: [
+                { input: tSk4, output: pSk4Body, interpolation: 'LINEAR' },
+                { input: tSk4, output: qSk4ArmR, interpolation: 'LINEAR' },
+              ],
+              channels: [
+                { sampler: 0, target: { node: 1, path: 'translation' } },
+                { sampler: 1, target: { node: 4, path: 'rotation' } },
+              ],
+            },
+          ]
+        : []),
       {
         name: 'bow_draw',
         samplers: [
@@ -1237,7 +1717,7 @@ export function generateGltfTemplate(presetKey) {
     };
 
     return {
-      filename: GLTF_TEMPLATE_PRESETS.humanoid_player.filename,
+      filename: GLTF_TEMPLATE_PRESETS[key].filename,
       json: JSON.stringify(gltfDoc, null, 2),
     };
   }
@@ -1323,6 +1803,45 @@ export function generateGltfTemplate(presetKey) {
             { name: isConsumable ? 'Liquid_Core' : 'Fuse_Socket', translation: [0, 0, 0], mesh: 1 },
             { name: 'VFX_Origin', translation: [0, 0.35, 0] },
           ];
+
+    // Smooth 30fps-authored multi-joint Skill_1..4 sample clips (Body + Arms + Legs + Weapon)
+    const tSk1 = b.addFloatAccessor([0, 0.14, 0.28, 0.42, 0.64], 'SCALAR', [0], [0.64]);
+    const pSk1Body = b.addFloatAccessor(
+      [0, 0.56, 0,  0, 0.49, -0.08,  0, 0.54, 0.24,  0, 0.52, 0.14,  0, 0.56, 0],
+      'VEC3'
+    );
+    const qSk1Body = b.addFloatAccessor(
+      [0, 0, 0, 1,  0.1, -0.26, 0, 0.96,  0.18, 0.34, 0, 0.923,  0.1, 0.22, 0, 0.97,  0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSk1ArmR = b.addFloatAccessor(
+      [0, 0, 0, 1,  -0.78, -0.22, -0.18, 0.556,  0.44, 0.25, 0.28, 0.816,  0.32, 0.18, 0.2, 0.908,  0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSk1LegL = b.addFloatAccessor(
+      [0, 0, 0, 1,  -0.25, 0, 0, 0.968,  0.42, 0, 0, 0.907,  0.28, 0, 0, 0.96,  0, 0, 0, 1],
+      'VEC4'
+    );
+
+    const tSk2 = b.addFloatAccessor([0, 0.18, 0.36, 0.54, 0.72], 'SCALAR', [0], [0.72]);
+    const qSk2Spin = b.addFloatAccessor(
+      [0, 0, 0, 1,  0, 0.707, 0, 0.707,  0, 1, 0, 0,  0, -0.707, 0, 0.707,  0, 0, 0, 1],
+      'VEC4'
+    );
+    const qSk2ArmOut = b.addFloatAccessor(
+      [0, 0, 0, 1,  0, 0, -0.64, 0.768,  0, 0, -0.68, 0.733,  0, 0, -0.58, 0.814,  0, 0, 0, 1],
+      'VEC4'
+    );
+
+    const tSk4 = b.addFloatAccessor([0, 0.16, 0.34, 0.50, 0.66, 0.84], 'SCALAR', [0], [0.84]);
+    const pSk4Body = b.addFloatAccessor(
+      [0, 0.56, 0,  0, 0.44, -0.05,  0, 1.02, 0.08,  0, 0.36, 0.14,  0, 0.38, 0.12,  0, 0.56, 0],
+      'VEC3'
+    );
+    const qSk4ArmR = b.addFloatAccessor(
+      [0, 0, 0, 1,  -0.55, 0, 0, 0.835,  -0.96, 0, 0, 0.28,  0.52, 0, 0, 0.854,  0.48, 0, 0, 0.877,  0, 0, 0, 1],
+      'VEC4'
+    );
 
     const animations = [];
     const tSpin = b.addFloatAccessor([0, 0.8, 1.6], 'SCALAR', [0], [1.6]);

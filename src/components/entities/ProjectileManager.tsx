@@ -28,6 +28,12 @@ const BLIGHT_ORB_GEO = new THREE.IcosahedronGeometry(0.36, 0);
 const MUD_MAIN_GEO = new THREE.DodecahedronGeometry(0.42, 0);
 const MUD_SUB1_GEO = new THREE.IcosahedronGeometry(0.16, 0);
 const MUD_SUB2_GEO = new THREE.IcosahedronGeometry(0.12, 0);
+const SHURIKEN_BLADE_GEO = new THREE.ConeGeometry(0.085, 0.36, 4);
+const SHURIKEN_CORE_GEO = new THREE.OctahedronGeometry(0.11, 0);
+const SHURIKEN_TRAIL_GEO = new THREE.ConeGeometry(0.09, 0.65, 6);
+const ARCANE_CORE_GEO = new THREE.IcosahedronGeometry(0.24, 1);
+const ARCANE_HALO_GEO = new THREE.TorusGeometry(0.36, 0.045, 6, 16);
+const ARCANE_TAIL_GEO = new THREE.ConeGeometry(0.17, 0.95, 7);
 
 const SHARED_ARROW_SHAFT_MAT = new THREE.MeshStandardMaterial({ color: '#d4a373', flatShading: true });
 const SHARED_ARROW_FLETCH_MAT = new THREE.MeshStandardMaterial({
@@ -69,6 +75,12 @@ const SHARED_MUD_SUB1_MAT = new THREE.MeshStandardMaterial({
 const SHARED_MUD_SUB2_MAT = new THREE.MeshStandardMaterial({
   color: '#4A3525',
   roughness: 0.5,
+  flatShading: true,
+});
+const SHARED_SHURIKEN_STEEL_MAT = new THREE.MeshStandardMaterial({
+  color: '#e2e8f0',
+  metalness: 0.85,
+  roughness: 0.22,
   flatShading: true,
 });
 
@@ -144,10 +156,19 @@ export const ProjectileManager = memo(function ProjectileManager() {
   const boulderRefs = useRef<(THREE.Mesh | null)[]>([]);
   const blightRefs = useRef<(THREE.Mesh | null)[]>([]);
   const mudRefs = useRef<(THREE.Group | null)[]>([]);
+  const shurikenRefs = useRef<(THREE.Group | null)[]>([]);
+  const shurikenSpinRefs = useRef<(THREE.Group | null)[]>([]);
+  const shurikenCoreMatRefs = useRef<(THREE.MeshStandardMaterial | null)[]>([]);
+  const shurikenTrailMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const arcaneRefs = useRef<(THREE.Group | null)[]>([]);
+  const arcaneHaloRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const arcaneCoreMatRefs = useRef<(THREE.MeshStandardMaterial | null)[]>([]);
+  const arcaneHaloMatRefs = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
   const waveGroupRefs = useRef<(THREE.Group | null)[]>([]);
   const starGroupRefs = useRef<(THREE.Group | null)[]>([]);
 
   const lastArrowColorRef = useRef<string[]>(new Array(PROJECTILE_POOL_SIZE).fill(''));
+  const lastSkillProjColorRef = useRef<string[]>(new Array(PROJECTILE_POOL_SIZE).fill(''));
 
   const { waveClones, starClones } = useMemo(() => {
     return {
@@ -339,7 +360,9 @@ export const ProjectileManager = memo(function ProjectileManager() {
 
           if (proj.owner === 'PLAYER') {
             const dmgWeapon =
-              proj.kind === 'RADIANT_WAVE' ? store.player.equippedMelee : store.player.equippedBow;
+              proj.kind === 'RADIANT_WAVE' || proj.kind === 'SHURIKEN' || proj.kind === 'ARCANE_BOLT'
+                ? store.player.equippedMelee
+                : store.player.equippedBow;
             const dmgMult = proj.damageMultiplier;
             let consumed = false;
 
@@ -375,6 +398,14 @@ export const ProjectileManager = memo(function ProjectileManager() {
                 if (!proj.cosmeticOnly) {
                   const vLen = Math.hypot(proj.vx, proj.vz) || 1;
                   store.damageEnemy(enemy.id, dmgWeapon, dmgMult, [proj.vx / vLen, proj.vz / vLen]);
+                }
+                if (!proj.hideVisual && (proj.kind === 'SHURIKEN' || proj.kind === 'ARCANE_BOLT')) {
+                  store.addRingVfx({
+                    position: [proj.x, Math.max(0.4, proj.y), proj.z],
+                    maxRadius: proj.kind === 'ARCANE_BOLT' ? 1.55 : 0.95,
+                    color: proj.color,
+                    durationMs: 240,
+                  });
                 }
                 if (!proj.pierceTargets) {
                   consumed = true;
@@ -419,6 +450,14 @@ export const ProjectileManager = memo(function ProjectileManager() {
                     const vLen = Math.hypot(proj.vx, proj.vz) || 1;
                     store.damageBoss(dmgWeapon, dmgMult, [proj.vx / vLen, proj.vz / vLen], b.id);
                   }
+                  if (!proj.hideVisual && (proj.kind === 'SHURIKEN' || proj.kind === 'ARCANE_BOLT')) {
+                    store.addRingVfx({
+                      position: [proj.x, Math.max(0.5, proj.y), proj.z],
+                      maxRadius: proj.kind === 'ARCANE_BOLT' ? 1.85 : 1.15,
+                      color: proj.color,
+                      durationMs: 260,
+                    });
+                  }
                   if (!proj.pierceTargets) {
                     consumed = true;
                     break;
@@ -460,6 +499,11 @@ export const ProjectileManager = memo(function ProjectileManager() {
       }
 
       // 3. Update visual transform (using pre-allocated pool nodes!)
+      if (proj.hideVisual) {
+        if (root.visible) root.visible = false;
+        continue;
+      }
+
       if (proj.kind === 'RADIANT_WAVE') {
         if (root.visible) root.visible = false;
         if (waveUsed < GLB_WAVE_POOL_COUNT) {
@@ -508,12 +552,31 @@ export const ProjectileManager = memo(function ProjectileManager() {
       const boulderMesh = boulderRefs.current[i];
       const blightMesh = blightRefs.current[i];
       const mudGrp = mudRefs.current[i];
+      const shurikenGrp = shurikenRefs.current[i];
+      const arcaneGrp = arcaneRefs.current[i];
 
       if (arrowGrp) arrowGrp.visible = proj.kind === 'ARROW';
       if (wispMesh) wispMesh.visible = proj.kind === 'WISP_BOLT';
       if (boulderMesh) boulderMesh.visible = proj.kind === 'BOULDER';
       if (blightMesh) blightMesh.visible = proj.kind === 'BLIGHT_ORB';
       if (mudGrp) mudGrp.visible = proj.kind === 'MUD_GLOB';
+      if (shurikenGrp) {
+        shurikenGrp.visible = proj.kind === 'SHURIKEN';
+        if (proj.kind === 'SHURIKEN' && !pausedSolo && !hitStopped) {
+          const spin = shurikenSpinRefs.current[i];
+          if (spin) spin.rotation.y += dt * 28;
+        }
+      }
+      if (arcaneGrp) {
+        arcaneGrp.visible = proj.kind === 'ARCANE_BOLT';
+        if (proj.kind === 'ARCANE_BOLT' && !pausedSolo && !hitStopped) {
+          const halo = arcaneHaloRefs.current[i];
+          if (halo) {
+            halo.rotation.x += dt * 11;
+            halo.rotation.z += dt * 8.5;
+          }
+        }
+      }
 
       if (proj.kind === 'ARROW' && lastArrowColorRef.current[i] !== proj.color) {
         lastArrowColorRef.current[i] = proj.color;
@@ -522,6 +585,26 @@ export const ProjectileManager = memo(function ProjectileManager() {
           tipMat.color.set(proj.color);
           tipMat.emissive.set(proj.color);
         }
+      }
+      if (
+        (proj.kind === 'SHURIKEN' || proj.kind === 'ARCANE_BOLT') &&
+        lastSkillProjColorRef.current[i] !== proj.color
+      ) {
+        lastSkillProjColorRef.current[i] = proj.color;
+        const sCore = shurikenCoreMatRefs.current[i];
+        if (sCore) {
+          sCore.color.set(proj.color);
+          sCore.emissive.set(proj.color);
+        }
+        const sTrail = shurikenTrailMatRefs.current[i];
+        if (sTrail) sTrail.color.set(proj.color);
+        const aCore = arcaneCoreMatRefs.current[i];
+        if (aCore) {
+          aCore.color.set(proj.color);
+          aCore.emissive.set(proj.color);
+        }
+        const aHalo = arcaneHaloMatRefs.current[i];
+        if (aHalo) aHalo.color.set(proj.color);
       }
     }
   });
@@ -622,6 +705,129 @@ export const ProjectileManager = memo(function ProjectileManager() {
               material={SHARED_MUD_SUB2_MAT}
               frustumCulled={false}
             />
+          </group>
+
+          {/* Spinning 3D Throwing Shuriken / Dagger */}
+          <group
+            ref={(el) => {
+              shurikenRefs.current[idx] = el;
+            }}
+            visible={false}
+          >
+            <group
+              ref={(el) => {
+                shurikenSpinRefs.current[idx] = el;
+              }}
+            >
+              <mesh
+                position={[0, 0, 0.22]}
+                rotation={[Math.PI / 2, 0, 0]}
+                geometry={SHURIKEN_BLADE_GEO}
+                material={SHARED_SHURIKEN_STEEL_MAT}
+                frustumCulled={false}
+              />
+              <mesh
+                position={[0, 0, -0.22]}
+                rotation={[-Math.PI / 2, 0, 0]}
+                geometry={SHURIKEN_BLADE_GEO}
+                material={SHARED_SHURIKEN_STEEL_MAT}
+                frustumCulled={false}
+              />
+              <mesh
+                position={[0.22, 0, 0]}
+                rotation={[0, 0, -Math.PI / 2]}
+                geometry={SHURIKEN_BLADE_GEO}
+                material={SHARED_SHURIKEN_STEEL_MAT}
+                frustumCulled={false}
+              />
+              <mesh
+                position={[-0.22, 0, 0]}
+                rotation={[0, 0, Math.PI / 2]}
+                geometry={SHURIKEN_BLADE_GEO}
+                material={SHARED_SHURIKEN_STEEL_MAT}
+                frustumCulled={false}
+              />
+              <mesh geometry={SHURIKEN_CORE_GEO} frustumCulled={false}>
+                <meshStandardMaterial
+                  ref={(el) => {
+                    shurikenCoreMatRefs.current[idx] = el;
+                  }}
+                  color="#ec4899"
+                  emissive="#ec4899"
+                  emissiveIntensity={3.2}
+                  flatShading
+                />
+              </mesh>
+            </group>
+            <mesh
+              position={[0, 0, -0.38]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              geometry={SHURIKEN_TRAIL_GEO}
+              frustumCulled={false}
+            >
+              <meshBasicMaterial
+                ref={(el) => {
+                  shurikenTrailMatRefs.current[idx] = el;
+                }}
+                color="#ec4899"
+                transparent
+                opacity={0.52}
+                depthWrite={false}
+                blending={THREE.AdditiveBlending}
+              />
+            </mesh>
+          </group>
+
+          {/* Glowing 3D Arcane Magic Orb + Orbiting Rune Ring */}
+          <group
+            ref={(el) => {
+              arcaneRefs.current[idx] = el;
+            }}
+            visible={false}
+          >
+            <mesh geometry={ARCANE_CORE_GEO} frustumCulled={false}>
+              <meshStandardMaterial
+                ref={(el) => {
+                  arcaneCoreMatRefs.current[idx] = el;
+                }}
+                color="#38bdf8"
+                emissive="#38bdf8"
+                emissiveIntensity={3.6}
+                roughness={0.15}
+              />
+            </mesh>
+            <mesh
+              ref={(el) => {
+                arcaneHaloRefs.current[idx] = el;
+              }}
+              geometry={ARCANE_HALO_GEO}
+              frustumCulled={false}
+            >
+              <meshBasicMaterial
+                ref={(el) => {
+                  arcaneHaloMatRefs.current[idx] = el;
+                }}
+                color="#7dd3fc"
+                transparent
+                opacity={0.85}
+                depthWrite={false}
+                blending={THREE.AdditiveBlending}
+              />
+            </mesh>
+            <mesh
+              position={[0, 0, -0.52]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              geometry={ARCANE_TAIL_GEO}
+              frustumCulled={false}
+            >
+              <meshBasicMaterial
+                color="#bae6fd"
+                transparent
+                opacity={0.48}
+                depthWrite={false}
+                blending={THREE.AdditiveBlending}
+              />
+            </mesh>
           </group>
         </group>
       ))}

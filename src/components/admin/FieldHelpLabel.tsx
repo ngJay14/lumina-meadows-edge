@@ -21,7 +21,7 @@ interface FieldHelpLabelProps {
 export function FieldHelpLabel({
   label,
   helpKey,
-  showInlineHint = false,
+  showInlineHint: _showInlineHint = false,
   className = '',
 }: FieldHelpLabelProps) {
   const [open, setOpen] = useState(false);
@@ -55,9 +55,7 @@ export function FieldHelpLabel({
         )}
       </div>
 
-      {showInlineHint && entry && (
-        <p className="text-[10px] leading-snug text-stone-400">{entry.shortHint}</p>
-      )}
+      {/* Inline hint paragraphs intentionally hidden for progressive disclosure; click (?) for full help */}
 
       {open && entry && (
         <div className="rounded-xl border border-amber-500/40 bg-stone-950/95 p-2.5 text-[11px] leading-relaxed text-stone-200 shadow-lg space-y-1.5">

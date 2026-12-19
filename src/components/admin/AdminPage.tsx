@@ -4,8 +4,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   Ban,
-  Box,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Cpu,
   Database,
@@ -14,7 +15,6 @@ import {
   Flame,
   Info,
   KeyRound,
-  Layers,
   Lock,
   LogOut,
   Map as MapIcon,
@@ -25,7 +25,6 @@ import {
   Server,
   Shield,
   ShieldAlert,
-  Sliders,
   Skull,
   Sparkles,
   Sun,
@@ -56,10 +55,14 @@ import {
   cloneDefaultGameConfig,
   DEFAULT_GAME_CONFIG,
   GameBalanceConfig,
+  sanitizeGameConfig,
 } from '../../data/gameConfig';
 import { PersistentPlayerProfile } from '../../net/dbClient';
 import { AdminNumericInput } from './AdminNumericInput';
 import { FieldHelpLabel } from './FieldHelpLabel';
+import { AdminJsonToolkit } from './AdminJsonToolkit';
+import { AdminBgmTab } from './AdminBgmTab';
+import { AdminGameModesTab } from './AdminGameModesTab';
 
 const AdminSkinsTab = lazy(() =>
   import('./AdminSkinsTab').then((m) => ({ default: m.AdminSkinsTab }))
@@ -88,12 +91,92 @@ const AdminItemsTab = lazy(() =>
 const AdminEconomyTab = lazy(() =>
   import('./AdminEconomyTab').then((m) => ({ default: m.AdminEconomyTab }))
 );
+const AdminCharactersTab = lazy(() =>
+  import('./AdminCharactersTab').then((m) => ({ default: m.AdminCharactersTab }))
+);
 
-type AdminTab = 'USERS' | 'CONFIG' | 'WORLD_MAP' | 'TERRAIN_MATERIALS' | 'MAP_ASSETS' | 'CREATURE_ASSETS' | 'BOSS_SKILLS' | 'ITEMS' | 'ECONOMY' | 'SKINS' | 'STORAGE' | 'ROOMS';
+type AdminTab =
+  | 'USERS'
+  | 'GAME_MODES'
+  | 'BGM'
+  | 'CONFIG'
+  | 'WORLD_MAP'
+  | 'TERRAIN_MATERIALS'
+  | 'MAP_ASSETS'
+  | 'CREATURE_ASSETS'
+  | 'BOSS_SKILLS'
+  | 'CHARACTERS'
+  | 'ITEMS'
+  | 'ECONOMY'
+  | 'SKINS'
+  | 'STORAGE'
+  | 'ROOMS';
+type AdminDomainGroup = 'OPS' | 'SYSTEM' | 'HEROES' | 'WORLD' | 'BESTIARY' | 'ECONOMY_ITEMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 type ConfigGroupFilter = 'WORLD' | 'PLAYER' | 'COMBAT' | 'BOSS_TIMERS' | 'ALL';
+type NumericConfigSection = Exclude<keyof GameBalanceConfig, 'gameModes' | 'audio'>;
 
-const CONFIG_SECTION_GROUP: Record<keyof GameBalanceConfig, Exclude<ConfigGroupFilter, 'ALL'>> = {
+const ADMIN_DOMAIN_GROUPS: Array<{
+  id: AdminDomainGroup;
+  label: string;
+  tabs: Array<{ id: AdminTab; label: string; deprecated?: boolean }>;
+}> = [
+  {
+    id: 'OPS',
+    label: 'Vận Hành',
+    tabs: [
+      { id: 'USERS', label: 'Người Dùng' },
+      { id: 'ROOMS', label: 'Phòng Trực Tiếp' },
+      { id: 'STORAGE', label: 'Kho Lưu Trữ' },
+      { id: 'SKINS', label: 'Legacy 3D Skins', deprecated: true },
+    ],
+  },
+  {
+    id: 'SYSTEM',
+    label: 'Hệ Thống & Âm Thanh',
+    tabs: [
+      { id: 'GAME_MODES', label: 'Chế Độ Chơi' },
+      { id: 'BGM', label: 'Nhạc Nền (BGM)' },
+      { id: 'CONFIG', label: 'Thông Số Game' },
+    ],
+  },
+  {
+    id: 'HEROES',
+    label: 'Nhân Vật',
+    tabs: [{ id: 'CHARACTERS', label: 'Nhân Vật, Skill & Skin' }],
+  },
+  {
+    id: 'WORLD',
+    label: 'Thế Giới',
+    tabs: [
+      { id: 'WORLD_MAP', label: 'Bản Đồ & Vùng' },
+      { id: 'TERRAIN_MATERIALS', label: 'Vật Liệu Địa Hình' },
+      { id: 'MAP_ASSETS', label: 'Kho Asset Bản Đồ' },
+    ],
+  },
+  {
+    id: 'BESTIARY',
+    label: 'Quái & Kỹ Năng',
+    tabs: [
+      { id: 'CREATURE_ASSETS', label: 'Kho Quái & Boss' },
+      { id: 'BOSS_SKILLS', label: 'Kho Kỹ Năng Boss' },
+    ],
+  },
+  {
+    id: 'ECONOMY_ITEMS',
+    label: 'Vật Phẩm & Kinh Tế',
+    tabs: [
+      { id: 'ITEMS', label: 'Vũ Khí & Vật Phẩm' },
+      { id: 'ECONOMY', label: 'Tiền Tệ & Ma Thạch' },
+    ],
+  },
+];
+
+function getDomainForTab(tab: AdminTab): AdminDomainGroup {
+  return ADMIN_DOMAIN_GROUPS.find((g) => g.tabs.some((t) => t.id === tab))?.id ?? 'OPS';
+}
+
+const CONFIG_SECTION_GROUP: Record<NumericConfigSection, Exclude<ConfigGroupFilter, 'ALL'>> = {
   map: 'WORLD',
   mobs: 'WORLD',
   player: 'PLAYER',
@@ -108,7 +191,7 @@ const CONFIG_SECTION_GROUP: Record<keyof GameBalanceConfig, Exclude<ConfigGroupF
   worldTimers: 'BOSS_TIMERS',
 };
 
-interface ConfigFieldDef<S extends keyof GameBalanceConfig> {
+interface ConfigFieldDef<S extends NumericConfigSection> {
   key: keyof GameBalanceConfig[S];
   label: string;
   unit?: string;
@@ -167,6 +250,13 @@ export function AdminPage() {
   // Dashboard state
   const [activeTab, setActiveTab] = useState<AdminTab>('USERS');
   const [openInfoFieldId, setOpenInfoFieldId] = useState<string | null>(null);
+  const [expandedConfigSections, setExpandedConfigSections] = useState<Record<string, boolean>>({
+    map: true,
+    mobs: true,
+    player: true,
+    weapons: true,
+    enemies: true,
+  });
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
 
@@ -431,7 +521,7 @@ export function AdminPage() {
     }
   };
 
-  const renderSectionCard = <S extends keyof GameBalanceConfig>(
+  const renderSectionCard = <S extends NumericConfigSection>(
     section: S,
     title: string,
     subtitle: string,
@@ -456,25 +546,53 @@ export function AdminPage() {
     const curSec = config[section] as Record<string, number>;
     const defSec = defaults[section] as Record<string, number>;
     const secModified = fields.some((f) => curSec[f.key as string] !== defSec[f.key as string]);
+    const isExpanded = Boolean(q) || expandedConfigSections[section] !== false;
+    const isLegacyFallback = section === 'weapons' || section === 'enemies';
 
     return (
-      <div className="rounded-2xl bg-stone-900/90 border border-stone-800 p-3.5 sm:p-4 shadow-xl flex flex-col gap-2.5">
-        <div className="flex items-start justify-between gap-2 pb-2 border-b border-stone-800/90">
+      <div className="rounded-2xl bg-[#16100c]/95 border border-[#6e5034]/65 p-3.5 sm:p-4 shadow-xl flex flex-col gap-2.5">
+        <div
+          onClick={() =>
+            setExpandedConfigSections((prev) => ({
+              ...prev,
+              [section]: !(prev[section] !== false),
+            }))
+          }
+          className="flex items-start justify-between gap-2 pb-2 border-b border-[#5b4129]/60 cursor-pointer select-none"
+        >
           <div className="flex items-center gap-2.5 min-w-0">
+            {isExpanded ? (
+              <ChevronDown className="w-4 h-4 text-amber-400 shrink-0" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+            )}
             <div className={`w-8 h-8 rounded-xl flex items-center justify-center border shrink-0 ${accentCls}`}>
               {icon}
             </div>
             <div className="min-w-0">
-              <h3 className="font-display font-bold text-sm text-amber-100 truncate">
-                {title}
-              </h3>
-              <p className="text-[11px] text-stone-400 truncate">{subtitle}</p>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="font-display font-bold text-sm text-amber-100 truncate">
+                  {title}
+                </h3>
+                <span className="px-1.5 py-0.2 rounded bg-[#261a11] border border-[#6e5034]/60 text-[10px] font-mono text-amber-300">
+                  {visibleFields.length}
+                </span>
+                {isLegacyFallback && (
+                  <span className="px-1.5 py-0.2 rounded bg-stone-900 border border-stone-700 text-[9px] font-semibold text-stone-400">
+                    Fallback mặc định
+                  </span>
+                )}
+              </div>
+              {!isExpanded && <p className="text-[11px] text-stone-400 truncate">{subtitle}</p>}
             </div>
           </div>
           {secModified && (
             <button
               type="button"
-              onClick={() => resetConfigSection(section)}
+              onClick={(e) => {
+                e.stopPropagation();
+                resetConfigSection(section);
+              }}
               className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[11px] text-stone-300 font-semibold transition"
             >
               <RotateCcw className="w-3 h-3" />
@@ -483,6 +601,7 @@ export function AdminPage() {
           )}
         </div>
 
+        {isExpanded && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {visibleFields.map((f) => {
             const k = f.key as string;
@@ -574,6 +693,7 @@ export function AdminPage() {
             );
           })}
         </div>
+        )}
       </div>
     );
   };
@@ -792,167 +912,73 @@ export function AdminPage() {
       )}
 
       <main className="max-w-[1680px] mx-auto px-3 sm:px-5 py-2.5 space-y-3 pb-6">
-        {/* Navigation Tabs (single scrollable strip, compact vertical footprint) */}
-        <nav className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-stone-800 pb-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('USERS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'USERS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            Người dùng ({userStats.total})
-          </button>
+        {/* Modern Game-Styled 6-Domain Navigation + Sub-Tab Bar */}
+        {(() => {
+          const activeDomain = getDomainForTab(activeTab);
+          const activeGroupObj = ADMIN_DOMAIN_GROUPS.find((g) => g.id === activeDomain) || ADMIN_DOMAIN_GROUPS[0];
+          return (
+            <nav className="rounded-2xl bg-[#16100c]/95 border border-[#7c5a3a]/70 p-2 shadow-xl space-y-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {ADMIN_DOMAIN_GROUPS.map((grp) => {
+                  const isGrpActive = grp.id === activeDomain;
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      onClick={() => setActiveTab(grp.tabs[0].id)}
+                      className={`px-3 py-1.5 rounded-xl font-display text-xs font-extrabold tracking-wide border transition shrink-0 ${
+                        isGrpActive
+                          ? 'bg-gradient-to-r from-amber-600/35 to-orange-600/25 border-amber-400 text-amber-100 shadow-md'
+                          : 'bg-[#0f0b08] border-[#5b4129]/60 text-stone-400 hover:text-amber-200 hover:border-amber-500/40'
+                      }`}
+                    >
+                      {grp.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('CONFIG')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'CONFIG'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            Thông số Game
-            {hasUnsavedConfigChanges && (
-              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('WORLD_MAP')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'WORLD_MAP'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <MapIcon className="w-3.5 h-3.5" />
-            Bản Đồ &amp; Vùng
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('TERRAIN_MATERIALS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'TERRAIN_MATERIALS'
-                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Kho Vật Liệu Địa Hình
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('MAP_ASSETS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'MAP_ASSETS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Kho Asset Bản Đồ
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('CREATURE_ASSETS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'CREATURE_ASSETS'
-                ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Skull className="w-3.5 h-3.5" />
-            Kho Quái &amp; Boss
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('BOSS_SKILLS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'BOSS_SKILLS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5" />
-            Kho Kỹ Năng Boss
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('ITEMS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'ITEMS'
-                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Sword className="w-3.5 h-3.5" />
-            Kho Vũ Khí &amp; Item
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('ECONOMY')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'ECONOMY'
-                ? 'bg-purple-500/20 border-purple-400 text-purple-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Tiền Tệ &amp; Ma Thạch
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('SKINS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'SKINS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Box className="w-3.5 h-3.5" />
-            Skin 3D (.glb)
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('STORAGE')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'STORAGE'
-                ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Database className="w-3.5 h-3.5" />
-            Kho Lưu Trữ
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('ROOMS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-              activeTab === 'ROOMS'
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
-                : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
-            }`}
-          >
-            <Server className="w-3.5 h-3.5" />
-            Phòng ({overview?.activeRooms ?? 0})
-          </button>
-        </nav>
+              {activeGroupObj.tabs.length > 1 && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-[#5b4129]/45">
+                  {activeGroupObj.tabs.map((t) => {
+                    const isSubActive = activeTab === t.id;
+                    const countSuffix =
+                      t.id === 'USERS'
+                        ? ` (${userStats.total})`
+                        : t.id === 'ROOMS'
+                          ? ` (${overview?.activeRooms ?? 0})`
+                          : '';
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setActiveTab(t.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold border transition ${
+                          isSubActive
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                            : 'bg-[#0f0b08]/80 border-stone-800 text-stone-400 hover:text-stone-200'
+                        }`}
+                      >
+                        <span>
+                          {t.label}
+                          {countSuffix}
+                        </span>
+                        {t.id === 'CONFIG' && hasUnsavedConfigChanges && (
+                          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                        )}
+                        {t.deprecated && (
+                          <span className="px-1 py-0.2 rounded bg-stone-800 text-[9px] text-stone-400">
+                            Cũ
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </nav>
+          );
+        })()}
 
         {/* ================= TAB 1: USER MANAGEMENT ================= */}
         {activeTab === 'USERS' && (
@@ -1208,7 +1234,34 @@ export function AdminPage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <AdminJsonToolkit<GameBalanceConfig>
+                    sectionName="Thông Số Game"
+                    filePrefix="game_balance_config"
+                    sampleData={DEFAULT_GAME_CONFIG}
+                    currentData={config}
+                    compact
+                    guideText="Có thể import toàn bộ bộ thông số GameBalanceConfig hoặc chỉ một số nhánh (map, mobs, player, combat, forge...)."
+                    validate={(parsed) => {
+                      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                        return { ok: false, error: 'File JSON phải là một object chứa các nhánh cấu hình.' };
+                      }
+                      const merged = sanitizeGameConfig({
+                        ...config,
+                        ...(parsed as Record<string, unknown>),
+                      });
+                      const keys = Object.keys(parsed as Record<string, unknown>);
+                      return {
+                        ok: true,
+                        data: merged,
+                        summary: `Hợp lệ — sẽ áp dụng ${keys.length} nhánh (${keys.slice(0, 5).join(', ')}${keys.length > 5 ? '...' : ''})`,
+                      };
+                    }}
+                    onApply={(merged) => {
+                      setConfig(merged);
+                      pushToast('ok', 'Đã nạp bộ thông số JSON vào form! Nhấn "Lưu & Áp dụng Live" để phát sóng.');
+                    }}
+                  />
                   <button
                     type="button"
                     disabled={configSaving || configLoading}
@@ -1238,7 +1291,7 @@ export function AdminPage() {
                       ['PLAYER', 'Nhân vật & Hồi chiêu'],
                       ['COMBAT', 'Vũ khí & Kỹ năng'],
                       ['BOSS_TIMERS', 'Boss & Chu kỳ PvP'],
-                      ['ALL', 'Tất cả (8)'],
+                      ['ALL', 'Tất cả (12)'],
                     ] as [ConfigGroupFilter, string][]
                   ).map(([grp, lbl]) => (
                     <button
@@ -2418,6 +2471,54 @@ export function AdminPage() {
           </Suspense>
         )}
 
+        {/* ================= TAB: GAME MODE FEATURE TOGGLES ================= */}
+        {activeTab === 'GAME_MODES' && (
+          <AdminGameModesTab
+            gameModes={config.gameModes}
+            saving={configSaving}
+            onChange={(nextModes) => setConfig((prev) => ({ ...prev, gameModes: nextModes }))}
+            onSave={async (nextModes) => {
+              const nextCfg = { ...config, gameModes: nextModes };
+              setConfig(nextCfg);
+              setConfigSaving(true);
+              const res = await saveAdminGameConfig(nextCfg);
+              setConfigSaving(false);
+              if (res.ok && res.config) {
+                setConfig(res.config);
+                setSavedConfig(res.config);
+                applyLiveGameConfig(res.config);
+                pushToast('ok', 'Đã lưu & phát sóng trạng thái chế độ chơi tới toàn bộ người chơi!');
+              } else {
+                pushToast('err', res.error || 'Không thể lưu cấu hình chế độ chơi.');
+              }
+            }}
+          />
+        )}
+
+        {/* ================= TAB: BGM AUDIO MANAGER ================= */}
+        {activeTab === 'BGM' && (
+          <AdminBgmTab
+            audioConfig={config.audio}
+            saving={configSaving}
+            onChange={(nextAudio) => setConfig((prev) => ({ ...prev, audio: nextAudio }))}
+            onSave={async (nextAudio) => {
+              const nextCfg = { ...config, audio: nextAudio };
+              setConfig(nextCfg);
+              setConfigSaving(true);
+              const res = await saveAdminGameConfig(nextCfg);
+              setConfigSaving(false);
+              if (res.ok && res.config) {
+                setConfig(res.config);
+                setSavedConfig(res.config);
+                applyLiveGameConfig(res.config);
+                pushToast('ok', 'Đã lưu & đồng bộ cấu hình Nhạc Nền (BGM) live!');
+              } else {
+                pushToast('err', res.error || 'Không thể lưu cấu hình nhạc nền.');
+              }
+            }}
+          />
+        )}
+
         {/* ================= TAB 2d: CREATURE & BOSS ASSET LIBRARY ================= */}
         {activeTab === 'CREATURE_ASSETS' && (
           <Suspense
@@ -2470,6 +2571,19 @@ export function AdminPage() {
             }
           >
             <AdminEconomyTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB 2h: CHARACTERS, 4-SKILL KITS & SKIN WARDROBE ================= */}
+        {activeTab === 'CHARACTERS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Kho Nhân Vật &amp; Skin...
+              </div>
+            }
+          >
+            <AdminCharactersTab pushToast={pushToast} />
           </Suspense>
         )}
 

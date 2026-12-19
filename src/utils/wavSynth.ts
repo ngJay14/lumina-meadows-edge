@@ -1,3 +1,5 @@
+import { BUILTIN_BGM_PRESET_MAP, type BgmSynthRecipe } from '../../shared/bgmCatalog.mjs';
+
 // Pure in-memory 16-bit PCM WAV synthesizer -> HTML5 <audio> Blob URLs.
 // Works reliably across Safari, Chrome, Brave, Arc, and macOS Bluetooth/virtual audio
 // even when Web Audio API AudioContext is suspended or blocked by privacy extensions.
@@ -404,4 +406,150 @@ export function createSynthBank(): SynthBank {
     smokeBomb: encodeWavBlobUrl(smokeBomb),
     bearTrapSnap: encodeWavBlobUrl(bearTrapSnap),
   };
+}
+
+// Lazy on-demand cache for the 50 built-in BGM presets (0ms boot cost!)
+const presetBgmBlobCache = new Map<string, string>();
+
+function seededRand(seed: number): () => number {
+  let s = (seed | 0) || 1;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 0xffffffff;
+  };
+}
+
+function synthParameterizedBgm(recipe: BgmSynthRecipe): string {
+  const stepSec = 60 / Math.max(60, Math.min(180, recipe.bpm)) / 2;
+  const steps = Math.max(16, Math.min(48, (recipe.bars || 4) * 8));
+  const totalSec = steps * stepSec;
+  const buf = makeSamples(totalSec);
+  const rand = seededRand(recipe.seed * 7919 + 17);
+  const scale = recipe.scale.length > 0 ? recipe.scale : [0, 2, 4, 7, 9, 12];
+  const noteHz = (degreeIdx: number, octShift = 0) => {
+    const semi = scale[((degreeIdx % scale.length) + scale.length) % scale.length] + octShift * 12;
+    return recipe.rootHz * Math.pow(2, semi / 12);
+  };
+
+  // 1. Atmospheric pad + root/fifth harmonic drone + optional wind
+  const rootHalf = recipe.rootHz * 0.5;
+  const fifthHalf = recipe.rootHz * 0.5 * Math.pow(2, 7 / 12);
+  let windLP = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const t = i / SAMPLE_RATE;
+    const swell = 0.65 + 0.35 * Math.sin((t / totalSec) * Math.PI * 2);
+    const pad =
+      Math.sin(2 * Math.PI * rootHalf * t) * 0.065 +
+      Math.sin(2 * Math.PI * fifthHalf * t) * 0.04;
+    buf[i] += pad * swell;
+    if (recipe.windAmt > 0.001) {
+      const white = rand() * 2 - 1;
+      windLP = windLP + 0.015 * (white - windLP);
+      buf[i] += windLP * recipe.windAmt * (0.6 + 0.4 * Math.sin(t * 1.1));
+    }
+  }
+
+  // 2. Melodic / Arpeggio layer tailored to arpStyle
+  for (let s = 0; s < steps; s++) {
+    const t0 = s * stepSec;
+    const barIdx = Math.floor(s / 8);
+    const beatInBar = s % 8;
+    const chordRootDeg = barIdx === 0 ? 0 : barIdx === 1 ? 3 : barIdx === 2 ? 4 : 2;
+
+    if (recipe.arpStyle === 'DRONE') {
+      if (beatInBar === 0 || beatInBar === 5) {
+        const deg = chordRootDeg + (beatInBar === 5 ? 2 : 0);
+        addTone(buf, t0, stepSec * 3.2, noteHz(deg, 0), noteHz(deg, 0) * 0.996, 0.13, recipe.leadWave);
+      }
+      if (beatInBar === 3 && rand() > 0.35) {
+        const deg = Math.floor(rand() * scale.length);
+        addTone(buf, t0, stepSec * 1.8, noteHz(deg, 1), noteHz(deg, 1), 0.08, 'sine');
+      }
+    } else if (recipe.arpStyle === 'CHIMES') {
+      if (beatInBar % 2 === 0 || rand() > 0.55) {
+        const deg = (chordRootDeg + Math.floor(rand() * 5)) % scale.length;
+        addTone(buf, t0, stepSec * 2.4, noteHz(deg, 1), noteHz(deg, 1), 0.12, 'sine');
+        addTone(buf, t0, stepSec * 1.1, noteHz(deg, 2), noteHz(deg, 2), 0.045, 'triangle');
+      }
+    } else if (recipe.arpStyle === 'OSTINATO') {
+      const pat = [0, 0, 2, 0, 3, 2, 1, 0];
+      const deg = chordRootDeg + pat[beatInBar];
+      addTone(buf, t0, stepSec * 0.82, noteHz(deg, 0), noteHz(deg, 0), 0.15, recipe.leadWave);
+      if (beatInBar % 2 === 0) {
+        addTone(buf, t0, stepSec * 1.3, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.16, recipe.bassWave);
+      }
+    } else if (recipe.arpStyle === 'STACCATO') {
+      if (beatInBar !== 3) {
+        const deg = chordRootDeg + ((s * 3 + Math.floor(rand() * 3)) % 5);
+        addTone(buf, t0, stepSec * 0.55, noteHz(deg, 0), noteHz(deg, 0), 0.15, recipe.leadWave);
+      }
+      if (beatInBar === 0 || beatInBar === 4) {
+        addTone(buf, t0, stepSec * 0.9, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.15, recipe.bassWave);
+      }
+    } else if (recipe.arpStyle === 'FLOWING') {
+      const deg = chordRootDeg + [0, 2, 4, 2, 3, 4, 2, 1][beatInBar];
+      addTone(buf, t0, stepSec * 1.35, noteHz(deg, 0), noteHz(deg, 0), 0.14, recipe.leadWave);
+      if (beatInBar === 0) {
+        addTone(buf, t0, stepSec * 3.5, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.14, recipe.bassWave);
+      }
+    } else {
+      if (beatInBar !== 7) {
+        const deg = chordRootDeg + [0, 2, 4, 5, 4, 2, 1, 0][beatInBar];
+        addTone(buf, t0, stepSec * 1.5, noteHz(deg, 0), noteHz(deg, 0), 0.13, recipe.leadWave);
+      }
+      if (beatInBar === 0 || beatInBar === 4) {
+        addTone(buf, t0, stepSec * 2.8, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.12, recipe.bassWave);
+      }
+    }
+
+    // 3. Percussion layer
+    if (recipe.percussion === 'LIGHT') {
+      if (beatInBar === 0 || beatInBar === 4) {
+        addTone(buf, t0, 0.08, 120, 58, 0.12, 'sine');
+      }
+    } else if (recipe.percussion === 'DRUMS') {
+      if (beatInBar === 0 || beatInBar === 3 || beatInBar === 4) {
+        addTone(buf, t0, 0.11, 130, 48, 0.22, 'sine');
+      }
+      if (beatInBar === 2 || beatInBar === 6) {
+        addTone(buf, t0, 0.06, 260, 120, 0.11, 'triangle');
+      }
+    } else if (recipe.percussion === 'WAR_DRUMS') {
+      if (beatInBar % 2 === 0 || beatInBar === 7) {
+        addTone(buf, t0, 0.14, 110, 38, 0.28, 'sine');
+      }
+      if (beatInBar === 2 || beatInBar === 6) {
+        addTone(buf, t0, 0.09, 220, 85, 0.14, 'saw');
+      }
+    } else if (recipe.percussion === 'HEARTBEAT') {
+      if (beatInBar === 0) addTone(buf, t0, 0.14, 68, 36, 0.22, 'sine');
+      if (beatInBar === 1) addTone(buf, t0 + stepSec * 0.15, 0.12, 62, 34, 0.16, 'sine');
+    } else if (recipe.percussion === 'PULSE') {
+      if (beatInBar % 2 === 0) {
+        addTone(buf, t0, 0.08, 95, 42, 0.2, 'sine');
+      } else {
+        addTone(buf, t0, 0.045, 340, 180, 0.08, 'triangle');
+      }
+    }
+  }
+
+  // Smooth 15ms loop-seam micro-fade so looping is click-free
+  const fadeSamples = Math.min(Math.floor(SAMPLE_RATE * 0.015), Math.floor(buf.length / 8));
+  for (let i = 0; i < fadeSamples; i++) {
+    const g = i / fadeSamples;
+    buf[i] *= g;
+    buf[buf.length - 1 - i] *= g;
+  }
+
+  return encodeWavBlobUrl(buf);
+}
+
+export function synthBgmPreset(presetId: string): string | null {
+  const cached = presetBgmBlobCache.get(presetId);
+  if (cached) return cached;
+  const preset = BUILTIN_BGM_PRESET_MAP.get(presetId);
+  if (!preset) return null;
+  const url = synthParameterizedBgm(preset.synth);
+  presetBgmBlobCache.set(presetId, url);
+  return url;
 }

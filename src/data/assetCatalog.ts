@@ -31,7 +31,7 @@ export const ASSET_CATALOG = [
     category: 'CHARACTER',
     defaultPath: '/models/player.glb',
     rigHint:
-      'Cây khớp chuẩn: PlayerRoot → Body (Head, Arm_L, Arm_R → Weapon, Leg_L, Leg_R). Chân gắn trực tiếp vào Body để tự đi theo khi nhảy, lộn nhào và ngã gục.',
+      'Cây khớp chuẩn 14 khớp (Blender): PlayerRoot → Body → [Chest → (Head, Arm_L → Forearm_L, Arm_R → Forearm_R → Weapon, Cloak), Leg_L → Shin_L, Leg_R → Shin_R]. Tương thích ngược với cây 7 khớp cũ.',
   },
   {
     key: 'weapon_sword',

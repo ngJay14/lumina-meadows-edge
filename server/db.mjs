@@ -33,6 +33,7 @@ import {
 import { inspectGlbBuffer } from './glbInspector.mjs';
 import { applyContentSnapshot } from './contentSnapshot.mjs';
 import { seedDefaultItemsAndCurrencies } from './itemAssets.mjs';
+import { seedDefaultCharactersAndSkins } from './characterAssets.mjs';
 
 const { Pool, Client } = pg;
 
@@ -545,6 +546,22 @@ export async function initDatabase() {
 
     await pool.query('SELECT 1');
     await pool.query(SCHEMA_SQL);
+    // Run idempotent 0009 Characters, 4-Skill Kits & Skins migration
+    try {
+      const fsMod = await import('node:fs');
+      const pathMod = await import('node:path');
+      const urlMod = await import('node:url');
+      const migPath = pathMod.join(
+        pathMod.dirname(urlMod.fileURLToPath(import.meta.url)),
+        'migrations',
+        '0009_characters_skins_skills.sql'
+      );
+      if (fsMod.existsSync(migPath)) {
+        await pool.query(fsMod.readFileSync(migPath, 'utf8'));
+      }
+    } catch (migErr) {
+      console.warn('[Lumina DB] Migration 0009 warning:', migErr instanceof Error ? migErr.message : migErr);
+    }
     // Clear any stale active_rooms left over from a previous server crash/restart
     await pool.query('DELETE FROM active_rooms').catch(() => {});
     dbReady = true;
@@ -590,6 +607,7 @@ export async function initDatabase() {
     await seedAndLoadCreatureAssets();
     await seedAndLoadSkillDefinitions();
     await seedDefaultItemsAndCurrencies(pool);
+    await seedDefaultCharactersAndSkins(pool);
     await loadActiveAssetManifest();
 
     if (!chatFlushTimer) {
@@ -2702,6 +2720,73 @@ export async function storeMapAssetGlbBlob(buffer, filename = 'model.glb') {
   };
 }
 
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/ogg',
+  'audio/wav',
+  'audio/wave',
+  'audio/x-wav',
+  'audio/webm',
+]);
+const MAX_AUDIO_BLOB_BYTES = 5 * 1024 * 1024; // 5MB cap
+
+export async function storeAudioAssetBlob(buffer, rawMimeType = 'audio/mpeg', filename = 'bgm.mp3') {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16) {
+    return { ok: false, error: 'File audio trống hoặc không hợp lệ.' };
+  }
+  if (buffer.length > MAX_AUDIO_BLOB_BYTES) {
+    return { ok: false, error: 'File audio vượt quá giới hạn 5MB.' };
+  }
+  const lowerName = String(filename || 'bgm.mp3').toLowerCase();
+  let mimeType = String(rawMimeType || '').split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_AUDIO_MIMES.has(mimeType)) {
+    if (lowerName.endsWith('.mp3')) mimeType = 'audio/mpeg';
+    else if (lowerName.endsWith('.ogg')) mimeType = 'audio/ogg';
+    else if (lowerName.endsWith('.wav')) mimeType = 'audio/wav';
+    else {
+      return { ok: false, error: 'Chỉ hỗ trợ file audio định dạng .mp3, .ogg hoặc .wav.' };
+    }
+  }
+  if (mimeType === 'audio/mp3') mimeType = 'audio/mpeg';
+  if (mimeType === 'audio/wave' || mimeType === 'audio/x-wav') mimeType = 'audio/wav';
+
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const cleanFilename = String(filename || 'bgm.mp3')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 100);
+
+  putBlobInLru(sha256, {
+    buffer,
+    mimeType,
+    filename: cleanFilename,
+    byteSize: buffer.length,
+  });
+
+  if (dbReady && pool) {
+    try {
+      await pool.query(
+        `INSERT INTO asset_blobs (sha256, mime_type, byte_size, filename, data)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (sha256) DO NOTHING`,
+        [sha256, mimeType, buffer.length, cleanFilename, buffer]
+      );
+    } catch (err) {
+      console.warn('[Lumina DB] storeAudioAssetBlob failed:', err.message);
+      return { ok: false, error: 'Không thể lưu file audio vào database.' };
+    }
+  }
+
+  return {
+    ok: true,
+    sha256,
+    url: `/api/blobs/${sha256}`,
+    byteSize: buffer.length,
+    mimeType,
+    filename: cleanFilename,
+  };
+}
+
 export async function getAssetBlobBySha256(sha256) {
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return null;
   const cached = getBlobFromLru(sha256);
@@ -2962,7 +3047,7 @@ export async function listAssetBlobsWithUsage() {
     return { ok: true, blobs, storage };
   }
   try {
-    const [blobRes, mapRes, creatureRes] = await Promise.all([
+    const [blobRes, mapRes, creatureRes, itemRes, currencyRes, skinRes, cfgRes] = await Promise.all([
       pool.query(
         `SELECT sha256, mime_type, byte_size, filename, created_at
          FROM asset_blobs
@@ -2974,6 +3059,18 @@ export async function listAssetBlobsWithUsage() {
       pool.query(
         `SELECT id, name_i18n, blob_sha256 FROM creature_assets WHERE blob_sha256 IS NOT NULL`
       ),
+      pool.query(
+        `SELECT id, name_i18n, model_blob_sha256, icon_blob_sha256 FROM item_definitions`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT id, name_i18n, model_blob_sha256, icon_blob_sha256 FROM currency_definitions`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT id, name_i18n, model_blob_sha256, icon_blob_sha256 FROM character_skins`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT config FROM game_config WHERE id = 'default' LIMIT 1`
+      ).catch(() => ({ rows: [] })),
     ]);
 
     const usageBySha = new Map();
@@ -2996,6 +3093,36 @@ export async function listAssetBlobsWithUsage() {
         id: r.id,
         name: r.name_i18n?.vi || r.name_i18n?.en || r.id,
       });
+    }
+    for (const r of itemRes.rows) {
+      const label = r.name_i18n?.vi || r.name_i18n?.en || r.id;
+      if (r.model_blob_sha256) pushUse(r.model_blob_sha256, { source: 'ITEM', id: r.id, name: label });
+      if (r.icon_blob_sha256) pushUse(r.icon_blob_sha256, { source: 'ITEM', id: r.id, name: `${label} (Icon)` });
+    }
+    for (const r of currencyRes.rows) {
+      const label = r.name_i18n?.vi || r.name_i18n?.en || r.id;
+      if (r.model_blob_sha256) pushUse(r.model_blob_sha256, { source: 'CURRENCY', id: r.id, name: label });
+      if (r.icon_blob_sha256) pushUse(r.icon_blob_sha256, { source: 'CURRENCY', id: r.id, name: `${label} (Icon)` });
+    }
+    for (const r of skinRes.rows) {
+      const label = r.name_i18n?.vi || r.name_i18n?.en || r.id;
+      if (r.model_blob_sha256) pushUse(r.model_blob_sha256, { source: 'CHARACTER_SKIN', id: r.id, name: label });
+      if (r.icon_blob_sha256) pushUse(r.icon_blob_sha256, { source: 'CHARACTER_SKIN', id: r.id, name: `${label} (Icon)` });
+    }
+    const cfgAudio = cfgRes.rows[0]?.config?.audio?.contexts;
+    if (cfgAudio && typeof cfgAudio === 'object') {
+      for (const [ctxKey, ctxObj] of Object.entries(cfgAudio)) {
+        const tracks = Array.isArray(ctxObj?.tracks) ? ctxObj.tracks : [];
+        for (const tr of tracks) {
+          if (tr?.blobSha256) {
+            pushUse(tr.blobSha256, {
+              source: 'AUDIO_BGM',
+              id: `${ctxKey}:${tr.id}`,
+              name: `BGM ${ctxKey}: ${tr.title?.vi || tr.id}`,
+            });
+          }
+        }
+      }
     }
     for (const [sha, list] of terrainMap.entries()) {
       for (const item of list) pushUse(sha, item);

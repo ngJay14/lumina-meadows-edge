@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
+import { useCharacterStore } from '../../store/useCharacterStore';
 import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemAssetStore';
 import { getWeaponDisplayName } from '../../data/perks';
 import {
@@ -92,6 +93,9 @@ export function ForgeModal() {
   const primaryCurrency = useItemAssetStore((s) => s.primaryCurrency);
   const shopItems = useItemAssetStore((s) => s.shopItems);
   const manaStones = useItemAssetStore((s) => s.manaStones);
+  const selectedCharacterId = useCharacterStore((s) => s.selectedCharacterId);
+  const allCharacterSkins = useCharacterStore((s) => s.skins);
+  const unlockedSkinIds = useCharacterStore((s) => s.unlockedSkinIds);
   const repairItems = useItemAssetStore((s) => s.repairItems);
   const enhanceStones = useItemAssetStore((s) => s.enhanceStones);
   const itemById = useItemAssetStore((s) => s.byId);
@@ -102,6 +106,8 @@ export function ForgeModal() {
     stationServices && stationServices.length > 0 ? stationServices : ['SHOP', 'EXCHANGE', 'FORGE'];
   const [activeTab, setActiveTab] = useState<StationServiceKind>(allowedServices[0]);
   const [selectedStoneId, setSelectedStoneId] = useState<string>('');
+  const [selectedShopItemId, setSelectedShopItemId] = useState<string | null>(null);
+  const [selectedForgeWeaponId, setSelectedForgeWeaponId] = useState<string | null>(null);
   const [forgeFeedback, setForgeFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
@@ -296,76 +302,207 @@ export function ForgeModal() {
           {/* Body Content */}
           <div className="flex-1 overflow-y-auto pr-1 space-y-2 min-h-[200px]">
             {activeTab === 'SHOP' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {shopItems.map((item) => {
-                  const canAfford = player.embers >= item.buyPrice;
-                  const ownedQty =
-                    item.itemType === 'CONSUMABLE_HP'
-                      ? player.potions
-                      : item.itemType === 'TORCH'
-                        ? player.torches
-                        : item.itemType === 'AMMO'
-                          ? player.arrows
-                          : item.itemType === 'TACTICAL'
-                            ? player.tacticalItems.filter((t) => t === (item.stats.tacticalKind || 'SMOKE_BOMB')).length
-                            : item.itemType === 'WEAPON'
-                              ? player.inventory.filter((w) => w.itemDefId === item.id).length
-                              : itemBag[item.id] ?? 0;
-                  const isFull =
-                    (item.itemType === 'TORCH' && player.torches >= player.maxTorches) ||
-                    (item.itemType === 'AMMO' && player.arrows >= player.maxArrows) ||
-                    (item.itemType === 'TACTICAL' && player.tacticalItems.length >= 2);
-                  return (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-stone-950/80 border border-stone-700/80"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => openInspectItem(item.id)}
-                        title={tr(language, 'Bấm để xem thông số & cốt truyện', 'Click to inspect stats & lore')}
-                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left group cursor-pointer"
+              <div className="space-y-3">
+                {/* Compact Icon-First Grid (zero inline paragraphs; click to select or inspect details) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                  {shopItems.map((item) => {
+                    const canAfford = player.embers >= item.buyPrice;
+                    const ownedQty =
+                      item.itemType === 'CONSUMABLE_HP'
+                        ? player.potions
+                        : item.itemType === 'TORCH'
+                          ? player.torches
+                          : item.itemType === 'AMMO'
+                            ? player.arrows
+                            : item.itemType === 'TACTICAL'
+                              ? player.tacticalItems.filter((t) => t === (item.stats.tacticalKind || 'SMOKE_BOMB')).length
+                              : item.itemType === 'WEAPON'
+                                ? player.inventory.filter((w) => w.itemDefId === item.id).length
+                                : itemBag[item.id] ?? 0;
+                    const isFull =
+                      (item.itemType === 'TORCH' && player.torches >= player.maxTorches) ||
+                      (item.itemType === 'AMMO' && player.arrows >= player.maxArrows) ||
+                      (item.itemType === 'TACTICAL' && player.tacticalItems.length >= 2);
+                    const isSelected = selectedShopItemId === item.id;
+                    const rarityColor = item.colorHex || RARITY_COLORS[item.rarity];
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => setSelectedShopItemId(isSelected ? null : item.id)}
+                        className={`relative flex flex-col items-center gap-1.5 p-2.5 rounded-xl border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-amber-950/45 border-amber-300 ring-1 ring-amber-400/60'
+                            : 'bg-stone-950/85 border-stone-700/80 hover:border-amber-500/60'
+                        }`}
                       >
+                        {ownedQty > 0 && (
+                          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.2 rounded-md bg-stone-900/95 border border-stone-700 text-[9px] font-mono font-bold text-amber-200">
+                            x{ownedQty}
+                          </span>
+                        )}
                         <div
-                          className="w-10 h-10 rounded-lg bg-stone-900 border flex items-center justify-center shrink-0 group-hover:scale-105 transition"
-                          style={{ borderColor: item.colorHex || RARITY_COLORS[item.rarity] }}
+                          className="w-12 h-12 rounded-xl bg-stone-900 border-2 flex items-center justify-center shadow-inner"
+                          style={{ borderColor: rarityColor }}
                         >
                           <ItemIcon item={item} />
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-stone-100 group-hover:text-amber-200 transition truncate flex items-center gap-1">
-                            <span className="truncate">{language === 'en' ? item.name.en : item.name.vi}</span>
-                            {ownedQty > 0 && (
-                              <span className="text-[10px] font-mono text-stone-400 shrink-0">
-                                (x{ownedQty})
-                              </span>
-                            )}
-                            <Info className="w-3 h-3 text-stone-500 group-hover:text-amber-300 shrink-0" />
+                        <div className="text-[11px] font-bold text-stone-100 text-center truncate w-full">
+                          {language === 'en' ? item.name.en : item.name.vi}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canAfford || isFull}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            buyStoreItem(item.id);
+                          }}
+                          className={`w-full py-1 px-2 rounded-lg text-[11px] font-bold border transition flex items-center justify-center ${
+                            canAfford && !isFull
+                              ? 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/80 text-amber-100 active:scale-95'
+                              : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {isFull ? tr(language, 'ĐẦY', 'FULL') : <CurrencyBadge amount={item.buyPrice} />}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Click-to-Inspect Footer for selected Shop Item */}
+                {(() => {
+                  const selItem = selectedShopItemId ? shopItems.find((i) => i.id === selectedShopItemId) : null;
+                  if (!selItem) {
+                    return (
+                      <div className="text-center text-[10px] text-stone-500">
+                        {tr(language, 'Bấm vào thẻ vật phẩm để xem nhanh & mở chi tiết.', 'Tap any item card to preview or inspect details.')}
+                      </div>
+                    );
+                  }
+                  const canAfford = player.embers >= selItem.buyPrice;
+                  return (
+                    <div className="p-2.5 rounded-xl bg-[#16100c] border border-amber-500/55 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-10 h-10 rounded-lg bg-stone-900 border flex items-center justify-center shrink-0"
+                          style={{ borderColor: selItem.colorHex || RARITY_COLORS[selItem.rarity] }}
+                        >
+                          <ItemIcon item={selItem} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-amber-100 truncate">
+                            {language === 'en' ? selItem.name.en : selItem.name.vi}
                           </div>
-                          <div className="text-[10px] text-stone-400 line-clamp-1">
-                            {language === 'en' ? item.description.en : item.description.vi}
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono text-stone-400">
+                            <span className="uppercase">{selItem.rarity}</span>
+                            {selItem.stats.damageBonus ? <span className="text-amber-300">+{selItem.stats.damageBonus} ATK</span> : null}
+                            {selItem.stats.healFlat ? <span className="text-emerald-300">+{selItem.stats.healFlat} HP</span> : selItem.stats.healPct ? <span className="text-emerald-300">+{Math.round(selItem.stats.healPct * 100)}% HP</span> : null}
                           </div>
                         </div>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canAfford || isFull}
-                        onClick={() => buyStoreItem(item.id)}
-                        className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
-                          canAfford && !isFull
-                            ? 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/80 text-amber-100 active:scale-95'
-                            : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
-                        }`}
-                      >
-                        {isFull ? (
-                          tr(language, 'ĐẦY', 'FULL')
-                        ) : (
-                          <CurrencyBadge amount={item.buyPrice} />
-                        )}
-                      </button>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openInspectItem(selItem.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Info className="w-3.5 h-3.5" />
+                          {tr(language, 'Chi tiết', 'Details')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() => buyStoreItem(selItem.id)}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                            canAfford
+                              ? 'bg-amber-500/25 hover:bg-amber-500/40 border-amber-400 text-amber-100 active:scale-95'
+                              : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {tr(language, 'Mua', 'Buy')}
+                        </button>
+                      </div>
                     </div>
                   );
-                })}
+                })()}
+
+                {/* Character Skins available in SHOP tab (compact icon grid) */}
+                {(() => {
+                  const charSkinsForShop = allCharacterSkins.filter(
+                    (sk) =>
+                      sk.characterId === selectedCharacterId &&
+                      sk.isEnabled &&
+                      !sk.isDefault &&
+                      (sk.acquisition.mode === 'SHOP' || sk.acquisition.mode === 'SHOP_AND_EXCHANGE') &&
+                      sk.acquisition.exchangeLocations.includes('SHOP')
+                  );
+                  if (charSkinsForShop.length === 0) return null;
+                  return (
+                    <div className="pt-2 border-t border-amber-500/25 space-y-2">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {tr(language, 'Trang Phục Nhân Vật (Skin)', 'Character Skins')}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {charSkinsForShop.map((sk) => {
+                          const owned = unlockedSkinIds.includes(sk.id);
+                          const canBuy = !owned && player.embers >= sk.acquisition.priceAmount;
+                          return (
+                            <div
+                              key={sk.id}
+                              className="flex flex-col justify-between gap-2 p-2.5 rounded-xl bg-stone-900/90 border border-amber-500/30"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-xs text-amber-100 truncate">
+                                  {language === 'en' ? sk.name.en : sk.name.vi}
+                                </div>
+                                <span className="text-[9px] font-mono uppercase text-amber-400">[{sk.rarity}]</span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={owned || !canBuy}
+                                onClick={async () => {
+                                  const res = await useCharacterStore.getState().acquireSkin({
+                                    skinId: sk.id,
+                                    method: 'SHOP',
+                                    location: 'SHOP',
+                                    saveMode: useGameStore.getState().mode === 'COOP' ? 'COOP' : 'SOLO',
+                                    profileId: localStorage.getItem('lumina_profile_id_v1') || localStorage.getItem('lumina_profile_id') || '',
+                                    clientGold: player.embers,
+                                    clientItemBag: player.itemBag ?? {},
+                                  });
+                                  if (res.ok) {
+                                    useGameStore.setState((st) => ({
+                                      player: {
+                                        ...st.player,
+                                        embers: typeof res.remainingGold === 'number' ? res.remainingGold : st.player.embers,
+                                      },
+                                    }));
+                                    setForgeFeedback({
+                                      ok: true,
+                                      msg: tr(language, `Đã mua skin ${sk.name.vi}!`, `Purchased skin ${sk.name.en}!`),
+                                    });
+                                  } else {
+                                    setForgeFeedback({ ok: false, msg: res.error || 'Error' });
+                                  }
+                                }}
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition flex items-center justify-center ${
+                                  owned
+                                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 cursor-default'
+                                    : canBuy
+                                      ? 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/80 text-amber-100'
+                                      : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                                }`}
+                              >
+                                {owned ? tr(language, 'ĐÃ CÓ', 'OWNED') : <CurrencyBadge amount={sk.acquisition.priceAmount} />}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -460,6 +597,95 @@ export function ForgeModal() {
                     })}
                   </div>
                 )}
+
+                {/* Character Skins available via Barter Exchange (filtered strictly to the currently selected character) */}
+                {(() => {
+                  const charSkinsForEx = allCharacterSkins.filter(
+                    (sk) =>
+                      sk.characterId === selectedCharacterId &&
+                      sk.isEnabled &&
+                      !sk.isDefault &&
+                      (sk.acquisition.mode === 'EXCHANGE' || sk.acquisition.mode === 'SHOP_AND_EXCHANGE') &&
+                      sk.acquisition.exchangeCosts.length > 0 &&
+                      sk.acquisition.exchangeLocations.includes('EXCHANGE')
+                  );
+                  if (charSkinsForEx.length === 0) return null;
+                  return (
+                    <div className="pt-2 mt-2 border-t border-purple-500/30 space-y-2">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                        {tr(language, 'Đổi Trang Phục Nhân Vật (Skin)', 'Barter Character Skins')}
+                      </div>
+                      {charSkinsForEx.map((sk) => {
+                        const owned = unlockedSkinIds.includes(sk.id);
+                        const hasAllItems = sk.acquisition.exchangeCosts.every(
+                          (c) => (itemBag[c.itemId] ?? 0) >= c.qty
+                        );
+                        return (
+                          <div
+                            key={sk.id}
+                            className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-stone-900/90 border border-purple-500/35"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-bold text-xs text-purple-100 truncate">
+                                {language === 'en' ? sk.name.en : sk.name.vi}{' '}
+                                <span className="text-[10px] font-mono text-amber-300">[{sk.rarity}]</span>
+                              </div>
+                              <div className="text-[10px] text-stone-400">
+                                {sk.acquisition.exchangeCosts
+                                  .map((c) => {
+                                    const it = itemById[c.itemId];
+                                    const nm = it ? (language === 'en' ? it.name.en : it.name.vi) : c.itemId;
+                                    const have = itemBag[c.itemId] ?? 0;
+                                    return `${nm}: ${have}/${c.qty}`;
+                                  })
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={owned || !hasAllItems}
+                              onClick={async () => {
+                                const res = await useCharacterStore.getState().acquireSkin({
+                                  skinId: sk.id,
+                                  method: 'EXCHANGE',
+                                  location: 'EXCHANGE',
+                                  saveMode: useGameStore.getState().mode === 'COOP' ? 'COOP' : 'SOLO',
+                                  profileId: localStorage.getItem('lumina_profile_id_v1') || localStorage.getItem('lumina_profile_id') || '',
+                                  clientGold: player.embers,
+                                  clientItemBag: itemBag,
+                                });
+                                if (res.ok) {
+                                  useGameStore.setState((st) => ({
+                                    player: {
+                                      ...st.player,
+                                      itemBag: res.itemBag ? res.itemBag : st.player.itemBag,
+                                    },
+                                  }));
+                                  setForgeFeedback({
+                                    ok: true,
+                                    msg: tr(language, `Đã đổi thành công skin ${sk.name.vi}!`, `Exchanged skin ${sk.name.en}!`),
+                                  });
+                                } else {
+                                  setForgeFeedback({ ok: false, msg: res.error || 'Error' });
+                                }
+                              }}
+                              className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                                owned
+                                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 cursor-default'
+                                  : hasAllItems
+                                    ? 'bg-purple-500/25 hover:bg-purple-500/40 border-purple-400 text-purple-100'
+                                    : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                              }`}
+                            >
+                              {owned ? tr(language, 'ĐÃ CÓ', 'OWNED') : tr(language, 'ĐỔI SKIN', 'EXCHANGE')}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -549,7 +775,10 @@ export function ForgeModal() {
                     {tr(language, 'Bạn chưa có vũ khí nào để cường hóa.', 'You have no weapons to enhance.')}
                   </div>
                 ) : (
-                  forgeWeapons.map(({ weapon: w, badge }) => {
+                  (() => {
+                    const activeEntry =
+                      forgeWeapons.find((e) => e.weapon.id === selectedForgeWeaponId) || forgeWeapons[0];
+                    const { weapon: w, badge } = activeEntry;
                     const lv = Math.max(0, Math.round(w.upgradeLevel ?? 0));
                     const maxed = lv >= forgeCfg.maxLevel;
                     const nextLv = lv + 1;
@@ -574,154 +803,144 @@ export function ForgeModal() {
                     const rarityColor = RARITY_COLORS[w.rarity] || '#f59e0b';
 
                     return (
-                      <div
-                        key={w.id}
-                        className="p-3 rounded-xl bg-stone-950/80 border border-stone-700/80 space-y-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-bold truncate" style={{ color: rarityColor }}>
-                                {getWeaponDisplayName(w, language)} (+{lv}/{forgeCfg.maxLevel})
+                      <div className="space-y-2.5">
+                        {/* Step 1: Compact Icon Weapon Picker */}
+                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                          {forgeWeapons.map((entry) => {
+                            const ew = entry.weapon;
+                            const eLv = Math.max(0, Math.round(ew.upgradeLevel ?? 0));
+                            const isPicked = ew.id === w.id;
+                            const eColor = RARITY_COLORS[ew.rarity] || '#f59e0b';
+                            const eDef = resolveItemDefForWeapon(ew, itemById);
+                            return (
+                              <button
+                                key={ew.id}
+                                type="button"
+                                onClick={() => setSelectedForgeWeaponId(ew.id)}
+                                className={`relative flex flex-col items-center gap-1 p-2 rounded-xl border transition ${
+                                  isPicked
+                                    ? 'bg-orange-950/55 border-amber-300 ring-1 ring-amber-400/70'
+                                    : 'bg-stone-950/80 border-stone-700/80 hover:border-amber-500/50'
+                                }`}
+                              >
+                                <span className="absolute top-1 right-1 px-1 rounded bg-stone-900 text-[9px] font-mono font-bold text-amber-300">
+                                  +{eLv}
+                                </span>
+                                <div
+                                  className="w-9 h-9 rounded-lg bg-stone-900 border flex items-center justify-center"
+                                  style={{ borderColor: eColor }}
+                                >
+                                  {eDef ? <ItemIcon item={eDef} /> : <Flame className="w-4 h-4" style={{ color: eColor }} />}
+                                </div>
+                                <span className="text-[10px] font-bold text-stone-200 truncate w-full text-center">
+                                  {getWeaponDisplayName(ew, language)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Step 2: Focused Anvil Card for ONLY the selected weapon */}
+                        <div className="p-3 rounded-xl bg-[#16100c] border border-amber-500/45 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-sm font-display font-bold truncate" style={{ color: rarityColor }}>
+                                {getWeaponDisplayName(w, language)}
                               </span>
-                              <span className="px-1.5 py-0.2 rounded bg-stone-800 border border-stone-600 text-[9px] font-bold text-stone-300">
+                              <span className="px-1.5 py-0.5 rounded bg-stone-900 border border-stone-700 text-[10px] font-mono font-bold text-amber-300">
+                                +{lv}{!maxed ? ` → +${nextLv}` : ' MAX'}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-stone-800 text-[9px] font-bold text-stone-300">
                                 {badge}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const def = resolveItemDefForWeapon(w, itemById);
-                                  openInspectItem(def?.id ?? w.itemDefId ?? w.id, w);
-                                }}
-                                title={tr(language, 'Xem chi tiết & cốt truyện', 'Inspect stats & lore')}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-[10px] font-bold text-amber-200 shrink-0"
-                              >
-                                <BookOpen className="w-3 h-3" />
-                                {tr(language, 'Đọc', 'Lore')}
-                              </button>
                             </div>
-                            <div className="text-[10px] text-stone-300 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono">
-                              <span>
-                                ATK: <b className="text-amber-300">+{w.damageBonus}</b>
-                                {!maxed && (
-                                  <span className="text-emerald-300"> → +{w.damageBonus + delta.atkDelta}</span>
-                                )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const def = resolveItemDefForWeapon(w, itemById);
+                                openInspectItem(def?.id ?? w.itemDefId ?? w.id, w);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-[10px] font-bold text-amber-200 shrink-0"
+                            >
+                              <BookOpen className="w-3 h-3" />
+                              {tr(language, 'Chi tiết', 'Details')}
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                            <span className="px-2 py-0.5 rounded bg-stone-900 border border-stone-800 text-amber-300">
+                              ATK +{w.damageBonus}{!maxed ? ` → +${w.damageBonus + delta.atkDelta}` : ''}
+                            </span>
+                            {!maxed && (
+                              <span
+                                className={`px-2 py-0.5 rounded bg-stone-900 border border-stone-800 font-bold ${
+                                  successRatePct >= 100
+                                    ? 'text-emerald-300'
+                                    : successRatePct >= 75
+                                      ? 'text-amber-300'
+                                      : 'text-rose-300'
+                                }`}
+                              >
+                                {successRatePct}%
                               </span>
-                              <span>
-                                Crit: <b className="text-yellow-300">{Math.round(w.critChanceBonus * 100)}%</b>
-                                {!maxed && delta.critDelta > 0 && (
-                                  <span className="text-emerald-300">
-                                    {' '}
-                                    → {Math.round((w.critChanceBonus + delta.critDelta) * 100)}%
-                                  </span>
-                                )}
+                            )}
+                            {w.hasDurability !== false && (
+                              <span className="px-2 py-0.5 rounded bg-stone-900 border border-stone-800 text-stone-300">
+                                {tr(language, 'Bền', 'DUR')} {curDur}/{maxDur}
                               </span>
-                              {w.hasDurability !== false && (
-                                <span>
-                                  {tr(language, 'Bền', 'DUR')}: {curDur}/{maxDur}
-                                  {!maxed && delta.durDelta > 0 && (
-                                    <span className="text-emerald-300"> (+{delta.durDelta})</span>
-                                  )}
+                            )}
+                            {exceedsStoneCap && (
+                              <span className="text-rose-400 text-[10px] font-bold">
+                                {tr(language, `Đá tối đa +${stoneMaxTarget}`, `Max +${stoneMaxTarget}`)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-800">
+                            <div className="flex items-center gap-2 text-[11px]">
+                              {!maxed && <CurrencyBadge amount={emberCost} />}
+                              {!maxed && stoneCost > 0 && activeStone && (
+                                <span className={`font-mono font-bold ${canAffordStones ? 'text-orange-300' : 'text-rose-400'}`}>
+                                  🔥 ×{stoneCost}
                                 </span>
                               )}
                             </div>
-                            {!maxed && (
-                              <div className="text-[10px] mt-1 flex flex-wrap items-center gap-2">
-                                <span
-                                  className={`font-bold ${
-                                    successRatePct >= 100
-                                      ? 'text-emerald-300'
-                                      : successRatePct >= 75
-                                        ? 'text-amber-300'
-                                        : 'text-rose-300'
-                                  }`}
-                                >
-                                  {tr(language, 'Tỉ lệ:', 'Chance:')} {successRatePct}%
-                                </span>
-                                {stoneCost > 0 && activeStone && (
-                                  <span className={canAffordStones ? 'text-orange-200' : 'text-rose-300'}>
-                                    {tr(language, 'Cần:', 'Need:')} {stoneCost}×{' '}
-                                    {language === 'en' ? activeStone.name.en : activeStone.name.vi}
-                                  </span>
-                                )}
-                                {exceedsStoneCap && (
-                                  <span className="text-rose-400 font-bold">
-                                    {tr(
-                                      language,
-                                      `(Đá chỉ hỗ trợ tối đa +${stoneMaxTarget})`,
-                                      `(Stone max target +${stoneMaxTarget})`
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                            <button
+                              type="button"
+                              disabled={!canUpgrade}
+                              onClick={() => {
+                                const res = upgradeWeaponById(w.id, activeStone?.id);
+                                if (!res.ok) return;
+                                setForgeFeedback(
+                                  res.succeeded
+                                    ? {
+                                        ok: true,
+                                        msg: tr(language, `✨ Lên +${nextLv} thành công!`, `✨ Enhanced to +${nextLv}!`),
+                                      }
+                                    : {
+                                        ok: false,
+                                        msg: res.downgraded
+                                          ? tr(language, `💥 Thất bại! Giảm xuống +${Math.max(0, lv - 1)}.`, `💥 Failed! Dropped to +${Math.max(0, lv - 1)}.`)
+                                          : tr(language, `💥 Thất bại! Giữ nguyên +${lv}.`, `💥 Failed! Kept +${lv}.`),
+                                      }
+                                );
+                              }}
+                              className={`px-4 py-1.5 rounded-lg text-xs font-extrabold border transition shrink-0 ${
+                                canUpgrade
+                                  ? 'bg-orange-500/25 hover:bg-orange-500/40 border-orange-400 text-orange-100 active:scale-95'
+                                  : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
+                              }`}
+                            >
+                              {maxed ? tr(language, 'TỐI ĐA', 'MAX') : tr(language, `Cường Hóa +${nextLv}`, `Enhance +${nextLv}`)}
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            disabled={!canUpgrade}
-                            onClick={() => {
-                              const res = upgradeWeaponById(w.id, activeStone?.id);
-                              if (!res.ok) return;
-                              setForgeFeedback(
-                                res.succeeded
-                                  ? {
-                                      ok: true,
-                                      msg: tr(
-                                        language,
-                                        `✨ Cường hóa thành công ${w.name} lên +${nextLv}!`,
-                                        `✨ Successfully enhanced ${w.name} to +${nextLv}!`
-                                      ),
-                                    }
-                                  : {
-                                      ok: false,
-                                      msg: res.downgraded
-                                        ? tr(
-                                            language,
-                                            `💥 Cường hóa thất bại! Đã tiêu tốn Quang Thạch & Đá, vũ khí giảm xuống +${Math.max(0, lv - 1)}.`,
-                                            `💥 Enhancement failed! Shards & Stones consumed, weapon dropped to +${Math.max(0, lv - 1)}.`
-                                          )
-                                        : tr(
-                                            language,
-                                            `💥 Cường hóa thất bại! Đã tiêu tốn Quang Thạch & Đá Cường Hóa (giữ nguyên +${lv}).`,
-                                            `💥 Enhancement failed! Lumina Shards & Enhancement Stones consumed (kept +${lv}).`
-                                          ),
-                                    }
-                              );
-                            }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition shrink-0 ${
-                              canUpgrade
-                                ? 'bg-orange-500/25 hover:bg-orange-500/40 border-orange-400 text-orange-100 active:scale-95'
-                                : 'bg-stone-900 border-stone-700 text-stone-500 cursor-not-allowed'
-                            }`}
-                          >
-                            {maxed ? (
-                              tr(language, 'TỐI ĐA', 'MAX')
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span>+{nextLv}</span>
-                                <CurrencyBadge amount={emberCost} />
-                                {stoneCost > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-orange-300">
-                                    <Flame className="w-3 h-3" />
-                                    {stoneCost}
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                          </button>
-                        </div>
 
-                        {needsRepair && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-stone-800">
-                            <span className="text-[10px] text-emerald-300 font-semibold">
-                              {tr(language, 'Sửa nhanh:', 'Quick Repair:')}
-                            </span>
-                            {ownedRepairItems.length === 0 ? (
-                              <span className="text-[10px] text-stone-500">
-                                {tr(language, 'Cần Đá Mài Cổ / Bột Quang Thạch (mua ở Cửa Hàng)', 'Need Repair Item from Shop')}
+                          {needsRepair && ownedRepairItems.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-stone-800">
+                              <span className="text-[10px] text-emerald-300 font-semibold">
+                                {tr(language, 'Sửa nhanh:', 'Repair:')}
                               </span>
-                            ) : (
-                              ownedRepairItems.map((r) => (
+                              {ownedRepairItems.map((r) => (
                                 <button
                                   key={r.id}
                                   type="button"
@@ -730,13 +949,13 @@ export function ForgeModal() {
                                 >
                                   {language === 'en' ? r.name.en : r.name.vi} (x{itemBag[r.id]})
                                 </button>
-                              ))
-                            )}
-                          </div>
-                        )}
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     );
-                  })
+                  })()
                 )}
               </div>
             )}

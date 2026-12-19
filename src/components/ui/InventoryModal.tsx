@@ -28,8 +28,6 @@ import { getLiveGameConfig } from '../../data/gameConfig';
 import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemAssetStore';
 import { RARITY_COLORS } from '../../data/weapons';
 import {
-  getScaledWeaponArtCooldownMs,
-  getWeaponArtForWeapon,
   getWeaponDisplayName,
   PERK_CATALOG,
 } from '../../data/perks';
@@ -39,7 +37,6 @@ import {
   RARITY_LABELS_I18N,
   TACTICAL_TEXT_I18N,
   tr,
-  WEAPON_ART_TEXT_I18N,
 } from '../../i18n/translations';
 import { useMobileEnv } from '../../utils/mobile';
 
@@ -60,8 +57,6 @@ type InventorySelection =
 export function InventoryModal() {
   const { isCompactLandscape } = useMobileEnv();
   const inventoryOpen = useGameStore((s) => s.inventoryOpen);
-  const mode = useGameStore((s) => s.mode);
-  const roomPlayers = useGameStore((s) => s.roomPlayers);
   const player = useGameStore((s) => s.player);
   const language = useGameStore((s) => s.language);
   const toggleInventory = useGameStore((s) => s.toggleInventory);
@@ -98,13 +93,6 @@ export function InventoryModal() {
   );
 
   if (!inventoryOpen) return null;
-
-  const activePlayerCount =
-    mode === 'PVP'
-      ? Math.max(1, roomPlayers.filter((p) => p.alive !== false).length || roomPlayers.length || 1)
-      : mode === 'COOP'
-      ? Math.max(1, roomPlayers.length || 1)
-      : 1;
 
   const isEquipped = (w: WeaponData) =>
     w.id === player.equippedMelee.id || w.id === player.equippedBow.id;
@@ -291,87 +279,78 @@ export function InventoryModal() {
                 ))}
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-1.5">
-                {/* Currencies in Codex */}
-                {(codexFilter === 'ALL' || codexFilter === 'CURRENCIES') &&
-                  currencies.map((cur) => (
-                    <button
-                      key={cur.id}
-                      type="button"
-                      onClick={() => openInspectCurrency(cur.id)}
-                      className="w-full flex items-center justify-between gap-2.5 p-2 rounded-xl bg-[#16100c]/95 hover:bg-[#231912] border border-amber-500/45 text-left transition active:scale-[0.99]"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
+              {/* Icon-First Codex Grid (click any card to inspect full details & lore) */}
+              <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                  {(codexFilter === 'ALL' || codexFilter === 'CURRENCIES') &&
+                    currencies.map((cur) => (
+                      <button
+                        key={cur.id}
+                        type="button"
+                        onClick={() => openInspectCurrency(cur.id)}
+                        className="flex flex-col items-center gap-1.5 p-2 rounded-xl bg-[#16100c]/95 hover:bg-[#231912] border border-amber-500/45 hover:border-amber-300 transition active:scale-95"
+                      >
                         <div
-                          className="w-10 h-10 rounded-lg bg-stone-950 border flex items-center justify-center shrink-0"
+                          className="w-11 h-11 rounded-lg bg-stone-950 border flex items-center justify-center"
                           style={{ borderColor: cur.colorHex || '#facc15' }}
                         >
                           {cur.iconUrl ? (
-                            <img src={cur.iconUrl} alt="" className="w-7 h-7 object-contain" />
+                            <img src={cur.iconUrl} alt="" className="w-8 h-8 object-contain" />
                           ) : (
                             <Coins className="w-5 h-5" style={{ color: cur.colorHex || '#facc15' }} />
                           )}
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-bold truncate" style={{ color: cur.colorHex || '#facc15' }}>
-                              {language === 'en' ? cur.name.en : cur.name.vi}
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-400/40 text-[9px] font-bold text-amber-200">
-                              {tr(language, 'Tiền tệ', 'Currency')}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-stone-400 line-clamp-1">
-                            {language === 'en' ? cur.description.en : cur.description.vi}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-900 border border-stone-700 text-[10px] font-bold text-amber-200 shrink-0">
-                        <BookOpen className="w-3 h-3" />
-                        {tr(language, 'Đọc', 'Read')}
-                      </span>
-                    </button>
-                  ))}
+                        <span
+                          className="text-[10px] font-bold text-center truncate w-full"
+                          style={{ color: cur.colorHex || '#facc15' }}
+                        >
+                          {language === 'en' ? cur.name.en : cur.name.vi}
+                        </span>
+                      </button>
+                    ))}
 
-                {/* Items / Weapons / Mana Stones in Codex */}
-                {allItems
-                  .filter((it) => {
-                    if (codexFilter === 'CURRENCIES') return false;
-                    if (codexFilter === 'WEAPONS') return it.itemType === 'WEAPON';
-                    if (codexFilter === 'MANA_STONES') return it.itemType === 'MANA_STONE';
-                    if (codexFilter === 'ITEMS') return it.itemType !== 'WEAPON' && it.itemType !== 'MANA_STONE';
-                    return true;
-                  })
-                  .map((it) => {
-                    const color = it.colorHex || RARITY_COLORS[it.rarity] || '#f59e0b';
-                    const ownedQty =
-                      it.itemType === 'CONSUMABLE_HP'
-                        ? player.potions
-                        : it.itemType === 'TORCH'
-                          ? player.torches
-                          : it.itemType === 'AMMO'
-                            ? player.arrows
-                            : it.itemType === 'TACTICAL'
-                              ? player.tacticalItems.filter((t) => t === (it.stats.tacticalKind || 'SMOKE_BOMB')).length
-                              : it.itemType === 'WEAPON'
-                                ? player.inventory.filter(
-                                    (w) => w.itemDefId === it.id || w.id.toLowerCase().startsWith(it.id.toLowerCase())
-                                  ).length
-                                : itemBag[it.id] ?? 0;
-                    return (
-                      <button
-                        key={it.id}
-                        type="button"
-                        onClick={() => openInspectItem(it.id)}
-                        className="w-full flex items-center justify-between gap-2.5 p-2 rounded-xl bg-[#16100c]/95 hover:bg-[#231912] border border-stone-700/80 hover:border-amber-500/60 text-left transition active:scale-[0.99]"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
+                  {allItems
+                    .filter((it) => {
+                      if (codexFilter === 'CURRENCIES') return false;
+                      if (codexFilter === 'WEAPONS') return it.itemType === 'WEAPON';
+                      if (codexFilter === 'MANA_STONES') return it.itemType === 'MANA_STONE';
+                      if (codexFilter === 'ITEMS') return it.itemType !== 'WEAPON' && it.itemType !== 'MANA_STONE';
+                      return true;
+                    })
+                    .map((it) => {
+                      const color = it.colorHex || RARITY_COLORS[it.rarity] || '#f59e0b';
+                      const ownedQty =
+                        it.itemType === 'CONSUMABLE_HP'
+                          ? player.potions
+                          : it.itemType === 'TORCH'
+                            ? player.torches
+                            : it.itemType === 'AMMO'
+                              ? player.arrows
+                              : it.itemType === 'TACTICAL'
+                                ? player.tacticalItems.filter((t) => t === (it.stats.tacticalKind || 'SMOKE_BOMB')).length
+                                : it.itemType === 'WEAPON'
+                                  ? player.inventory.filter(
+                                      (w) => w.itemDefId === it.id || w.id.toLowerCase().startsWith(it.id.toLowerCase())
+                                    ).length
+                                  : itemBag[it.id] ?? 0;
+                      return (
+                        <button
+                          key={it.id}
+                          type="button"
+                          onClick={() => openInspectItem(it.id)}
+                          className="relative flex flex-col items-center gap-1.5 p-2 rounded-xl bg-[#16100c]/95 hover:bg-[#231912] border border-stone-700/80 hover:border-amber-400/75 transition active:scale-95"
+                        >
+                          {ownedQty > 0 && (
+                            <span className="absolute top-1 right-1 px-1 rounded bg-emerald-500/25 border border-emerald-400/45 text-[8px] font-mono font-bold text-emerald-200">
+                              x{ownedQty}
+                            </span>
+                          )}
                           <div
-                            className="w-10 h-10 rounded-lg bg-stone-950 border flex items-center justify-center shrink-0"
+                            className="w-11 h-11 rounded-lg bg-stone-950 border flex items-center justify-center"
                             style={{ borderColor: color }}
                           >
                             {it.iconUrl ? (
-                              <img src={it.iconUrl} alt="" className="w-7 h-7 object-contain" />
+                              <img src={it.iconUrl} alt="" className="w-8 h-8 object-contain" />
                             ) : it.itemType === 'WEAPON' ? (
                               <Sword className="w-5 h-5" style={{ color }} />
                             ) : it.itemType === 'MANA_STONE' ? (
@@ -380,34 +359,16 @@ export function InventoryModal() {
                               <Sparkles className="w-5 h-5" style={{ color }} />
                             )}
                           </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-bold truncate" style={{ color: RARITY_COLORS[it.rarity] }}>
-                                {language === 'en' ? it.name.en : it.name.vi}
-                              </span>
-                              {it.itemType === 'MANA_STONE' && (
-                                <span className="px-1.5 py-0.2 rounded bg-purple-900/50 text-[9px] font-mono text-purple-200">
-                                  T{it.stats.tier ?? 1}
-                                </span>
-                              )}
-                              {ownedQty > 0 && (
-                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono font-bold text-emerald-200">
-                                  x{ownedQty}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-stone-400 line-clamp-1">
-                              {language === 'en' ? it.description.en : it.description.vi}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-900 border border-stone-700 text-[10px] font-bold text-amber-200 shrink-0">
-                          <BookOpen className="w-3 h-3" />
-                          {tr(language, 'Đọc', 'Read')}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span
+                            className="text-[10px] font-bold text-center truncate w-full"
+                            style={{ color: RARITY_COLORS[it.rarity] }}
+                          >
+                            {language === 'en' ? it.name.en : it.name.vi}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
               </div>
             </div>
           ) : (
@@ -629,12 +590,6 @@ export function InventoryModal() {
                 const equipped = isEquipped(selectedWeapon);
                 const color = RARITY_COLORS[selectedWeapon.rarity];
                 const diff = getAtkDiff(selectedWeapon);
-                const art = getWeaponArtForWeapon(selectedWeapon);
-                const artCdSec = art
-                  ? (
-                      getScaledWeaponArtCooldownMs(art.cooldownMs, mode, activePlayerCount) / 1000
-                    ).toFixed(1)
-                  : null;
                 return (
                   <div className="rounded-xl bg-[#16100c]/95 border border-[#7c5a3a]/85 p-2.5 flex items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -674,29 +629,6 @@ export function InventoryModal() {
                           </span>
                         )}
                       </div>
-                      {!selectedWeapon.isUnarmed &&
-                        selectedWeapon.hasDurability !== false &&
-                        (selectedWeapon.currentDurability ?? selectedWeapon.maxDurability ?? 60) <
-                          (selectedWeapon.maxDurability ?? 60) && (
-                          <div className="mt-1 text-[10px] text-amber-300/90 font-semibold flex items-center gap-1">
-                            <Wrench className="w-3 h-3 shrink-0" />
-                            <span>
-                              {tr(
-                                language,
-                                'Mang đến Bàn Rèn / Trạm Sửa Độ Bền để sửa vũ khí này.',
-                                'Visit a Forge / Repair Station to repair this weapon.'
-                              )}
-                            </span>
-                          </div>
-                        )}
-                      {art && (
-                        <div className="text-[10px] text-amber-100/80 mt-0.5 truncate">
-                          <span className="font-bold" style={{ color: art.colorHex }}>
-                            [R] {WEAPON_ART_TEXT_I18N[language][art.kind].name} ({artCdSec}s):
-                          </span>{' '}
-                          {WEAPON_ART_TEXT_I18N[language][art.kind].desc}
-                        </div>
-                      )}
                     </div>
                     <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 shrink-0">
                       <button
@@ -746,20 +678,15 @@ export function InventoryModal() {
             ) : selectedBagItem && selectedBagItem.def ? (
               <div className="rounded-xl bg-[#16100c]/95 border border-cyan-500/60 p-2.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-display font-bold text-xs sm:text-sm" style={{ color: selectedBagItem.def.colorHex || '#38bdf8' }}>
+                  <div className="font-display font-bold text-xs sm:text-sm truncate" style={{ color: selectedBagItem.def.colorHex || '#38bdf8' }}>
                     {language === 'en' ? selectedBagItem.def.name.en : selectedBagItem.def.name.vi} (x{selectedBagItem.qty})
                   </div>
-                  <div className="text-[10px] sm:text-[11px] text-amber-100/75">
-                    {language === 'en' ? selectedBagItem.def.description.en : selectedBagItem.def.description.vi}
+                  <div className="flex items-center gap-2 text-[10px] font-mono text-stone-400 mt-0.5">
+                    <span className="uppercase">{selectedBagItem.def.rarity}</span>
                     {selectedBagItem.def.itemType === 'MANA_STONE' && (
-                      <span className="ml-1 text-amber-300 font-semibold">
-                        ({tr(language, 'Đổi tại Cửa Hàng:', 'Shop Exchange:')} {selectedBagItem.def.stats.exchangeValue ?? selectedBagItem.def.sellPrice ?? 10}{' '}
-                        {language === 'en' ? primaryCurrency.name.en : primaryCurrency.name.vi})
-                      </span>
-                    )}
-                    {selectedBagItem.def.itemType === 'REPAIR_ITEM' && (
-                      <span className="ml-1 text-emerald-300 font-semibold">
-                        ({tr(language, 'Sử dụng tại Bàn Rèn / Trạm Sửa Độ Bền', 'Use at a Forge / Repair Station')})
+                      <span className="text-amber-300 font-semibold">
+                        = {selectedBagItem.def.stats.exchangeValue ?? selectedBagItem.def.sellPrice ?? 10}{' '}
+                        {language === 'en' ? primaryCurrency.name.en : primaryCurrency.name.vi}
                       </span>
                     )}
                   </div>

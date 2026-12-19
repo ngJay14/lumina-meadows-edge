@@ -220,7 +220,16 @@ export interface BossEntity {
 export interface ProjectileEntity {
   id: string;
   owner: 'PLAYER' | 'ENEMY' | 'BOSS';
-  kind: 'ARROW' | 'WISP_BOLT' | 'BOULDER' | 'BLIGHT_ORB' | 'MUD_GLOB' | 'RADIANT_WAVE' | 'STARLIGHT_ARROW';
+  kind:
+    | 'ARROW'
+    | 'WISP_BOLT'
+    | 'BOULDER'
+    | 'BLIGHT_ORB'
+    | 'MUD_GLOB'
+    | 'RADIANT_WAVE'
+    | 'STARLIGHT_ARROW'
+    | 'SHURIKEN'
+    | 'ARCANE_BOLT';
   position: [number, number, number];
   velocity: [number, number, number];
   damage: number;
@@ -239,6 +248,8 @@ export interface ProjectileEntity {
   pierceTargets?: boolean;
   /** Damage multiplier for weapon-art projectiles (e.g. 1.7x Radiant Wave, 0.85x Starlight Volley) */
   damageMultiplier?: number;
+  /** When true, projectile still simulates movement/damage/collision but renders zero default 3D mesh or impact ring VFX */
+  hideVisual?: boolean;
 }
 
 export interface ForgeAltarPlacement {

@@ -11,6 +11,7 @@ import {
   HeartPulse,
   Leaf,
   Loader2,
+  Lock,
   LogOut,
   Map as MapIcon,
   MessageCircle,
@@ -30,6 +31,8 @@ import {
   Users,
 } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
+import { getLiveGameConfig, subscribeGameConfig, type GameModesConfig } from '../../data/gameConfig';
+import { getActiveCharacterDef, getActiveSkinDef, useCharacterStore } from '../../store/useCharacterStore';
 import { gameRefs } from '../../store/gameRefs';
 import { CLOAK_PRESETS, multiplayerClient } from '../../net/multiplayerClient';
 import {
@@ -386,6 +389,26 @@ export function Overlays() {
   const [savedSolo, setSavedSolo] = useState<OpenWorldSaveData | null>(null);
   const [savedCoop, setSavedCoop] = useState<OpenWorldSaveData | null>(null);
   const [loadingSave, setLoadingSave] = useState(false);
+  const [gameModes, setGameModes] = useState<GameModesConfig>(() => getLiveGameConfig().gameModes);
+
+  useEffect(() => {
+    const unsub = subscribeGameConfig((cfg) => {
+      setGameModes(cfg.gameModes);
+    });
+    return unsub;
+  }, []);
+
+  // Auto-switch away from a locked tab if Admin disables it live
+  useEffect(() => {
+    const isLocked =
+      (tab === 'SOLO' && !gameModes.soloEnabled) ||
+      (tab === 'COOP' && !gameModes.coopEnabled) ||
+      (tab === 'PVP' && !gameModes.pvpEnabled);
+    if (!isLocked) return;
+    if (gameModes.soloEnabled) setTab('SOLO');
+    else if (gameModes.coopEnabled) setTab('COOP');
+    else if (gameModes.pvpEnabled) setTab('PVP');
+  }, [tab, gameModes.soloEnabled, gameModes.coopEnabled, gameModes.pvpEnabled]);
 
   // Fetch registered user's separate Solo & Co-op Open World saves when on Title Screen
   useEffect(() => {
@@ -413,13 +436,17 @@ export function Overlays() {
   useEffect(() => {
     let active = true;
     const unsub = subscribeAuthUser((u) => {
-      if (active) setAuthUser(u);
+      if (active) {
+        setAuthUser(u);
+        void useCharacterStore.getState().loadCatalogAndProfile(u?.profileId);
+      }
     });
     void fetchAuthMe().then(async ({ authenticated, user }) => {
       if (!active) return;
       if (authenticated && user) {
         setAuthUser(user);
         setPlayerProfile(user.displayName, user.cloakColor);
+        void useCharacterStore.getState().loadCatalogAndProfile(user.profileId);
         if (user.language === 'en' || user.language === 'vi') {
           setLanguage(user.language);
         }
@@ -428,6 +455,7 @@ export function Overlays() {
       const guest = await fetchMyProfile();
       if (active && guest.profile) {
         setPlayerProfile(guest.profile.displayName, guest.profile.cloakColor);
+        void useCharacterStore.getState().loadCatalogAndProfile(guest.profile.profileId);
       }
     });
     return () => {
@@ -867,18 +895,35 @@ export function Overlays() {
                 </button>
                 <button
                   type="button"
+                  disabled={!gameModes.tutorialEnabled}
                   onClick={() => {
+                    if (!gameModes.tutorialEnabled) return;
                     if (detectTouchDevice()) {
                       void requestFullscreenLandscape();
                     }
                     if (roomCode) multiplayerClient.leaveRoom();
                     startTutorial();
                   }}
-                  className="relative px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600/90 to-teal-600/90 hover:brightness-110 border border-emerald-300/70 text-emerald-50 text-[10px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md active:scale-95 transition"
+                  title={
+                    !gameModes.tutorialEnabled
+                      ? language === 'en'
+                        ? gameModes.lockReasonEn
+                        : gameModes.lockReasonVi
+                      : undefined
+                  }
+                  className={`relative px-3 py-1.5 rounded-xl border text-[10px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md transition ${
+                    gameModes.tutorialEnabled
+                      ? 'bg-gradient-to-r from-emerald-600/90 to-teal-600/90 hover:brightness-110 border-emerald-300/70 text-emerald-50 active:scale-95'
+                      : 'bg-stone-900/80 border-stone-600/60 text-stone-400 cursor-not-allowed opacity-70'
+                  }`}
                 >
-                  <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                  {gameModes.tutorialEnabled ? (
+                    <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                  )}
                   <span>{tr(language, 'Hướng dẫn Tân thủ', 'Newbie Tutorial')}</span>
-                  {!tutorialCompleted && (
+                  {gameModes.tutorialEnabled && !tutorialCompleted && (
                     <span className="px-1.5 py-0.2 rounded-full bg-amber-300 text-stone-950 text-[9px] font-black uppercase animate-pulse">
                       {tr(language, 'Mới', 'New')}
                     </span>
@@ -947,57 +992,129 @@ export function Overlays() {
               </div>
             )}
 
-            {/* 3 Carved Low-Poly 3D Tab Pills */}
+            {/* 3 Carved Low-Poly 3D Tab Pills (respecting Admin Game Mode toggles) */}
             <div className={`grid grid-cols-3 ${isCompactLandscape ? 'gap-1.5' : 'gap-2 sm:gap-2.5'}`}>
               <button
                 type="button"
+                disabled={!gameModes.soloEnabled}
                 onClick={() => {
+                  if (!gameModes.soloEnabled) return;
                   if (roomCode) multiplayerClient.leaveRoom();
                   setMultiplayerPatch({ mode: 'SOLO', roomError: null });
                   setTab('SOLO');
                 }}
-                className={`font-extrabold tracking-wide flex items-center justify-center gap-1 hover:scale-105 hover:brightness-110 active:scale-95 transition-all duration-150 ${
+                className={`font-extrabold tracking-wide flex items-center justify-center gap-1 transition-all duration-150 ${
                   isCompactLandscape ? 'py-1.5 px-2 text-[10px]' : 'py-2.5 px-3 text-[11px] sm:text-xs'
                 } ${
-                  tab === 'SOLO' ? 'ui-tab-pill-active text-amber-50' : 'ui-tab-pill text-amber-100/90'
+                  !gameModes.soloEnabled
+                    ? 'ui-tab-pill opacity-50 cursor-not-allowed text-stone-400'
+                    : tab === 'SOLO'
+                      ? 'ui-tab-pill-active text-amber-50 hover:scale-105 hover:brightness-110 active:scale-95'
+                      : 'ui-tab-pill text-amber-100/90 hover:scale-105 hover:brightness-110 active:scale-95'
                 }`}
               >
-                <User className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                {gameModes.soloEnabled ? (
+                  <User className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                ) : (
+                  <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-rose-400" />
+                )}
                 <span>{tr(language, 'Chơi Đơn', 'Solo')}</span>
               </button>
               <button
                 type="button"
+                disabled={!gameModes.coopEnabled}
                 onClick={() => {
+                  if (!gameModes.coopEnabled) return;
                   if (roomCode && roomMode !== 'COOP') multiplayerClient.leaveRoom();
                   setMultiplayerPatch({ mode: 'COOP', roomMode: 'COOP', roomError: null });
                   setTab('COOP');
                 }}
-                className={`font-extrabold tracking-wide flex items-center justify-center gap-1 hover:scale-105 hover:brightness-110 active:scale-95 transition-all duration-150 ${
+                className={`font-extrabold tracking-wide flex items-center justify-center gap-1 transition-all duration-150 ${
                   isCompactLandscape ? 'py-1.5 px-2 text-[10px]' : 'py-2.5 px-3 text-[11px] sm:text-xs'
                 } ${
-                  tab === 'COOP' ? 'ui-tab-pill-active text-amber-50' : 'ui-tab-pill text-amber-100/90'
+                  !gameModes.coopEnabled
+                    ? 'ui-tab-pill opacity-50 cursor-not-allowed text-stone-400'
+                    : tab === 'COOP'
+                      ? 'ui-tab-pill-active text-amber-50 hover:scale-105 hover:brightness-110 active:scale-95'
+                      : 'ui-tab-pill text-amber-100/90 hover:scale-105 hover:brightness-110 active:scale-95'
                 }`}
               >
-                <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                {gameModes.coopEnabled ? (
+                  <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                ) : (
+                  <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-rose-400" />
+                )}
                 <span>{tr(language, 'Hợp Tác (1–5)', 'Co-op (1–5)')}</span>
               </button>
               <button
                 type="button"
+                disabled={!gameModes.pvpEnabled}
                 onClick={() => {
+                  if (!gameModes.pvpEnabled) return;
                   if (roomCode && roomMode !== 'PVP') multiplayerClient.leaveRoom();
                   setMultiplayerPatch({ mode: 'PVP', roomMode: 'PVP', roomError: null });
                   setTab('PVP');
                 }}
-                className={`font-extrabold tracking-wide flex items-center justify-center gap-1 hover:scale-105 hover:brightness-110 active:scale-95 transition-all duration-150 ${
+                className={`font-extrabold tracking-wide flex items-center justify-center gap-1 transition-all duration-150 ${
                   isCompactLandscape ? 'py-1.5 px-2 text-[10px]' : 'py-2.5 px-3 text-[11px] sm:text-xs'
                 } ${
-                  tab === 'PVP' ? 'ui-tab-pill-active text-amber-50' : 'ui-tab-pill text-amber-100/90'
+                  !gameModes.pvpEnabled
+                    ? 'ui-tab-pill opacity-50 cursor-not-allowed text-stone-400'
+                    : tab === 'PVP'
+                      ? 'ui-tab-pill-active text-amber-50 hover:scale-105 hover:brightness-110 active:scale-95'
+                      : 'ui-tab-pill text-amber-100/90 hover:scale-105 hover:brightness-110 active:scale-95'
                 }`}
               >
-                <Swords className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                {gameModes.pvpEnabled ? (
+                  <Swords className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                ) : (
+                  <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-rose-400" />
+                )}
                 <span>{tr(language, 'Đối Kháng (2–5)', 'PvP (2–5)')}</span>
               </button>
             </div>
+
+            {(!gameModes.soloEnabled || !gameModes.coopEnabled || !gameModes.pvpEnabled) && (
+              <div className="mt-2 px-3 py-1.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-[10px] text-rose-200 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span className="truncate">
+                  {language === 'en' ? gameModes.lockReasonEn : gameModes.lockReasonVi}
+                </span>
+              </div>
+            )}
+
+            {/* Character & Skin Locker Banner inside Main Menu */}
+            {(() => {
+              const charState = useCharacterStore.getState();
+              const activeChar = getActiveCharacterDef(charState);
+              const activeSkin = getActiveSkinDef(charState.selectedCharacterId, charState);
+              const charName = activeChar ? (language === 'en' ? activeChar.name.en : activeChar.name.vi) : (language === 'en' ? 'Forest Warden' : 'Kiếm Sĩ Rừng');
+              const skinName = activeSkin ? (language === 'en' ? activeSkin.name.en : activeSkin.name.vi) : '';
+              return (
+                <button
+                  type="button"
+                  onClick={() => useCharacterStore.getState().setLockerOpen(true)}
+                  className="mt-2.5 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/55 hover:bg-amber-900/60 border border-amber-400/50 text-left transition active:scale-[0.99] shadow-md"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold text-amber-100 truncate">
+                        {tr(language, 'Kho Nhân Vật & Skin', 'Character & Skin Locker')}: {charName}
+                      </div>
+                      {skinName && (
+                        <div className="text-[10px] text-amber-200/75 truncate">
+                          Skin: {skinName} · {tr(language, 'Xem 3D & 4 Kỹ Năng', '3D Preview & 4 Skills')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <span className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500 text-stone-950 font-extrabold text-[10px]">
+                    {tr(language, 'Đổi Tướng', 'Change')}
+                  </span>
+                </button>
+              );
+            })()}
 
             {tab === 'SOLO' ? (
               <>
@@ -1117,14 +1234,18 @@ export function Overlays() {
 
                 <button
                   type="button"
+                  disabled={!gameModes.soloEnabled}
                   onClick={() => {
+                    if (!gameModes.soloEnabled) return;
                     if (detectTouchDevice()) {
                       void requestFullscreenLandscape();
                     }
                     setMultiplayerPatch({ mode: 'SOLO' });
                     void launchWithGeneratedMap('SOLO', undefined, undefined, undefined, 1, undefined, difficultyConfig);
                   }}
-                  className={`ui-btn-primary w-full px-8 text-amber-50 font-display font-extrabold tracking-[0.16em] flex items-center justify-center gap-2 hover:scale-[1.03] hover:brightness-110 active:scale-95 transition-all duration-150 ${
+                  className={`ui-btn-primary w-full px-8 text-amber-50 font-display font-extrabold tracking-[0.16em] flex items-center justify-center gap-2 transition-all duration-150 ${
+                    !gameModes.soloEnabled ? 'opacity-50 cursor-not-allowed' : 'hover:scale-[1.03] hover:brightness-110 active:scale-95'
+                  } ${
                     isCompactLandscape ? 'mt-2.5 py-2.5 text-xs' : 'mt-3.5 py-3.5 sm:py-4 text-sm sm:text-base'
                   }`}
                 >

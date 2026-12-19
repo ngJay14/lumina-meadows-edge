@@ -73,6 +73,7 @@ import {
   registerUser,
   resetPersistedGameConfig,
   resetPersistedWorldRegions,
+  storeAudioAssetBlob,
   sanitizeProfileId,
   savePersistedGameConfig,
   savePersistedWorldRegions,
@@ -92,6 +93,20 @@ import { GLTF_TEMPLATE_PRESETS, generateGltfTemplate } from './gltfTemplateGener
 import { inspectTerrainGlbBuffer } from './glbInspector.mjs';
 import { TERRAIN_MATERIAL_KINDS } from '../shared/terrainMaterials.mjs';
 import { RoomSimulation } from './roomSim.mjs';
+import {
+  acquirePlayerSkinAtomic,
+  deleteCharacterDefinition,
+  deleteCharacterSkin,
+  getCharacterCatalog,
+  getPlayerCharacterProfile,
+  selectPlayerCharacter,
+  selectPlayerSkin,
+  toggleCharacterEnabled,
+  updateSkinIconBlob,
+  updateSkinModelBlob,
+  upsertCharacterDefinition,
+  upsertCharacterSkin,
+} from './characterAssets.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -771,6 +786,8 @@ export function startMultiplayerServer(port = PORT) {
         shortId: p.shortId ?? 0,
         name: p.name,
         cloakColor: p.cloakColor,
+        characterId: p.characterId || 'char_swordsman',
+        skinId: p.skinId || 'skin_swordsman_default',
         level: p.level,
         hp: p.hp,
         maxHp: p.maxHp,
@@ -1314,6 +1331,21 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/admin/audio/upload' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, 5 * 1024 * 1024 + 1024);
+        const mimeType = String(req.headers['content-type'] || 'audio/mpeg').split(';')[0].trim();
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'bgm.mp3'));
+        const result = await storeAudioAssetBlob(buffer, mimeType, rawName);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
     // 0c-bis. Admin Dynamic World Regions & Map Layout (/api/admin/world-regions*)
     if (pathname === '/api/admin/world-regions' && req.method === 'GET') {
       const admin = await requireAdmin(req, res);
@@ -1358,6 +1390,105 @@ export function startMultiplayerServer(port = PORT) {
     }
 
     // 0c-ter. Admin Map Asset Library & .gltf Template Exporter (/api/admin/map-assets*, /api/admin/templates/*)
+    // Universal lossless .GLB / .GLTF model download-back endpoint for all 3D models in Admin Console
+    if (pathname === '/api/admin/model-download' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const rawUrl = String(urlObj.searchParams.get('url') || '').trim();
+      const format = String(urlObj.searchParams.get('format') || 'glb').toLowerCase() === 'gltf' ? 'gltf' : 'glb';
+      const safeName = String(urlObj.searchParams.get('name') || 'model')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/\.(glb|gltf)$/i, '')
+        .slice(0, 80) || 'model';
+
+      let rawBuf = null;
+      const shaMatch = rawUrl.match(/^\/api\/blobs\/([a-f0-9]{64})$/i);
+      if (shaMatch) {
+        const blob = await getAssetBlobBySha256(shaMatch[1].toLowerCase());
+        if (blob?.buffer) rawBuf = blob.buffer;
+      } else if (rawUrl.startsWith('/models/') && !rawUrl.includes('..') && !rawUrl.includes('\\')) {
+        const rel = rawUrl.replace(/^\/+/, '');
+        const candidatePaths = [
+          path.resolve(process.cwd(), 'public', rel),
+          path.resolve(process.cwd(), 'dist', rel),
+        ];
+        const publicRoot = path.resolve(process.cwd(), 'public', 'models');
+        const distRoot = path.resolve(process.cwd(), 'dist', 'models');
+        for (const p of candidatePaths) {
+          if ((p.startsWith(publicRoot) || p.startsWith(distRoot)) && fs.existsSync(p) && fs.statSync(p).isFile()) {
+            rawBuf = fs.readFileSync(p);
+            break;
+          }
+        }
+      }
+
+      if (!rawBuf || rawBuf.length < 12) {
+        sendHttpJson(res, 404, { ok: false, error: 'Model 3D không tồn tại hoặc không thể đọc.' });
+        return;
+      }
+
+      const isGlb =
+        rawBuf.length >= 12 &&
+        rawBuf[0] === 0x67 &&
+        rawBuf[1] === 0x6c &&
+        rawBuf[2] === 0x54 &&
+        rawBuf[3] === 0x46;
+
+      if (format === 'gltf') {
+        let outJsonBuf = rawBuf;
+        if (isGlb) {
+          // Lossless GLB -> self-contained GLTF JSON (embeds BIN chunk as base64 data URI)
+          let offset = 12;
+          let jsonChunk = null;
+          let binChunk = null;
+          while (offset + 8 <= rawBuf.length) {
+            const chunkLen = rawBuf.readUInt32LE(offset);
+            const chunkType = rawBuf.readUInt32LE(offset + 4);
+            const dataStart = offset + 8;
+            const dataEnd = Math.min(rawBuf.length, dataStart + chunkLen);
+            if (chunkType === 0x4e4f534a) {
+              jsonChunk = rawBuf.subarray(dataStart, dataEnd).toString('utf8');
+            } else if (chunkType === 0x004e4942) {
+              binChunk = rawBuf.subarray(dataStart, dataEnd);
+            }
+            offset = dataStart + chunkLen;
+          }
+          if (!jsonChunk) {
+            sendHttpJson(res, 422, { ok: false, error: 'Không thể giải mã JSON chunk từ file .glb.' });
+            return;
+          }
+          const parsed = JSON.parse(jsonChunk);
+          if (binChunk && binChunk.length > 0) {
+            if (!Array.isArray(parsed.buffers) || parsed.buffers.length === 0) {
+              parsed.buffers = [{ byteLength: binChunk.length }];
+            }
+            parsed.buffers[0].uri = `data:application/octet-stream;base64,${binChunk.toString('base64')}`;
+            parsed.buffers[0].byteLength = binChunk.length;
+          }
+          outJsonBuf = Buffer.from(JSON.stringify(parsed, null, 2), 'utf8');
+        }
+        res.writeHead(200, {
+          'Content-Type': 'model/gltf+json; charset=utf-8',
+          'Content-Length': outJsonBuf.length,
+          'Content-Disposition': `attachment; filename="${safeName}.gltf"`,
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(outJsonBuf);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': isGlb ? 'model/gltf-binary' : 'model/gltf+json; charset=utf-8',
+        'Content-Length': rawBuf.length,
+        'Content-Disposition': `attachment; filename="${safeName}.${isGlb ? 'glb' : 'gltf'}"`,
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(rawBuf);
+      return;
+    }
+
     const templateMatch = pathname.match(/^\/api\/admin\/templates\/([a-z0-9_]+)\.gltf$/);
     if (templateMatch && req.method === 'GET') {
       const admin = await requireAdmin(req, res);
@@ -1649,6 +1780,246 @@ export function startMultiplayerServer(port = PORT) {
         const cat = getActiveItemCatalog();
         broadcastItemAssetsToAll(cat);
         sendHttpJson(res, 200, { ok: true, currency, currencies: cat.currencies, items: cat.items, version: cat.version });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    // 0c-septies. Data-Driven Character Roster, 4-Skill Kits & Skins Wardrobe APIs
+    if (pathname === '/api/characters/catalog' && req.method === 'GET') {
+      try {
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: false });
+        sendHttpJson(res, 200, { ok: true, ...cat });
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/player/character-profile' && req.method === 'GET') {
+      try {
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const pid = authUser?.profileId || sanitizeProfileId(urlObj.searchParams.get('profileId') || '');
+        const profile = await getPlayerCharacterProfile(getDbPool(), pid);
+        sendHttpJson(res, 200, { ok: true, profile });
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/player/select-character' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const pid = authUser?.profileId || sanitizeProfileId(body.profileId || '');
+        const result = await selectPlayerCharacter(getDbPool(), pid, body.characterId);
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/player/select-skin' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const pid = authUser?.profileId || sanitizeProfileId(body.profileId || '');
+        const result = await selectPlayerSkin(getDbPool(), pid, body.characterId, body.skinId);
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/player/acquire-skin' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, 128 * 1024);
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const pid = authUser?.profileId || sanitizeProfileId(body.profileId || '');
+        if (!pid) {
+          sendHttpJson(res, 400, { ok: false, error: 'Thiếu profileId người chơi.' });
+          return;
+        }
+        const result = await acquirePlayerSkinAtomic(getDbPool(), {
+          playerId: pid,
+          skinId: body.skinId,
+          method: body.method || 'SHOP',
+          location: body.location || 'LOCKER',
+          saveMode: body.saveMode || 'SOLO',
+          clientGold: body.clientGold,
+          clientItemBag: body.clientItemBag,
+        });
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/characters' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+        sendHttpJson(res, 200, {
+          ok: true,
+          ...cat,
+          templates: {
+            character_hero: GLTF_TEMPLATE_PRESETS.character_hero,
+            humanoid_player: GLTF_TEMPLATE_PRESETS.humanoid_player,
+          },
+        });
+      } catch (err) {
+        sendHttpJson(res, 500, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/characters' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        let character = await upsertCharacterDefinition(getDbPool(), body.character ?? body);
+        let savedSkin = null;
+        if (body.defaultSkin && typeof body.defaultSkin === 'object') {
+          savedSkin = await upsertCharacterSkin(getDbPool(), {
+            ...body.defaultSkin,
+            characterId: character.id,
+            isDefault: true,
+          });
+          character = { ...character, defaultSkinId: savedSkin.id };
+        }
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+        const freshChar = cat.characters.find((c) => c.id === character.id) || character;
+        sendHttpJson(res, 200, { ok: true, character: freshChar, skin: savedSkin, ...cat });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminCharToggleMatch = pathname.match(/^\/api\/admin\/characters\/([a-zA-Z0-9_-]+)\/toggle$/);
+    if (adminCharToggleMatch && (req.method === 'PATCH' || req.method === 'POST')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 32 * 1024);
+        const updated = await toggleCharacterEnabled(getDbPool(), adminCharToggleMatch[1], Boolean(body.isEnabled));
+        if (!updated) {
+          sendHttpJson(res, 404, { ok: false, error: 'Không tìm thấy nhân vật.' });
+          return;
+        }
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+        sendHttpJson(res, 200, { ok: true, character: updated, ...cat });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminCharIdMatch = pathname.match(/^\/api\/admin\/characters\/([a-zA-Z0-9_-]+)$/);
+    if (adminCharIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const resDel = await deleteCharacterDefinition(getDbPool(), adminCharIdMatch[1]);
+        if (!resDel.ok) {
+          sendHttpJson(res, 400, resDel);
+          return;
+        }
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+        sendHttpJson(res, 200, { ok: true, ...cat });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/character-skins' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const skin = await upsertCharacterSkin(getDbPool(), body.skin ?? body);
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+        sendHttpJson(res, 200, { ok: true, skin, ...cat });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminCharSkinIdMatch = pathname.match(/^\/api\/admin\/character-skins\/([a-zA-Z0-9_-]+)$/);
+    if (adminCharSkinIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const resDel = await deleteCharacterSkin(getDbPool(), adminCharSkinIdMatch[1]);
+        if (!resDel.ok) {
+          sendHttpJson(res, 400, resDel);
+          return;
+        }
+        const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+        sendHttpJson(res, 200, { ok: true, ...cat });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/character-skins/upload-glb' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_MAP_ASSET_GLB_BYTES + 1024);
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'character_skin.glb'));
+        const skinId = String(req.headers['x-skin-id'] || '').trim();
+        const result = await storeItemGlbBlob(getDbPool(), buffer, rawName);
+        let updatedSkin = null;
+        let skins = undefined;
+        if (skinId) {
+          updatedSkin = await updateSkinModelBlob(getDbPool(), skinId, result.sha256, result.modelMeta);
+          if (updatedSkin) {
+            const cat = await getCharacterCatalog(getDbPool(), { includeDisabled: true });
+            skins = cat.skins;
+          }
+        }
+        sendHttpJson(res, 200, {
+          ok: true,
+          ...result,
+          modelUrl: result.modelUrl || result.url,
+          skin: updatedSkin,
+          ...(skins ? { skins } : {}),
+        });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/character-skins/upload-icon' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_ITEM_ICON_BYTES + 1024);
+        const mimeType = String(req.headers['content-type'] || 'image/png').split(';')[0].trim();
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'skin_icon.png'));
+        const skinId = String(req.headers['x-skin-id'] || '').trim();
+        const result = await storeItemIconBlob(getDbPool(), buffer, mimeType, rawName);
+        let updatedSkin = null;
+        if (skinId) {
+          updatedSkin = await updateSkinIconBlob(getDbPool(), skinId, result.sha256);
+        }
+        sendHttpJson(res, 200, { ok: true, ...result, skin: updatedSkin });
       } catch (err) {
         sendHttpJson(res, 400, { ok: false, error: err.message });
       }
@@ -2369,6 +2740,15 @@ export function startMultiplayerServer(port = PORT) {
           const name = String(msg.name || 'Warden').trim().slice(0, 18) || 'Warden';
           const cloakColor = String(msg.cloakColor || '#b83227');
           const roomMode = msg.roomMode === 'PVP' ? 'PVP' : 'COOP';
+          const modeCfg = getActiveGameConfig().gameModes;
+          if ((roomMode === 'PVP' && !modeCfg.pvpEnabled) || (roomMode === 'COOP' && !modeCfg.coopEnabled)) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'MODE_DISABLED',
+              message: modeCfg.lockReasonVi || `Chế độ ${roomMode} đang tạm khoá!`,
+            });
+            break;
+          }
           const difficultyConfig = sanitizeDifficultyConfig(msg.difficultyConfig);
           const profileId = sanitizeProfileId(msg.profileId);
           client.profileId = profileId;
@@ -2397,6 +2777,8 @@ export function startMultiplayerServer(port = PORT) {
             profileId,
             name,
             cloakColor,
+            characterId: String(msg.characterId || 'char_swordsman').slice(0, 80),
+            skinId: String(msg.skinId || 'skin_swordsman_default').slice(0, 80),
             level: 1,
             hp: initBaseHp,
             maxHp: initBaseHp,
@@ -2469,6 +2851,18 @@ export function startMultiplayerServer(port = PORT) {
             });
             break;
           }
+          const joinModeCfg = getActiveGameConfig().gameModes;
+          if (
+            (room.roomMode === 'PVP' && !joinModeCfg.pvpEnabled) ||
+            (room.roomMode === 'COOP' && !joinModeCfg.coopEnabled)
+          ) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'MODE_DISABLED',
+              message: joinModeCfg.lockReasonVi || `Chế độ ${room.roomMode} đang tạm khoá!`,
+            });
+            break;
+          }
           if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
             sendJson(ws, {
               type: 'ERROR',
@@ -2500,6 +2894,8 @@ export function startMultiplayerServer(port = PORT) {
             profileId,
             name,
             cloakColor,
+            characterId: String(msg.characterId || 'char_swordsman').slice(0, 80),
+            skinId: String(msg.skinId || 'skin_swordsman_default').slice(0, 80),
             level: 1,
             hp: joinBaseHp,
             maxHp: joinBaseHp,
@@ -2651,6 +3047,19 @@ export function startMultiplayerServer(port = PORT) {
           if (!client.roomCode) break;
           const room = rooms.get(client.roomCode);
           if (!room || room.hostId !== client.id) break;
+
+          const startModeCfg = getActiveGameConfig().gameModes;
+          if (
+            (room.roomMode === 'PVP' && !startModeCfg.pvpEnabled) ||
+            (room.roomMode === 'COOP' && !startModeCfg.coopEnabled)
+          ) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'MODE_DISABLED',
+              message: startModeCfg.lockReasonVi || `Chế độ ${room.roomMode} đang tạm khoá!`,
+            });
+            break;
+          }
 
           if (room.roomMode === 'PVP' && room.players.size < 2) {
             sendJson(ws, {
@@ -3171,6 +3580,12 @@ export function startMultiplayerServer(port = PORT) {
           if (typeof msg.deathCause === 'string' && msg.deathCause.trim()) {
             member.deathCause = msg.deathCause.trim().slice(0, 64);
           }
+          if (typeof msg.characterId === 'string' && msg.characterId.trim()) {
+            member.characterId = msg.characterId.trim().slice(0, 80);
+          }
+          if (typeof msg.skinId === 'string' && msg.skinId.trim()) {
+            member.skinId = msg.skinId.trim().slice(0, 80);
+          }
 
           broadcastRoom(
             room,
@@ -3179,6 +3594,8 @@ export function startMultiplayerServer(port = PORT) {
               playerId: client.id,
               name: member.name,
               cloakColor: member.cloakColor,
+              characterId: member.characterId || 'char_swordsman',
+              skinId: member.skinId || 'skin_swordsman_default',
               level: member.level,
               maxHp: member.maxHp,
               meleeColor: msg.meleeColor,
@@ -3339,6 +3756,19 @@ export function startMultiplayerServer(port = PORT) {
           if (!allowRate(client.rate, 'wsnap', 18, 1000, now)) break;
           const room = rooms.get(client.roomCode);
           if (!room || room.hostId !== client.id) break;
+
+          const startModeCfg = getActiveGameConfig().gameModes;
+          if (
+            (room.roomMode === 'PVP' && !startModeCfg.pvpEnabled) ||
+            (room.roomMode === 'COOP' && !startModeCfg.coopEnabled)
+          ) {
+            sendJson(ws, {
+              type: 'ERROR',
+              code: 'MODE_DISABLED',
+              message: startModeCfg.lockReasonVi || `Chế độ ${room.roomMode} đang tạm khoá!`,
+            });
+            break;
+          }
           room.lastActivityAt = now;
           broadcastRaw(room, rawStr, client.id, { droppable: true });
           break;

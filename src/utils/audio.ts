@@ -1,6 +1,9 @@
-import { createSynthBank, SynthBank } from './wavSynth';
+import { createSynthBank, synthBgmPreset, SynthBank } from './wavSynth';
+import { getLiveGameConfig, subscribeGameConfig } from '../data/gameConfig';
+import type { BgmContext, BgmTrackEntry } from '../../shared/bgmCatalog.mjs';
 
 export type BgmMood = 'OFF' | 'MEADOW' | 'NIGHT' | 'BOSS' | 'VICTORY';
+export type ActiveBgmContext = 'OFF' | BgmContext;
 
 const SFX_POOL_PER_URL = 2;
 const DEFAULT_SFX_THROTTLE_MS = 55;
@@ -18,8 +21,14 @@ class SoundEngine {
   private bgmEl: HTMLAudioElement | null = null;
   private bgmNode: AudioBufferSourceNode | null = null;
   private bgmGain: GainNode | null = null;
+  private previewNode: AudioBufferSourceNode | null = null;
+  private previewGain: GainNode | null = null;
+  private previewEl: HTMLAudioElement | null = null;
+  private previewTrackId: string | null = null;
   private bgmSwitchToken = 0;
-  private currentMood: BgmMood = 'OFF';
+  private currentContext: ActiveBgmContext = 'OFF';
+  private activeTrackId: string | null = null;
+  private configSubBound = false;
   private unlockBound = false;
   private unlocked = false;
 
@@ -112,6 +121,15 @@ class SoundEngine {
     if (this.unlockBound || typeof window === 'undefined') return;
     this.unlockBound = true;
 
+    if (!this.configSubBound) {
+      this.configSubBound = true;
+      subscribeGameConfig(() => {
+        if (this.currentContext !== 'OFF' && !this.muted && this.unlocked && !this.previewTrackId) {
+          this.syncBgmPlayback();
+        }
+      });
+    }
+
     const onGesture = () => {
       this.unlock();
     };
@@ -130,7 +148,7 @@ class SoundEngine {
 
     const isPlaying =
       this.bgmNode !== null || (this.bgmEl !== null && !this.bgmEl.paused && Boolean(this.bgmEl.src));
-    if (this.currentMood !== 'OFF' && !this.muted && (!wasUnlocked || !isPlaying)) {
+    if (this.currentContext !== 'OFF' && !this.muted && !this.previewTrackId && (!wasUnlocked || !isPlaying)) {
       this.syncBgmPlayback();
     }
   }
@@ -176,57 +194,256 @@ class SoundEngine {
     this.muted = muted;
     if (muted) {
       this.stopAllBgmImmediate();
+      this.stopPreview();
       return;
     }
     this.unlock();
-    if (this.currentMood !== 'OFF') {
+    if (this.currentContext !== 'OFF' && !this.previewTrackId) {
       this.syncBgmPlayback();
     }
   }
 
   public setBgmMood(mood: BgmMood): void {
-    if (this.currentMood === mood) return;
-    this.currentMood = mood;
-    this.syncBgmPlayback();
+    const mapped: ActiveBgmContext =
+      mood === 'OFF'
+        ? 'OFF'
+        : mood === 'BOSS'
+          ? 'BOSS'
+          : mood === 'NIGHT'
+            ? 'EXPLORE_NIGHT'
+            : mood === 'VICTORY'
+              ? 'VICTORY'
+              : 'EXPLORE_DAY';
+    this.setBgmContext(mapped);
   }
 
-  private getBgmUrlForMood(bank: SynthBank, mood: BgmMood): string | null {
-    if (mood === 'OFF') return null;
-    if (mood === 'BOSS') return bank.bgmBoss;
-    if (mood === 'NIGHT') return bank.bgmNight;
-    if (mood === 'VICTORY') return bank.bgmVictory;
-    return bank.bgmMeadow;
+  public setBgmContext(context: ActiveBgmContext): void {
+    if (this.currentContext === context) return;
+    this.currentContext = context;
+    if (!this.previewTrackId) {
+      this.syncBgmPlayback();
+    }
   }
 
-  private getBgmVolumeForMood(mood: BgmMood): number {
-    if (mood === 'BOSS') return 0.36;
-    if (mood === 'NIGHT') return 0.38;
-    if (mood === 'VICTORY') return 0.32;
-    return 0.30;
+  public getActiveBgmInfo(): { context: ActiveBgmContext; trackId: string | null; previewTrackId: string | null } {
+    return {
+      context: this.currentContext,
+      trackId: this.activeTrackId,
+      previewTrackId: this.previewTrackId,
+    };
+  }
+
+  private resolveTrackUrl(track: BgmTrackEntry): string | null {
+    if (track.sourceType === 'BLOB' && track.blobSha256) {
+      return `/api/blobs/${track.blobSha256}`;
+    }
+    if (track.sourceType === 'URL' && track.url) {
+      return track.url;
+    }
+    if (track.sourceType === 'PRESET' && track.presetKey) {
+      return synthBgmPreset(track.presetKey);
+    }
+    return null;
+  }
+
+  private resolveActiveTrackForContext(context: ActiveBgmContext): {
+    url: string;
+    volume: number;
+    trackId: string;
+    crossfadeSec: number;
+  } | null {
+    if (context === 'OFF') return null;
+    const audioCfg = getLiveGameConfig().audio;
+    const ctxCfg = audioCfg?.contexts?.[context];
+    if (!ctxCfg || !ctxCfg.enabled) return null;
+
+    const enabledTracks = ctxCfg.tracks.filter((t) => t.enabled);
+    if (enabledTracks.length === 0) return null;
+
+    let chosen: BgmTrackEntry | undefined;
+    if (ctxCfg.playMode === 'SHUFFLE' && enabledTracks.length > 1) {
+      const candidates = enabledTracks.filter((t) => t.id !== this.activeTrackId);
+      const pool = candidates.length > 0 ? candidates : enabledTracks;
+      chosen = pool[Math.floor(Math.random() * pool.length)];
+    } else {
+      chosen = enabledTracks.find((t) => t.id === ctxCfg.activeTrackId) || enabledTracks[0];
+    }
+    if (!chosen) return null;
+
+    const url = this.resolveTrackUrl(chosen);
+    if (!url) return null;
+    const masterVol = typeof audioCfg.masterBgmVolume === 'number' ? audioCfg.masterBgmVolume : 1.0;
+    const volume = Math.max(0, Math.min(1, ctxCfg.volume * masterVol));
+    const crossfadeSec = Math.max(0.1, Math.min(4.0, (audioCfg.crossfadeMs || 800) / 1000));
+    return { url, volume, trackId: chosen.id, crossfadeSec };
+  }
+
+  public stopPreview(): void {
+    this.previewTrackId = null;
+    if (this.previewNode) {
+      try {
+        this.previewNode.stop();
+        this.previewNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.previewNode = null;
+    }
+    if (this.previewGain) {
+      try {
+        this.previewGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.previewGain = null;
+    }
+    if (this.previewEl) {
+      try {
+        this.previewEl.pause();
+        this.previewEl.currentTime = 0;
+        this.previewEl.removeAttribute('src');
+        this.previewEl.load();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public previewBgmTrack(track: BgmTrackEntry, volume = 0.5): boolean {
+    this.stopPreview();
+    this.stopAllBgmImmediate();
+    this.unlock();
+    const url = this.resolveTrackUrl(track);
+    if (!url) return false;
+    this.previewTrackId = track.id;
+    const clampedVol = Math.max(0.05, Math.min(1, volume));
+    const ctx = this.ensureAudioContext();
+
+    const startHtml = () => {
+      if (this.previewTrackId !== track.id) return;
+      if (!this.previewEl) {
+        this.previewEl = new Audio();
+        this.previewEl.loop = true;
+      }
+      this.previewEl.src = url;
+      this.previewEl.currentTime = 0;
+      this.previewEl.volume = clampedVol;
+      this.previewEl.play().catch(() => {});
+    };
+
+    if (ctx) {
+      const cached = this.decodedBuffers.get(url);
+      if (cached && ctx.state === 'running') {
+        try {
+          const src = ctx.createBufferSource();
+          src.buffer = cached;
+          src.loop = true;
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(clampedVol, ctx.currentTime);
+          src.connect(gain);
+          gain.connect(ctx.destination);
+          src.start(0);
+          this.previewNode = src;
+          this.previewGain = gain;
+          return true;
+        } catch {
+          startHtml();
+          return true;
+        }
+      }
+      fetch(url)
+        .then((res) => res.arrayBuffer())
+        .then((buf) => ctx.decodeAudioData(buf))
+        .then((decoded) => {
+          this.decodedBuffers.set(url, decoded);
+          if (this.previewTrackId !== track.id) return;
+          if (ctx.state === 'running') {
+            const src = ctx.createBufferSource();
+            src.buffer = decoded;
+            src.loop = true;
+            const gain = ctx.createGain();
+            gain.gain.setValueAtTime(clampedVol, ctx.currentTime);
+            src.connect(gain);
+            gain.connect(ctx.destination);
+            src.start(0);
+            this.previewNode = src;
+            this.previewGain = gain;
+          } else {
+            startHtml();
+          }
+        })
+        .catch(() => startHtml());
+      return true;
+    }
+
+    startHtml();
+    return true;
+  }
+
+  private fadeOutPreviousNode(crossfadeSec: number): void {
+    const oldNode = this.bgmNode;
+    const oldGain = this.bgmGain;
+    this.bgmNode = null;
+    this.bgmGain = null;
+    if (oldNode && oldGain && this.audioCtx && this.audioCtx.state === 'running') {
+      try {
+        const tNow = this.audioCtx.currentTime;
+        const fadeOut = Math.min(0.6, crossfadeSec * 0.65);
+        oldGain.gain.cancelScheduledValues(tNow);
+        oldGain.gain.setValueAtTime(Math.max(0.001, oldGain.gain.value), tNow);
+        oldGain.gain.linearRampToValueAtTime(0.0001, tNow + fadeOut);
+        oldNode.stop(tNow + fadeOut + 0.04);
+      } catch {
+        try {
+          oldNode.stop();
+          oldNode.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+    } else if (oldNode) {
+      try {
+        oldNode.stop();
+        oldNode.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.bgmEl) {
+      try {
+        this.bgmEl.pause();
+        this.bgmEl.currentTime = 0;
+        this.bgmEl.removeAttribute('src');
+        this.bgmEl.load();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private syncBgmPlayback(): void {
-    const bank = this.ensureBank();
-    if (!bank) return;
-
-    // Strictly guarantee ONLY ONE BGM track can ever play at any instant!
+    this.ensureBank();
     const token = ++this.bgmSwitchToken;
-    this.stopAllBgmImmediate();
+    const context = this.currentContext;
+    const resolved = this.resolveActiveTrackForContext(context);
 
-    const mood = this.currentMood;
-    const url = this.getBgmUrlForMood(bank, mood);
-    if (!url || this.muted || !this.unlocked) return;
+    if (!resolved || this.muted || !this.unlocked) {
+      this.activeTrackId = null;
+      this.stopAllBgmImmediate();
+      return;
+    }
 
-    const targetVol = this.getBgmVolumeForMood(mood);
+    const { url, volume: targetVol, trackId, crossfadeSec } = resolved;
+    this.activeTrackId = trackId;
     const ctx = this.ensureAudioContext();
 
     const startWebAudioLoop = (audioBuf: AudioBuffer) => {
-      if (token !== this.bgmSwitchToken || this.muted || this.currentMood !== mood) return;
+      if (token !== this.bgmSwitchToken || this.muted || this.currentContext !== context || this.previewTrackId) return;
       if (!ctx || ctx.state !== 'running') {
         startHtmlFallback();
         return;
       }
-      this.stopAllBgmImmediate();
+      this.fadeOutPreviousNode(crossfadeSec);
       try {
         const src = ctx.createBufferSource();
         src.buffer = audioBuf;
@@ -234,7 +451,7 @@ class SoundEngine {
         const gain = ctx.createGain();
         const tNow = ctx.currentTime;
         gain.gain.setValueAtTime(0.001, tNow);
-        gain.gain.linearRampToValueAtTime(targetVol, tNow + 0.18);
+        gain.gain.linearRampToValueAtTime(Math.max(0.001, targetVol), tNow + crossfadeSec);
         src.connect(gain);
         gain.connect(ctx.destination);
         src.start(0);
@@ -246,7 +463,7 @@ class SoundEngine {
     };
 
     const startHtmlFallback = () => {
-      if (token !== this.bgmSwitchToken || this.muted || this.currentMood !== mood) return;
+      if (token !== this.bgmSwitchToken || this.muted || this.currentContext !== context || this.previewTrackId) return;
       this.stopAllBgmImmediate();
       if (!this.bgmEl) {
         this.bgmEl = new Audio();
@@ -270,7 +487,7 @@ class SoundEngine {
         .then((buf) => ctx.decodeAudioData(buf))
         .then((decoded) => {
           this.decodedBuffers.set(url, decoded);
-          if (token === this.bgmSwitchToken && !this.muted && this.currentMood === mood) {
+          if (token === this.bgmSwitchToken && !this.muted && this.currentContext === context && !this.previewTrackId) {
             if (ctx.state === 'running') {
               startWebAudioLoop(decoded);
             } else {
@@ -361,7 +578,7 @@ class SoundEngine {
     if (!bank) return { ok: false, reason: 'Trình duyệt không hỗ trợ Audio.' };
 
     const ok = await this.playSfxUrl(bank.testChime, 0.9, 0);
-    if (this.currentMood !== 'OFF') {
+    if (this.currentContext !== 'OFF') {
       this.syncBgmPlayback();
     }
     if (ok) {

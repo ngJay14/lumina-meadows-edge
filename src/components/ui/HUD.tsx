@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
+import { CharacterSkillBar } from './CharacterSkillBar';
 import {
   AlertTriangle,
   Backpack,
@@ -19,14 +20,16 @@ import {
   Gauge,
   Globe,
   HeartPulse,
+  Keyboard,
   Leaf,
   LogOut,
+  Map as MapIcon,
   Maximize2,
+  Menu,
   MessageCircle,
   Moon,
   Pause,
   Send,
-  Settings,
   Shield,
   ShieldAlert,
   Skull,
@@ -34,7 +37,6 @@ import {
   Sun,
   Sword,
   Swords,
-  Trash2,
   Users,
   Video,
   Volume2,
@@ -55,6 +57,8 @@ import {
   useGameStore,
 } from '../../store/useGameStore';
 import { useItemAssetStore } from '../../store/useItemAssetStore';
+import { useCharacterStore } from '../../store/useCharacterStore';
+import { KEYBIND_ENTRIES } from '../../data/keybinds';
 import { gameRefs } from '../../store/gameRefs';
 import { RARITY_COLORS } from '../../data/weapons';
 import {
@@ -80,7 +84,6 @@ import {
 import { getLiveWorldRegions, sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 import { getOrBakeWorldBiomeAssets } from '../../utils/biomeTextureBaker';
 import { multiplayerClient } from '../../net/multiplayerClient';
-import { soundEngine } from '../../utils/audio';
 import { getGraphicsConfig } from '../../utils/graphicsQuality';
 import {
   getLocalizedBossName,
@@ -2368,7 +2371,6 @@ export function HUD() {
   const pvpMatchEnded = useGameStore((s) => s.pvpMatchEnded);
 
   const toggleInventory = useGameStore((s) => s.toggleInventory);
-  const dropEquippedWeapon = useGameStore((s) => s.dropEquippedWeapon);
   const togglePause = useGameStore((s) => s.togglePause);
   const selectPerk = useGameStore((s) => s.selectPerk);
   const useNextTacticalItem = useGameStore((s) => s.useNextTacticalItem);
@@ -2400,14 +2402,28 @@ export function HUD() {
 
   const [now, setNow] = useState(performance.now());
   const [audioToast, setAudioToast] = useState<string | null>(null);
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+  const [utilityDrawerOpen, setUtilityDrawerOpen] = useState(false);
+  const [keybindsOpen, setKeybindsOpen] = useState(false);
 
-  const handleTestAudio = async () => {
-    const res = await soundEngine.testSound();
-    if (muted) toggleMute();
-    setAudioToast(res.reason);
-    setTimeout(() => setAudioToast(null), 5000);
-  };
+  // PC hotkeys for Quick Utility Drawer [U] and Keybind Cheat-Sheet [F1]
+  useEffect(() => {
+    if (!started) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.code === 'KeyU') {
+        setUtilityDrawerOpen((prev) => !prev);
+      } else if (e.code === 'F1') {
+        e.preventDefault();
+        setKeybindsOpen((prev) => !prev);
+      } else if (e.code === 'Escape') {
+        if (keybindsOpen) setKeybindsOpen(false);
+        else if (utilityDrawerOpen) setUtilityDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [started, keybindsOpen, utilityDrawerOpen]);
 
   const handleCycleQuality = () => {
     cycleGraphicsQualityMode();
@@ -2431,6 +2447,8 @@ export function HUD() {
       spawnProtectionUntil > now ||
       rootedUntil > now ||
       windBuffUntil > now ||
+      gameRefs.playerSkillBuff.untilMs > now ||
+      gameRefs.playerSkillSlow.untilMs > now ||
       windStepUntil > now ||
       torchActiveUntil > now ||
       (downedUntil !== null && downedUntil > now) ||
@@ -2583,6 +2601,8 @@ export function HUD() {
   const rootedRemMs = Math.max(0, rootedUntil - now);
   const windBuffRemMs = Math.max(0, windBuffUntil - now);
   const windStepRemMs = Math.max(0, windStepUntil - now);
+  const skillBuffRemMs = Math.max(0, gameRefs.playerSkillBuff.untilMs - now);
+  const skillSlowRemMs = Math.max(0, gameRefs.playerSkillSlow.untilMs - now);
   const downedRemMs = downedUntil ? Math.max(0, downedUntil - now) : 0;
   const showEventBanner = Boolean(eventBannerText) && now < eventBannerUntil;
   const showLevelBanner = now < levelUpBannerUntil;
@@ -3081,132 +3101,9 @@ export function HUD() {
 
         {/* Top-Right: Zone Name, Collapsible Mobile Settings / Desktop Actions & Minimap */}
         <div className="shrink-0 flex flex-col items-end gap-1.5 relative">
-          {isTouchDevice || isCompactLandscape ? (
-            <>
-              <div className="flex items-center gap-1.5">
-                {!isSpectating && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileSettingsOpen(false);
-                      toggleInventory();
-                    }}
-                    title={tr(language, 'Túi đồ', 'Bag')}
-                    className="pointer-events-auto relative w-9 h-9 rounded-xl bg-stone-950/85 backdrop-blur-sm active:scale-95 border border-amber-500/50 text-amber-200 flex items-center justify-center transition shadow-lg"
-                  >
-                    <Backpack className="w-4 h-4" />
-                    <span
-                      className={`absolute -top-1 -right-1 px-1 min-w-[16px] h-3.5 rounded-full text-[7.5px] font-extrabold flex items-center justify-center ${
-                        isBagFull ? 'bg-rose-500 text-white' : 'bg-amber-500 text-stone-950'
-                      }`}
-                    >
-                      {usedBagSlots}/{maxBagSlots}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setMobileSettingsOpen((prev) => !prev)}
-                  aria-expanded={mobileSettingsOpen}
-                  title={tr(language, 'Cài đặt nhanh', 'Quick Settings')}
-                  className={`pointer-events-auto w-9 h-9 rounded-xl backdrop-blur-sm active:scale-95 border flex items-center justify-center transition shadow-lg ${
-                    mobileSettingsOpen
-                      ? 'bg-amber-500/25 border-amber-300 text-amber-100'
-                      : 'bg-stone-950/85 border-amber-500/45 text-amber-200'
-                  }`}
-                >
-                  {mobileSettingsOpen ? (
-                    <X className="w-4 h-4" />
-                  ) : (
-                    <Settings className="w-4 h-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileSettingsOpen(false);
-                    togglePause(true);
-                  }}
-                  title={tr(language, 'Tạm dừng (ESC)', 'Pause (ESC)')}
-                  aria-label={tr(language, 'Tạm dừng', 'Pause')}
-                  className="pointer-events-auto w-9 h-9 rounded-xl bg-gradient-to-b from-[#3d2918] to-[#24160c] active:scale-95 border-2 border-amber-500/70 text-amber-200 flex items-center justify-center transition shadow-lg"
-                >
-                  <Pause className="w-4 h-4 text-amber-300" />
-                </button>
-              </div>
-
-              {mobileSettingsOpen && (
-                <div className="pointer-events-auto absolute top-11 right-0 z-40 flex items-center gap-1.5 p-1.5 rounded-2xl bg-stone-950/92 backdrop-blur-md border border-amber-500/50 shadow-2xl">
-                  <button
-                    type="button"
-                    onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
-                    title={tr(language, 'Đổi ngôn ngữ (VI / EN)', 'Switch Language (VI / EN)')}
-                    className="flex items-center gap-1 px-2.5 h-9 rounded-xl bg-stone-900/90 active:scale-95 border border-amber-500/40 text-amber-200 text-[10px] font-extrabold transition"
-                  >
-                    <Globe className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    <span>{language.toUpperCase()}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCycleQuality}
-                    title={tr(
-                      language,
-                      `Đồ họa: ${qualityConfig.label}`,
-                      `Graphics: ${qualityConfig.label}`
-                    )}
-                    className={`flex items-center gap-1 px-2.5 h-9 rounded-xl border text-[10px] font-bold transition active:scale-95 ${
-                      graphicsQuality === 'ECO'
-                        ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
-                        : graphicsQuality === 'HIGH'
-                        ? 'bg-sky-950/90 border-sky-400/60 text-sky-200'
-                        : 'bg-stone-900/90 border-amber-500/40 text-amber-200'
-                    }`}
-                  >
-                    {graphicsQuality === 'ECO' ? (
-                      <Leaf className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                    ) : graphicsQuality === 'HIGH' ? (
-                      <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                    ) : (
-                      <Gauge className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    )}
-                    <span>{qualityConfig.shortLabel}</span>
-                  </button>
-                  {isTouchDevice && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setMobileSettingsOpen(false);
-                        const res = await toggleFullscreen();
-                        if (res === 'IOS_GUIDE') {
-                          setAudioToast(
-                            tr(
-                              language,
-                              'Trên iPhone Safari: bấm Chia sẻ (⬆️) → "Thêm vào Màn hình chính" để chơi toàn màn hình!',
-                              'On iPhone Safari: tap Share (⬆️) → "Add to Home Screen" for full screen!'
-                            )
-                          );
-                          setTimeout(() => setAudioToast(null), 7000);
-                        }
-                      }}
-                      title={tr(language, 'Toàn màn hình', 'Fullscreen')}
-                      className="w-9 h-9 rounded-xl bg-stone-900/90 active:scale-95 border border-amber-500/40 text-amber-200 flex items-center justify-center transition"
-                    >
-                      <Maximize2 className="w-4 h-4" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    title={muted ? tr(language, 'Bật âm thanh', 'Unmute Sound') : tr(language, 'Tắt âm thanh', 'Mute Sound')}
-                    className="w-9 h-9 rounded-xl bg-stone-900/90 active:scale-95 border border-amber-500/40 text-amber-200 flex items-center justify-center transition"
-                  >
-                    {muted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4" />}
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="flex items-center gap-1 lg:gap-1.5">
+          {/* Unified Decluttered Top-Right Dock (Desktop + Mobile): Utility Drawer [U] + Pause [Esc] */}
+          <div className="flex items-center gap-1.5">
+            {!isTouchDevice && !isCompactLandscape && (
               <div className="hidden 2xl:block bg-stone-950/90 border border-amber-500/35 rounded-xl px-3 py-1.5 text-right shadow-lg">
                 <div className="flex items-center justify-end gap-1.5 text-amber-300 font-display text-xs font-bold tracking-widest whitespace-nowrap">
                   <Compass className="w-3.5 h-3.5 shrink-0" />
@@ -3214,68 +3111,201 @@ export function HUD() {
                 </div>
                 <div className="text-[10px] text-stone-400 whitespace-nowrap">{zoneInfo.subtitle}</div>
               </div>
+            )}
+            {!isSpectating && (isTouchDevice || isCompactLandscape) && (
               <button
                 type="button"
-                onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
-                title={tr(language, 'Đổi ngôn ngữ (VI / EN)', 'Switch Language (VI / EN)')}
-                className="pointer-events-auto flex items-center gap-1 rounded-xl bg-stone-950/90 hover:bg-stone-800/90 border border-amber-500/45 text-amber-200 text-[10px] lg:text-[11px] font-extrabold transition shadow-lg active:scale-95 px-2 py-1.5 xl:px-2.5 xl:py-2"
+                onClick={() => {
+                  setUtilityDrawerOpen(false);
+                  toggleInventory();
+                }}
+                title={tr(language, 'Túi đồ [I]', 'Bag [I]')}
+                className="pointer-events-auto relative min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] rounded-xl bg-stone-950/88 backdrop-blur-sm active:scale-95 border border-amber-500/50 text-amber-200 flex items-center justify-center transition shadow-lg"
               >
-                <Globe className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>{language.toUpperCase()}</span>
+                <Backpack className="w-4 h-4" />
+                <span
+                  className={`absolute -top-1 -right-1 px-1 min-w-[16px] h-3.5 rounded-full text-[8px] font-extrabold flex items-center justify-center ${
+                    isBagFull ? 'bg-rose-500 text-white' : 'bg-amber-500 text-stone-950'
+                  }`}
+                >
+                  {usedBagSlots}/{maxBagSlots}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={handleCycleQuality}
-                title={tr(
-                  language,
-                  `Chế độ đồ họa: ${qualityConfig.label} (Bấm để đổi)`,
-                  `Graphics preset: ${qualityConfig.label} (Click to cycle)`
+            )}
+            <button
+              type="button"
+              onClick={() => setUtilityDrawerOpen((prev) => !prev)}
+              aria-expanded={utilityDrawerOpen}
+              title={tr(language, 'Khay Tiện Ích & Cài Đặt [U]', 'Utility & Settings Drawer [U]')}
+              className={`pointer-events-auto relative flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 px-2.5 py-2 rounded-xl backdrop-blur-sm active:scale-95 border transition shadow-lg ${
+                utilityDrawerOpen
+                  ? 'bg-amber-500/25 border-amber-300 text-amber-100'
+                  : 'bg-stone-950/88 hover:bg-stone-900 border-amber-500/45 text-amber-200'
+              }`}
+            >
+              {utilityDrawerOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              <span className="hidden lg:inline text-[11px] font-bold">
+                {tr(language, 'Tiện ích', 'Menu')}
+              </span>
+              <span className="hidden lg:inline px-1 py-0.2 rounded bg-stone-800/90 border border-amber-500/30 text-[9px] font-mono text-amber-300">
+                U
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUtilityDrawerOpen(false);
+                togglePause(true);
+              }}
+              title={tr(language, 'Tạm dừng [ESC]', 'Pause [ESC]')}
+              aria-label={tr(language, 'Tạm dừng', 'Pause')}
+              className="pointer-events-auto flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 px-2.5 py-2 rounded-xl bg-gradient-to-b from-[#3d2918] to-[#24160c] hover:brightness-115 active:scale-95 border-2 border-amber-500/70 text-amber-200 font-display font-extrabold text-[11px] transition shadow-lg"
+            >
+              <Pause className="w-4 h-4 text-amber-300 shrink-0" />
+            </button>
+          </div>
+
+          {/* Collapsible Quick Utility Drawer (houses all secondary non-combat actions) */}
+          {utilityDrawerOpen && (
+            <div className="pointer-events-auto absolute top-12 right-0 z-40 w-[236px] p-2 rounded-2xl bg-[#16100c]/96 backdrop-blur-md border border-[#7c5a3a]/85 shadow-2xl space-y-1.5">
+              <div className="flex items-center justify-between px-1.5 pb-1 border-b border-amber-500/20">
+                <span className="text-[10px] font-display font-bold tracking-wider uppercase text-amber-300">
+                  {tr(language, 'Khay Tiện Ích', 'Quick Utilities')}
+                </span>
+                <span className="text-[9px] font-mono text-stone-400">[U]</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {!isSpectating && (
+                  <button
+                    type="button"
+                    data-tour="btn-bag"
+                    onClick={() => {
+                      setUtilityDrawerOpen(false);
+                      toggleInventory();
+                    }}
+                    className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/35 text-amber-100 text-[11px] font-bold transition active:scale-95"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Backpack className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      {tr(language, 'Kho đồ', 'Bag')}
+                    </span>
+                    <span className={`text-[9px] font-mono ${isBagFull ? 'text-rose-400' : 'text-amber-300'}`}>
+                      {usedBagSlots}/{maxBagSlots}
+                    </span>
+                  </button>
                 )}
-                className={`pointer-events-auto flex items-center gap-1 rounded-xl border text-[10px] lg:text-[11px] font-bold transition shadow-lg active:scale-95 px-2 py-1.5 xl:px-2.5 xl:py-2 ${
-                  graphicsQuality === 'ECO'
-                    ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
-                    : graphicsQuality === 'HIGH'
-                    ? 'bg-sky-950/90 border-sky-400/60 text-sky-200'
-                    : 'bg-stone-950/90 border-amber-500/45 text-amber-200'
-                }`}
-              >
-                {graphicsQuality === 'ECO' ? (
-                  <Leaf className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                ) : graphicsQuality === 'HIGH' ? (
-                  <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                ) : (
-                  <Gauge className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                {mode !== 'PVP' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUtilityDrawerOpen(false);
+                      useCharacterStore.getState().setLockerOpen(true);
+                    }}
+                    className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/35 text-amber-100 text-[11px] font-bold transition active:scale-95"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      {tr(language, 'Nhân vật', 'Hero')}
+                    </span>
+                    <span className="text-[9px] font-mono text-stone-400">H</span>
+                  </button>
                 )}
-                <span className="hidden lg:inline">{qualityConfig.shortLabel}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleTestAudio}
-                title={tr(language, 'Kiểm tra âm thanh', 'Test Audio')}
-                className="hidden xl:inline-flex pointer-events-auto px-2.5 py-2 rounded-xl bg-stone-950/85 hover:bg-stone-800/90 border border-amber-500/35 text-amber-200 text-[11px] font-bold transition shadow-lg"
-              >
-                Test 🔊
-              </button>
-              <button
-                type="button"
-                onClick={toggleMute}
-                title={muted ? tr(language, 'Bật âm thanh', 'Unmute Sound') : tr(language, 'Tắt âm thanh', 'Mute Sound')}
-                className="pointer-events-auto rounded-xl bg-stone-950/85 hover:bg-stone-800/90 border border-amber-500/35 text-amber-200 transition shadow-lg p-1.5 xl:p-2"
-              >
-                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => togglePause(true)}
-                title={tr(language, 'Tạm dừng (ESC)', 'Pause (ESC)')}
-                aria-label={tr(language, 'Tạm dừng', 'Pause')}
-                className="pointer-events-auto flex items-center gap-1 rounded-xl bg-gradient-to-b from-[#3d2918] to-[#24160c] hover:brightness-115 active:scale-95 border-2 border-amber-500/70 text-amber-200 font-display font-extrabold text-[11px] transition shadow-lg p-1.5 xl:px-2.5 xl:py-1.5"
-              >
-                <Pause className="w-4 h-4 text-amber-300 shrink-0" />
-                <span className="hidden xl:inline">{tr(language, 'Tạm dừng', 'Pause')}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUtilityDrawerOpen(false);
+                    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyM' }));
+                  }}
+                  className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <MapIcon className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    {tr(language, 'Bản đồ', 'Map')}
+                  </span>
+                  <span className="text-[9px] font-mono text-stone-400">M</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    {muted ? (
+                      <VolumeX className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    )}
+                    {muted ? tr(language, 'Đang tắt', 'Muted') : tr(language, 'Âm thanh', 'Audio')}
+                  </span>
+                  <span className="text-[9px] font-mono text-stone-400">N</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCycleQuality}
+                  className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    {graphicsQuality === 'ECO' ? (
+                      <Leaf className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    ) : graphicsQuality === 'HIGH' ? (
+                      <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    ) : (
+                      <Gauge className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                    {qualityConfig.shortLabel}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
+                  className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Globe className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    {language === 'vi' ? 'Tiếng Việt' : 'English'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setUtilityDrawerOpen(false);
+                    const res = await toggleFullscreen();
+                    if (res === 'IOS_GUIDE') {
+                      setAudioToast(
+                        tr(
+                          language,
+                          'Trên iPhone Safari: bấm Chia sẻ (⬆️) → "Thêm vào Màn hình chính" để chơi toàn màn hình!',
+                          'On iPhone Safari: tap Share (⬆️) → "Add to Home Screen" for full screen!'
+                        )
+                      );
+                      setTimeout(() => setAudioToast(null), 7000);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span className="truncate">{tr(language, 'Toàn màn hình', 'Fullscreen')}</span>
+                </button>
+                {!isTouchDevice && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUtilityDrawerOpen(false);
+                      setKeybindsOpen(true);
+                    }}
+                    className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Keyboard className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      {tr(language, 'Phím tắt', 'Keys')}
+                    </span>
+                    <span className="text-[9px] font-mono text-stone-400">F1</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
+
           {/* Compact zone pill under action bar on screens < 2xl so it NEVER collides with Top-Center */}
           {!isCompactLandscape && (
             <div className="2xl:hidden inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-stone-950/85 border border-amber-500/30 text-[10px] font-display font-bold tracking-wider text-amber-300 shadow">
@@ -3555,6 +3585,26 @@ export function HUD() {
               Bị trói chân ({(rootedRemMs / 1000).toFixed(1)}s)
             </div>
           )}
+          {skillSlowRemMs > 0 && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/95 border border-cyan-400 text-cyan-200 text-[11px] font-bold shadow-lg">
+              ❄️ Làm chậm -{Math.round((1 - gameRefs.playerSkillSlow.mult) * 100)}% ({(skillSlowRemMs / 1000).toFixed(1)}s)
+            </div>
+          )}
+          {skillBuffRemMs > 0 && gameRefs.playerSkillBuff.activeStats.length > 0 && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/92 border border-emerald-400 text-emerald-200 text-[11px] font-bold shadow-lg">
+              ✨{' '}
+              {gameRefs.playerSkillBuff.activeStats
+                .map((st) => {
+                  if (st === 'SPEED') return `+${Math.round((gameRefs.playerSkillBuff.speedMult - 1) * 100)}% Tốc`;
+                  if (st === 'ATK') return `+${Math.round((gameRefs.playerSkillBuff.atkMult - 1) * 100)}% ATK`;
+                  if (st === 'DAMAGE_REDUCTION') return `-${Math.round(gameRefs.playerSkillBuff.damageReductionPct * 100)}% ST`;
+                  if (st === 'STAMINA_REGEN') return `×${gameRefs.playerSkillBuff.staminaRegenMult.toFixed(1)} Thể lực`;
+                  return st;
+                })
+                .join(' · ')}{' '}
+              ({(skillBuffRemMs / 1000).toFixed(1)}s)
+            </div>
+          )}
           {(windBuffRemMs > 0 || windStepRemMs > 0) && (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-950/92 border border-sky-400 text-sky-200 text-[11px] font-bold shadow-lg">
               <Wind className="w-3.5 h-3.5 text-sky-300" />
@@ -3709,19 +3759,6 @@ export function HUD() {
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
                   LMB
                 </span>
-                {!player.equippedMelee.isUnarmed && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      dropEquippedWeapon('MELEE');
-                    }}
-                    title={tr(language, 'Thả vũ khí cận chiến đang cầm [X]', 'Drop held melee weapon [X]')}
-                    className="pointer-events-auto absolute top-0.5 right-0.5 z-20 p-0.5 rounded bg-stone-950/85 hover:bg-rose-600/90 text-stone-400 hover:text-white transition"
-                  >
-                    <Trash2 className="w-2.5 h-2.5" />
-                  </button>
-                )}
               </div>
 
               {/* Slot 2: Equipped Bow + Arrow Count */}
@@ -3767,19 +3804,6 @@ export function HUD() {
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
                   RMB
                 </span>
-                {!player.equippedBow.isUnarmed && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      dropEquippedWeapon('BOW');
-                    }}
-                    title={tr(language, 'Thả cung đang cầm', 'Drop held bow')}
-                    className="pointer-events-auto absolute top-0.5 right-0.5 z-20 p-0.5 rounded bg-stone-950/85 hover:bg-rose-600/90 text-stone-400 hover:text-white transition"
-                  >
-                    <Trash2 className="w-2.5 h-2.5" />
-                  </button>
-                )}
               </div>
 
               {/* Slot 3: Weapon Art [R] */}
@@ -3933,47 +3957,23 @@ export function HUD() {
                   C
                 </span>
               </button>
-
-              {/* Slot 7: Inventory [I] (Forge/Shop is strictly in-world via [F] at Forge Altars) */}
-              <button
-                type="button"
-                data-tour="btn-bag"
-                onClick={() => toggleInventory()}
-                className="pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 border-amber-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95"
-                title={tr(language, 'Mở Kho Vũ Khí [I / Tab]', 'Open Equipment Bag [I / Tab]')}
-              >
-                <Backpack className="w-5 h-5 xl:w-6 xl:h-6 text-amber-300" />
-                <span className="text-[9px] xl:text-[10px] font-semibold text-amber-200 mt-0.5">
-                  {tr(language, 'Túi', 'Bag')}
-                </span>
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  I
-                </span>
-                <span
-                  className={`absolute -top-1.5 -right-1.5 px-1.5 min-w-[20px] h-4 xl:h-5 rounded-full text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center ${
-                    isBagFull ? 'bg-rose-500 text-white animate-pulse' : 'bg-amber-500 text-stone-950'
-                  }`}
-                >
-                  {usedBagSlots}/{maxBagSlots}
-                </span>
-              </button>
             </div>
           </div>
 
-          {/* Bottom-Right: Room Chat stacked cleanly above Dodge Cooldown & Controls (never overlaps!) */}
+          {/* Bottom-Right: Room Chat stacked cleanly above compact Dodge Bar & Keybind button */}
           <div className="flex flex-col items-end gap-1.5 shrink-0">
             <RoomChatBox compact={false} inline />
             <div
               data-tour="skill-dodge"
-              className="hidden md:flex items-center gap-2.5 xl:gap-3 bg-stone-950/90 border border-stone-700/70 rounded-xl px-3 py-1.5 xl:px-3.5 xl:py-2 text-[11px] xl:text-xs text-stone-300 shadow-lg whitespace-nowrap"
+              className="hidden md:flex items-center gap-2 bg-stone-950/90 border border-stone-700/70 rounded-xl px-3 py-1.5 text-[11px] text-stone-300 shadow-lg whitespace-nowrap"
             >
-              <div className="flex flex-col gap-1 min-w-[96px] xl:min-w-[110px]">
+              <div className="flex flex-col gap-1 min-w-[96px]">
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="font-semibold text-stone-100">Space</span>
                   <span
                     className={dodgeReady ? 'text-sky-300 font-semibold' : 'font-mono text-amber-300'}
                   >
-                    {dodgeReady ? tr(language, 'Sẵn sàng', 'Ready') : `${(dodgeRemMs / 1000).toFixed(1)}s`}
+                    {dodgeReady ? tr(language, 'Né', 'Dodge') : `${(dodgeRemMs / 1000).toFixed(1)}s`}
                   </span>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-stone-800 overflow-hidden">
@@ -3985,25 +3985,73 @@ export function HUD() {
                   />
                 </div>
               </div>
-              <span className="hidden xl:inline text-stone-600">|</span>
-              <div className="hidden xl:block">
-                <span className="font-semibold text-stone-100">WASD</span>{' '}
-                {tr(language, 'Di chuyển', 'Move')}
-              </div>
-              <span className="hidden xl:inline text-stone-600">|</span>
-              <div className="hidden xl:block">
-                <span className="font-semibold text-stone-100">F</span>{' '}
-                {tr(language, 'Nhặt / Mở', 'Loot / Open')}
-              </div>
-              <span className="hidden xl:inline text-stone-600">|</span>
-              <div className="hidden xl:block">
-                <span className="font-semibold text-stone-100">E</span>{' '}
-                {tr(language, 'Cung', 'Bow')}
-              </div>
+              <button
+                type="button"
+                onClick={() => setKeybindsOpen(true)}
+                title={tr(language, 'Xem bảng phím tắt [F1]', 'View Keybinds [F1]')}
+                className="pointer-events-auto px-2 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 border border-amber-500/35 text-amber-200 text-[10px] font-bold flex items-center gap-1 transition"
+              >
+                <Keyboard className="w-3.5 h-3.5 text-amber-300" />
+                <span>F1</span>
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Compact PC Keybinds Cheat-Sheet Modal ([F1]) */}
+      {keybindsOpen && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[65] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setKeybindsOpen(false)}
+        >
+          <div
+            className="w-full max-w-[520px] rounded-2xl bg-[#16100c] border-2 border-[#7c5a3a]/85 shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+              <div className="flex items-center gap-2 text-amber-200 font-display font-bold tracking-wider">
+                <Keyboard className="w-4 h-4 text-amber-400" />
+                <span>{tr(language, 'Bảng Phím Tắt PC / Laptop', 'PC / Laptop Keybinds')}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKeybindsOpen(false)}
+                className="p-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[65vh] overflow-y-auto pr-1">
+              {(['COMBAT', 'UTILITY'] as const).map((cat) => (
+                <div key={cat} className="space-y-1.5">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400/90 px-1">
+                    {cat === 'COMBAT'
+                      ? tr(language, 'Chiến đấu & Di chuyển', 'Combat & Movement')
+                      : tr(language, 'Tiện ích & Cửa sổ', 'Utilities & Windows')}
+                  </div>
+                  <div className="space-y-1">
+                    {KEYBIND_ENTRIES.filter((k) => k.category === cat).map((kb) => (
+                      <div
+                        key={kb.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0f0b08] border border-stone-800 text-[11px]"
+                      >
+                        <span className="text-stone-300">{language === 'en' ? kb.label.en : kb.label.vi}</span>
+                        <kbd className="px-1.5 py-0.5 rounded bg-stone-800 border border-amber-500/40 text-amber-200 font-mono text-[10px] font-bold shrink-0">
+                          {kb.keyLabel}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4-Skill Character Ability Bar (Keys 1..4 + Mobile Touch) */}
+      <CharacterSkillBar />
 
       {/* Mobile / Spectator Room Chat Box (Desktop living chat is stacked inline in bottom-right above!) */}
       {(isCompactLandscape || isSpectating) && <RoomChatBox compact={isCompactLandscape} />}

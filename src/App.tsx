@@ -14,13 +14,16 @@ import { PortalTravelModal } from './components/ui/PortalTravelModal';
 import { TutorialOverlay } from './components/ui/TutorialOverlay';
 import { useGameStore } from './store/useGameStore';
 import { soundEngine } from './utils/audio';
-import { fetchAndApplyLiveGameConfig } from './data/gameConfig';
+import { fetchAndApplyLiveGameConfig, getLiveGameConfig } from './data/gameConfig';
+import { gameRefs } from './store/gameRefs';
 import { fetchAndApplyLiveWorldRegions } from './data/worldRegionsStore';
 import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 import { fetchAndApplyLiveMapAssets } from './store/useMapAssetStore';
 import { fetchAndApplyLiveCreatureAssets } from './store/useCreatureAssetStore';
 import { fetchAndApplyLiveSkills } from './store/useSkillCatalogStore';
 import { fetchAndApplyLiveItemCatalog } from './store/useItemAssetStore';
+import { useCharacterStore } from './store/useCharacterStore';
+import { CharacterLockerModal } from './components/ui/CharacterLockerModal';
 
 const AdminPage = lazy(() =>
   import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
@@ -87,9 +90,31 @@ class GameErrorBoundary extends Component<
 function GameApp() {
   const started = useGameStore((s) => s.started);
   const gameOver = useGameStore((s) => s.gameOver);
+  const victory = useGameStore((s) => s.victory);
   const inBossFight = useGameStore((s) => s.localInActiveBossFight);
   const shrineLit = useGameStore((s) => s.shrineLit);
   const isNight = useGameStore((s) => s.isNight);
+  const mode = useGameStore((s) => s.mode);
+  const zone = useGameStore((s) => s.currentZone);
+  const forgeOpen = useGameStore((s) => s.forgeOpen);
+  const [inMobCombat, setInMobCombat] = useState(false);
+
+  // Track recent mob combat engagement (6s default hold) without per-frame React churn
+  useEffect(() => {
+    if (!started || gameOver) {
+      setInMobCombat(false);
+      return;
+    }
+    const id = window.setInterval(() => {
+      const holdMs = (getLiveGameConfig().audio?.combatHoldSec || 6) * 1000;
+      const now = performance.now();
+      const recentHit = gameRefs.lastAttackedAt > 0 && now - gameRefs.lastAttackedAt < holdMs;
+      const recentHurt = gameRefs.playerHurtFlashUntil > 0 && now - gameRefs.playerHurtFlashUntil < holdMs;
+      const engaged = recentHit || recentHurt;
+      setInMobCombat((prev) => (prev === engaged ? prev : engaged));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [started, gameOver]);
 
   // Load persisted live GameConfig & 3D Asset Skin Manifest from server on boot + unlock audio on user gesture
   useEffect(() => {
@@ -101,6 +126,7 @@ function GameApp() {
     void fetchAndApplyLiveCreatureAssets();
     void fetchAndApplyLiveSkills();
     void fetchAndApplyLiveItemCatalog();
+    void useCharacterStore.getState().loadCatalogAndProfile();
 
     // Re-sync live GameConfig whenever user switches back to the game tab (covers Solo mode without WebSocket)
     let lastFocusSyncAt = Date.now();
@@ -119,22 +145,28 @@ function GameApp() {
     };
   }, []);
 
-  // Dynamically switch strictly mutually-exclusive BGM (Boss > Victory > Night Eerie > Meadow Day)
+  // Dynamically switch strictly mutually-exclusive BGM across 8 contexts
   useEffect(() => {
     if (!started) {
-      soundEngine.setBgmMood('OFF');
+      soundEngine.setBgmContext('MENU');
       return;
     }
-    if (!gameOver && inBossFight) {
-      soundEngine.setBgmMood('BOSS');
-    } else if (shrineLit) {
-      soundEngine.setBgmMood('VICTORY');
+    if (victory || shrineLit) {
+      soundEngine.setBgmContext('VICTORY');
+    } else if (!gameOver && inBossFight) {
+      soundEngine.setBgmContext('BOSS');
+    } else if (!gameOver && mode === 'PVP') {
+      soundEngine.setBgmContext('PVP');
+    } else if (!gameOver && inMobCombat) {
+      soundEngine.setBgmContext('COMBAT');
     } else if (isNight) {
-      soundEngine.setBgmMood('NIGHT');
+      soundEngine.setBgmContext('EXPLORE_NIGHT');
+    } else if (forgeOpen || zone === 'START_CLEARING') {
+      soundEngine.setBgmContext('SAFE_ZONE');
     } else {
-      soundEngine.setBgmMood('MEADOW');
+      soundEngine.setBgmContext('EXPLORE_DAY');
     }
-  }, [started, gameOver, inBossFight, shrineLit, isNight]);
+  }, [started, gameOver, victory, inBossFight, shrineLit, isNight, mode, zone, forgeOpen, inMobCombat]);
 
   return (
     <main
@@ -157,6 +189,7 @@ function GameApp() {
       <PauseModal />
       <TutorialOverlay />
       <Overlays />
+      <CharacterLockerModal />
       <RoomToastStack />
       <LandscapeGate />
     </main>

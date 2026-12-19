@@ -1,6 +1,6 @@
 {
-  "snapshotHash": "433bbbd416feca98ae87ed49ee210ba32414a3af902f5e0f363b29fdcc0d4814",
-  "exportedAt": "2026-12-13T10:31:04.062Z",
+  "snapshotHash": "01a5843866bca051878dea8dcdcb388ee666a4bf93436b1108e2eb7201c166d0",
+  "exportedAt": "2026-12-16T16:24:25.219Z",
   "schemaVersion": 1,
   "includeInactiveSkins": false,
   "gameConfig": {
@@ -5903,6 +5903,3050 @@
           "vi": "“Một nhát chém nặng tựa bình minh giáng xuống bầy bóng tối.”"
         },
         "shopEnabled": true
+      },
+      "isBuiltin": true
+    }
+  ],
+  "characterDefinitions": [
+    {
+      "id": "forest_warden",
+      "slug": "forest_warden",
+      "archetype": "CUSTOM",
+      "isEnabled": true,
+      "sortOrder": 0,
+      "nameJson": {
+        "en": "",
+        "vi": ""
+      },
+      "titleJson": {
+        "en": "",
+        "vi": ""
+      },
+      "descriptionJson": {
+        "en": "",
+        "vi": ""
+      },
+      "loreJson": {
+        "en": "",
+        "vi": ""
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "",
+      "baseStatsJson": {},
+      "skillsJson": [],
+      "unlockConfigJson": {
+        "mode": "FREE"
+      },
+      "isBuiltin": false
+    },
+    {
+      "id": "qa_char_1796530964990",
+      "slug": "qa_char_1796530964990",
+      "archetype": "CUSTOM",
+      "isEnabled": true,
+      "sortOrder": 0,
+      "nameJson": {
+        "en": "",
+        "vi": ""
+      },
+      "titleJson": {
+        "en": "",
+        "vi": ""
+      },
+      "descriptionJson": {
+        "en": "",
+        "vi": ""
+      },
+      "loreJson": {
+        "en": "",
+        "vi": ""
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "",
+      "baseStatsJson": {},
+      "skillsJson": [],
+      "unlockConfigJson": {
+        "mode": "FREE"
+      },
+      "isBuiltin": false
+    },
+    {
+      "id": "qa_char_1796531016568",
+      "slug": "qa_char_1796531016568",
+      "archetype": "CUSTOM",
+      "isEnabled": true,
+      "sortOrder": 0,
+      "nameJson": {
+        "en": "",
+        "vi": ""
+      },
+      "titleJson": {
+        "en": "",
+        "vi": ""
+      },
+      "descriptionJson": {
+        "en": "",
+        "vi": ""
+      },
+      "loreJson": {
+        "en": "",
+        "vi": ""
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "",
+      "baseStatsJson": {},
+      "skillsJson": [],
+      "unlockConfigJson": {
+        "mode": "FREE"
+      },
+      "isBuiltin": false
+    },
+    {
+      "id": "qa_char_1796531076298",
+      "slug": "qa_char_1796531076298",
+      "archetype": "CUSTOM",
+      "isEnabled": true,
+      "sortOrder": 0,
+      "nameJson": {
+        "en": "",
+        "vi": ""
+      },
+      "titleJson": {
+        "en": "",
+        "vi": ""
+      },
+      "descriptionJson": {
+        "en": "",
+        "vi": ""
+      },
+      "loreJson": {
+        "en": "",
+        "vi": ""
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "",
+      "baseStatsJson": {},
+      "skillsJson": [],
+      "unlockConfigJson": {
+        "mode": "FREE"
+      },
+      "isBuiltin": false
+    },
+    {
+      "id": "sunblade_vanguard",
+      "slug": "sunblade_vanguard",
+      "archetype": "CUSTOM",
+      "isEnabled": true,
+      "sortOrder": 0,
+      "nameJson": {
+        "en": "",
+        "vi": ""
+      },
+      "titleJson": {
+        "en": "",
+        "vi": ""
+      },
+      "descriptionJson": {
+        "en": "",
+        "vi": ""
+      },
+      "loreJson": {
+        "en": "",
+        "vi": ""
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "",
+      "baseStatsJson": {},
+      "skillsJson": [],
+      "unlockConfigJson": {
+        "mode": "FREE"
+      },
+      "isBuiltin": false
+    },
+    {
+      "id": "char_swordsman",
+      "slug": "swordsman",
+      "archetype": "SWORDSMAN",
+      "isEnabled": true,
+      "sortOrder": 1,
+      "nameJson": {
+        "en": "Forest Warden",
+        "vi": "Kiếm Sĩ Rừng"
+      },
+      "titleJson": {
+        "en": "Meadow Blade Guardian",
+        "vi": "Người Bảo Hộ Thảo Nguyên"
+      },
+      "descriptionJson": {
+        "en": "Balanced melee vanguard wielding sweeping blade arcs, whirlwind vortices, and earth-shattering slams.",
+        "vi": "Chiến binh cận chiến cân bằng giữa công và thủ, sở hữu các đòn chém diện rộng và chấn động mặt đất mạnh mẽ."
+      },
+      "loreJson": {
+        "en": "Sworn protectors of Meadow’s Edge, the Forest Wardens temper Lumina-infused steel to hold back the mutations unleashed by the Ashfall Fracture.",
+        "vi": "Xuất thân từ đoàn kỵ sĩ giữ gìn ranh giới Đồng Cỏ Khởi Nguyên, các Kiếm Sĩ Rừng rèn luyện kiếm pháp hòa hợp cùng Quang Thạch để chặn đứng làn sóng dị biến sau Biến Cố Đêm Tàn Tro."
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "skin_swordsman_default",
+      "baseStatsJson": {
+        "maxHp": 115,
+        "baseAtk": 19,
+        "baseDef": 7,
+        "critMult": 1.55,
+        "critRate": 0.14,
+        "dodgeCost": 24,
+        "moveSpeed": 7.2,
+        "maxStamina": 105,
+        "baseInventorySlots": 16,
+        "staminaRegenPerSec": 22
+      },
+      "skillsJson": [
+        {
+          "id": "csk_swordsman_1",
+          "clip": "Skill_1",
+          "name": {
+            "en": "Dash Cleave",
+            "vi": "Trảm Lướt"
+          },
+          "slot": 1,
+          "slug": "dash_cleave",
+          "castTimeSec": 0.65,
+          "cooldownSec": 4,
+          "damageZones": [
+            {
+              "shape": "BOX",
+              "width": 2.2,
+              "length": 4.4,
+              "radius": 2.2,
+              "offsetX": 0,
+              "offsetY": 0.9,
+              "offsetZ": 2.1,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill1",
+              "knockback": 2.6,
+              "damageMult": 1.45,
+              "hitTimeSec": 0.28,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Lunge forward with a heavy blade slash cutting through enemies in a line.",
+            "vi": "Lướt nhanh về phía trước và tung nhát chém xuyên phá kẻ địch trên đường đi."
+          },
+          "staminaCost": 22,
+          "vfxColorHex": "#38bdf8",
+          "dashDistance": 4.2,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_swordsman_2",
+          "clip": "Skill_2",
+          "name": {
+            "en": "Radiant Whirlwind",
+            "vi": "Lốc Xoáy Quang Kiếm"
+          },
+          "slot": 2,
+          "slug": "radiant_whirlwind",
+          "castTimeSec": 0.8,
+          "cooldownSec": 6,
+          "damageZones": [
+            {
+              "shape": "CIRCLE",
+              "width": 3.4,
+              "length": 3.4,
+              "radius": 3.4,
+              "offsetX": 0,
+              "offsetY": 0.85,
+              "offsetZ": 0,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill2",
+              "knockback": 3.2,
+              "damageMult": 1.65,
+              "hitTimeSec": 0.34,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Spin 360° with a radiant blade vortex damaging all nearby foes.",
+            "vi": "Xoay tròn thanh kiếm 360° tạo cơn lốc ánh sáng chém toàn bộ kẻ địch xung quanh."
+          },
+          "staminaCost": 28,
+          "vfxColorHex": "#f59e0b",
+          "dashDistance": 0,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_swordsman_3",
+          "clip": "Skill_3",
+          "name": {
+            "en": "Crescent Wave",
+            "vi": "Kiếm Khí Xé Gió"
+          },
+          "slot": 3,
+          "slug": "crescent_wave",
+          "castTimeSec": 0.75,
+          "cooldownSec": 5.5,
+          "damageZones": [
+            {
+              "shape": "CONE",
+              "width": 3,
+              "length": 5.2,
+              "radius": 5.2,
+              "offsetX": 0,
+              "offsetY": 0.9,
+              "offsetZ": 0.4,
+              "angleDeg": 95,
+              "nodeName": "DMG_ZONE_Skill3",
+              "knockback": 3.5,
+              "damageMult": 1.75,
+              "hitTimeSec": 0.36,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Unleash an overhead crescent slash projecting a wide forward shockwave cone.",
+            "vi": "Bổ kiếm từ trên cao phóng ra luồng kiếm khí hình quạt cực mạnh phía trước."
+          },
+          "staminaCost": 26,
+          "vfxColorHex": "#fbbf24",
+          "dashDistance": 0,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_swordsman_4",
+          "clip": "Skill_4",
+          "name": {
+            "en": "Aegis Slam",
+            "vi": "Thánh Kiếm Giáng Trần"
+          },
+          "slot": 4,
+          "slug": "aegis_slam",
+          "castTimeSec": 0.9,
+          "cooldownSec": 10,
+          "damageZones": [
+            {
+              "shape": "CIRCLE",
+              "width": 4.3,
+              "length": 4.3,
+              "radius": 4.3,
+              "offsetX": 0,
+              "offsetY": 0.25,
+              "offsetZ": 1.1,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill4",
+              "knockback": 4.6,
+              "damageMult": 2.25,
+              "hitTimeSec": 0.42,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Leap and slam your sword into the earth for massive AoE shockwave and self-rally.",
+            "vi": "Nhảy lên giáng kiếm xuống đất gây chấn động diện rộng và hồi một phần sinh lực."
+          },
+          "staminaCost": 36,
+          "vfxColorHex": "#f97316",
+          "dashDistance": 1.5,
+          "statusEffect": {
+            "type": "SHIELD_HEAL",
+            "atkMult": 1,
+            "healPct": 0.12,
+            "speedMult": 1,
+            "durationSec": 4
+          }
+        }
+      ],
+      "unlockConfigJson": {
+        "mode": "FREE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 0,
+        "exchangeCosts": [],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "char_rogue",
+      "slug": "rogue",
+      "archetype": "ROGUE",
+      "isEnabled": true,
+      "sortOrder": 2,
+      "nameJson": {
+        "en": "Shadow Rogue",
+        "vi": "Đạo Chích Bóng Đêm"
+      },
+      "titleJson": {
+        "en": "Phantom Twin-Blade",
+        "vi": "Lưỡi Dao Vô Hình"
+      },
+      "descriptionJson": {
+        "en": "Hyper-agile assassin with high crit rate, blinding twin-dagger flurries, fan of daggers, and shadow veil.",
+        "vi": "Sát thủ cơ động bậc nhất với tốc độ di chuyển cao, tỷ lệ chí mạng vượt trội cùng bộ chiêu lướt và phi tiêu liên hoàn."
+      },
+      "loreJson": {
+        "en": "Former scouts of the Dusk Guild who slip silently through misted woods, claiming rare Mana Stones before enemies ever spot their silhouette.",
+        "vi": "Từng là những kẻ trinh sát của Hội Bóng Mờ, các Đạo Chích di chuyển không tiếng động qua những khu rừng sương mù để săn lùng Ma Thạch quý hiếm trước khi kẻ địch kịp nhận ra."
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "skin_rogue_default",
+      "baseStatsJson": {
+        "maxHp": 92,
+        "baseAtk": 21,
+        "baseDef": 4,
+        "critMult": 1.75,
+        "critRate": 0.28,
+        "dodgeCost": 18,
+        "moveSpeed": 8.15,
+        "maxStamina": 120,
+        "baseInventorySlots": 16,
+        "staminaRegenPerSec": 26
+      },
+      "skillsJson": [
+        {
+          "id": "csk_rogue_1",
+          "clip": "Skill_1",
+          "name": {
+            "en": "Shadow Lunge",
+            "vi": "Ám Ảnh Đột Kích"
+          },
+          "slot": 1,
+          "slug": "shadow_lunge",
+          "castTimeSec": 0.52,
+          "cooldownSec": 3.2,
+          "damageZones": [
+            {
+              "shape": "BOX",
+              "width": 1.8,
+              "length": 5.5,
+              "radius": 1.8,
+              "offsetX": 0,
+              "offsetY": 0.85,
+              "offsetZ": 2.6,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill1",
+              "knockback": 1.8,
+              "damageMult": 1.5,
+              "hitTimeSec": 0.2,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 20
+            }
+          ],
+          "description": {
+            "en": "Blink-lunge through foes in a razor-thin shadow dash with lethal precision.",
+            "vi": "Hóa bóng lao xuyên mục tiêu với tốc độ chớp nhoáng, gây chí mạng cao."
+          },
+          "staminaCost": 18,
+          "vfxColorHex": "#a855f7",
+          "dashDistance": 5.5,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_rogue_2",
+          "clip": "Skill_2",
+          "name": {
+            "en": "Fan of Daggers",
+            "vi": "Phi Tiêu Bóng Tối"
+          },
+          "slot": 2,
+          "slug": "fan_of_daggers",
+          "castTimeSec": 0.58,
+          "cooldownSec": 4.5,
+          "damageZones": [
+            {
+              "shape": "PROJECTILE",
+              "width": 1,
+              "length": 11,
+              "radius": 0.55,
+              "offsetX": 0,
+              "offsetY": 1.05,
+              "offsetZ": 0.65,
+              "angleDeg": 52,
+              "nodeName": "DMG_ZONE_Skill2",
+              "knockback": 1.4,
+              "damageMult": 0.85,
+              "hitTimeSec": 0.25,
+              "innerRadius": 0,
+              "projectileCount": 5,
+              "projectileSpeed": 22
+            }
+          ],
+          "description": {
+            "en": "Hurl 5 shadow daggers in a deadly spread fan toward your aim direction.",
+            "vi": "Phóng 5 lưỡi dao bóng tối hình quạt tầm xa xuyên thấu mục tiêu phía trước."
+          },
+          "staminaCost": 22,
+          "vfxColorHex": "#ec4899",
+          "dashDistance": -1.2,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_rogue_3",
+          "clip": "Skill_3",
+          "name": {
+            "en": "Twin Blade Flurry",
+            "vi": "Vũ Điệu Song Đao"
+          },
+          "slot": 3,
+          "slug": "twin_blade_flurry",
+          "castTimeSec": 0.68,
+          "cooldownSec": 5,
+          "damageZones": [
+            {
+              "shape": "CONE",
+              "width": 2.6,
+              "length": 3.8,
+              "radius": 3.8,
+              "offsetX": 0,
+              "offsetY": 0.9,
+              "offsetZ": 0.35,
+              "angleDeg": 120,
+              "nodeName": "DMG_ZONE_Skill3",
+              "knockback": 2,
+              "damageMult": 1.9,
+              "hitTimeSec": 0.28,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Unleash a blinding twin-dagger flurry slicing everything in front of you.",
+            "vi": "Liên hoàn chém song đoản kiếm cực nhanh vào vùng quạt cận chiến."
+          },
+          "staminaCost": 24,
+          "vfxColorHex": "#f43f5e",
+          "dashDistance": 0.8,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_rogue_4",
+          "clip": "Skill_4",
+          "name": {
+            "en": "Phantom Veil",
+            "vi": "Sương Mù Ẩn Thân"
+          },
+          "slot": 4,
+          "slug": "phantom_veil",
+          "castTimeSec": 0.65,
+          "cooldownSec": 9,
+          "damageZones": [
+            {
+              "shape": "RING",
+              "width": 4.2,
+              "length": 4.2,
+              "radius": 4.2,
+              "offsetX": 0,
+              "offsetY": 0.45,
+              "offsetZ": 0,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill4",
+              "knockback": 3.8,
+              "damageMult": 1.6,
+              "hitTimeSec": 0.24,
+              "innerRadius": 0.8,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Detonate a shadow-smoke ring around you, damaging foes and granting a burst of speed.",
+            "vi": "Kích nổ vòng khói bóng tối gây sát thương xung quanh và tăng mạnh tốc độ di chuyển."
+          },
+          "staminaCost": 30,
+          "vfxColorHex": "#8b5cf6",
+          "dashDistance": 0,
+          "statusEffect": {
+            "type": "SPEED_STEALTH",
+            "atkMult": 1.15,
+            "healPct": 0,
+            "speedMult": 1.38,
+            "durationSec": 4
+          }
+        }
+      ],
+      "unlockConfigJson": {
+        "mode": "FREE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 0,
+        "exchangeCosts": [],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "char_mage",
+      "slug": "mage",
+      "archetype": "MAGE",
+      "isEnabled": true,
+      "sortOrder": 3,
+      "nameJson": {
+        "en": "Astral Mage",
+        "vi": "Pháp Sư Tinh Quang"
+      },
+      "titleJson": {
+        "en": "Spire Arcane Weaver",
+        "vi": "Học Giả Tháp Quang Thạch"
+      },
+      "descriptionJson": {
+        "en": "Ranged arcane master commanding astral bolts, knockback novas, frost tempests, and phase-blink surges.",
+        "vi": "Bậc thầy phép thuật tầm xa điều khiển năng lượng tinh vân, bão băng diện rộng và dịch chuyển thời không."
+      },
+      "loreJson": {
+        "en": "Last scholars of the Astral Spire who resonate directly with fragments of the Lumina Core to weave devastating elemental storms.",
+        "vi": "Các học giả cuối cùng của Tháp Tinh Quang nắm giữ bí thuật cộng hưởng trực tiếp với Lõi Quang Thạch vỡ nát, biến luồng ma lực hỗn loạn thành những trận bão phép hủy diệt."
+      },
+      "iconBlobSha256": null,
+      "defaultSkinId": "skin_mage_default",
+      "baseStatsJson": {
+        "maxHp": 88,
+        "baseAtk": 24,
+        "baseDef": 3,
+        "critMult": 1.65,
+        "critRate": 0.18,
+        "dodgeCost": 22,
+        "moveSpeed": 7,
+        "maxStamina": 115,
+        "baseInventorySlots": 16,
+        "staminaRegenPerSec": 25
+      },
+      "skillsJson": [
+        {
+          "id": "csk_mage_1",
+          "clip": "Skill_1",
+          "name": {
+            "en": "Astral Bolt",
+            "vi": "Cầu Lửa Tinh Vân"
+          },
+          "slot": 1,
+          "slug": "astral_bolt",
+          "castTimeSec": 0.6,
+          "cooldownSec": 3.5,
+          "damageZones": [
+            {
+              "shape": "PROJECTILE",
+              "width": 1.1,
+              "length": 14,
+              "radius": 0.65,
+              "offsetX": 0,
+              "offsetY": 1.15,
+              "offsetZ": 0.75,
+              "angleDeg": 24,
+              "nodeName": "DMG_ZONE_Skill1",
+              "knockback": 2,
+              "damageMult": 1.1,
+              "hitTimeSec": 0.26,
+              "innerRadius": 0,
+              "projectileCount": 3,
+              "projectileSpeed": 19
+            }
+          ],
+          "description": {
+            "en": "Fire a volley of 3 concentrated astral energy bolts along your aim.",
+            "vi": "Phóng 3 quả cầu năng lượng tinh quang bay xuyên về phía mục tiêu."
+          },
+          "staminaCost": 20,
+          "vfxColorHex": "#38bdf8",
+          "dashDistance": 0,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_mage_2",
+          "clip": "Skill_2",
+          "name": {
+            "en": "Arcane Nova",
+            "vi": "Vòng Ấn Bùng Nổ"
+          },
+          "slot": 2,
+          "slug": "arcane_nova",
+          "castTimeSec": 0.72,
+          "cooldownSec": 6,
+          "damageZones": [
+            {
+              "shape": "RING",
+              "width": 4.6,
+              "length": 4.6,
+              "radius": 4.6,
+              "offsetX": 0,
+              "offsetY": 0.6,
+              "offsetZ": 0,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill2",
+              "knockback": 5.2,
+              "damageMult": 1.65,
+              "hitTimeSec": 0.36,
+              "innerRadius": 0.5,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Release a pulsing arcane shock-ring knocking back surrounding enemies.",
+            "vi": "Giải phóng vòng ấn ma pháp đẩy lùi toàn bộ kẻ địch áp sát."
+          },
+          "staminaCost": 26,
+          "vfxColorHex": "#818cf8",
+          "dashDistance": 0,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_mage_3",
+          "clip": "Skill_3",
+          "name": {
+            "en": "Frost Tempest",
+            "vi": "Bão Băng Thánh Điện"
+          },
+          "slot": 3,
+          "slug": "frost_tempest",
+          "castTimeSec": 0.85,
+          "cooldownSec": 7.5,
+          "damageZones": [
+            {
+              "shape": "CIRCLE",
+              "width": 4.2,
+              "length": 4.2,
+              "radius": 4.2,
+              "offsetX": 0,
+              "offsetY": 0.35,
+              "offsetZ": 4.5,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill3",
+              "knockback": 2.4,
+              "damageMult": 2.15,
+              "hitTimeSec": 0.45,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Summon a crystalline frost tempest ahead dealing heavy area damage.",
+            "vi": "Triệu hồi cơn bão băng tinh thể phía trước gây sát thương diện rộng lớn."
+          },
+          "staminaCost": 32,
+          "vfxColorHex": "#22d3ee",
+          "dashDistance": 0,
+          "statusEffect": null
+        },
+        {
+          "id": "csk_mage_4",
+          "clip": "Skill_4",
+          "name": {
+            "en": "Blink Surge",
+            "vi": "Dịch Chuyển Thời Không"
+          },
+          "slot": 4,
+          "slug": "blink_surge",
+          "castTimeSec": 0.6,
+          "cooldownSec": 8.5,
+          "damageZones": [
+            {
+              "shape": "CIRCLE",
+              "width": 3.6,
+              "length": 3.6,
+              "radius": 3.6,
+              "offsetX": 0,
+              "offsetY": 0.5,
+              "offsetZ": 1.8,
+              "angleDeg": 360,
+              "nodeName": "DMG_ZONE_Skill4",
+              "knockback": 3.5,
+              "damageMult": 1.8,
+              "hitTimeSec": 0.3,
+              "innerRadius": 0,
+              "projectileCount": 1,
+              "projectileSpeed": 18
+            }
+          ],
+          "description": {
+            "en": "Phase-blink forward and detonate an astral surge at your arrival point.",
+            "vi": "Dịch chuyển chớp nhoáng về phía trước và kích nổ luồng tinh quang tại điểm đáp."
+          },
+          "staminaCost": 28,
+          "vfxColorHex": "#c084fc",
+          "dashDistance": 6.5,
+          "statusEffect": {
+            "type": "SHIELD_HEAL",
+            "atkMult": 1,
+            "healPct": 0.1,
+            "speedMult": 1.15,
+            "durationSec": 3.5
+          }
+        }
+      ],
+      "unlockConfigJson": {
+        "mode": "FREE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 0,
+        "exchangeCosts": [],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    }
+  ],
+  "characterSkins": [
+    {
+      "id": "skin_mage_ashfall",
+      "slug": "mage_ashfall_archmage",
+      "characterId": "char_mage",
+      "rarity": "LEGENDARY",
+      "isDefault": false,
+      "isEnabled": true,
+      "nameJson": {
+        "en": "Ashfall Archmage",
+        "vi": "Học Giả Tàn Tro"
+      },
+      "descriptionJson": {
+        "en": "Ember-violet archmage robe with gilded crown, runic fire-crystal staff, and floating radiant halo.",
+        "vi": "Áo choàng đại pháp sư tím tro viền vàng cổ, vương miện quang thạch và vòng hào quang lửa nổi sau lưng."
+      },
+      "loreJson": {
+        "en": "Clad in the relics of the Archmage who sealed the Ashfall Rift, its floating halo still echoes the primal pulse of the Lumina Core.",
+        "vi": "Khoác lên di vật của Đại Pháp Sư từng phong ấn khe nứt Tàn Tro, vòng hào quang sau lưng vẫn lưu giữ nhịp đập nguyên sơ của Lõi Quang Thạch."
+      },
+      "flavorQuoteJson": {
+        "en": "“From the cinders of a shattered age, I kindle a new sun.”",
+        "vi": "“Từ đống tro tàn của kỷ nguyên cũ, ta nhóm lại mặt trời mới.”"
+      },
+      "originJson": {
+        "en": "Lumina Shard Shop or Essence Exchange Counter.",
+        "vi": "Cửa Hàng Quang Thạch hoặc Quầy Trao Đổi Tinh Hoa."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/characters/char_mage_ashfall.glb",
+      "modelMetaJson": {
+        "meshCount": 7,
+        "nodeNames": [
+          "Arm_L",
+          "Weapon",
+          "Arm_R",
+          "Head",
+          "Leg_L",
+          "Leg_R",
+          "VFX_Origin",
+          "Body",
+          "DMG_ZONE_Skill1",
+          "DMG_ZONE_Skill2",
+          "DMG_ZONE_Skill3",
+          "DMG_ZONE_Skill4",
+          "PlayerRoot"
+        ],
+        "animations": [
+          {
+            "name": "idle",
+            "durationSec": 1.5,
+            "channelCount": 4
+          },
+          {
+            "name": "walk",
+            "durationSec": 1,
+            "channelCount": 7
+          },
+          {
+            "name": "run",
+            "durationSec": 0.67,
+            "channelCount": 6
+          },
+          {
+            "name": "dodge",
+            "durationSec": 0.58,
+            "channelCount": 6
+          },
+          {
+            "name": "hurt",
+            "durationSec": 0.42,
+            "channelCount": 5
+          },
+          {
+            "name": "death",
+            "durationSec": 0.83,
+            "channelCount": 6
+          },
+          {
+            "name": "Skill_1",
+            "durationSec": 0.67,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_2",
+            "durationSec": 0.83,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_3",
+            "durationSec": 0.92,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_4",
+            "durationSec": 0.67,
+            "channelCount": 5
+          }
+        ],
+        "triangleCount": 1796,
+        "detectedSkills": [
+          {
+            "id": "csk_skill_1_1",
+            "clip": "Skill_1",
+            "name": {
+              "en": "Skill 1",
+              "vi": "Kỹ Năng 1"
+            },
+            "slot": 1,
+            "slug": "skill_1",
+            "castTimeSec": 0.67,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "PROJECTILE",
+                "width": 1.1,
+                "length": 14,
+                "radius": 0.65,
+                "offsetX": 0,
+                "offsetY": 1.15,
+                "offsetZ": 0.75,
+                "angleDeg": 24,
+                "nodeName": "DMG_ZONE_Skill1",
+                "knockback": 2,
+                "damageMult": 1.1,
+                "hitTimeSec": 0.26,
+                "innerRadius": 0,
+                "projectileCount": 3,
+                "projectileSpeed": 19
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_2_2",
+            "clip": "Skill_2",
+            "name": {
+              "en": "Skill 2",
+              "vi": "Kỹ Năng 2"
+            },
+            "slot": 2,
+            "slug": "skill_2",
+            "castTimeSec": 0.83,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "RING",
+                "width": 4.6,
+                "length": 4.6,
+                "radius": 4.6,
+                "offsetX": 0,
+                "offsetY": 0.6,
+                "offsetZ": 0,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill2",
+                "knockback": 5.2,
+                "damageMult": 1.65,
+                "hitTimeSec": 0.36,
+                "innerRadius": 0.5,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_3_3",
+            "clip": "Skill_3",
+            "name": {
+              "en": "Skill 3",
+              "vi": "Kỹ Năng 3"
+            },
+            "slot": 3,
+            "slug": "skill_3",
+            "castTimeSec": 0.92,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 4.2,
+                "length": 4.2,
+                "radius": 4.2,
+                "offsetX": 0,
+                "offsetY": 0.35,
+                "offsetZ": 4.5,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill3",
+                "knockback": 2.4,
+                "damageMult": 2.15,
+                "hitTimeSec": 0.45,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_4_4",
+            "clip": "Skill_4",
+            "name": {
+              "en": "Skill 4",
+              "vi": "Kỹ Năng 4"
+            },
+            "slot": 4,
+            "slug": "skill_4",
+            "castTimeSec": 0.67,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 3.6,
+                "length": 3.6,
+                "radius": 3.6,
+                "offsetX": 0,
+                "offsetY": 0.5,
+                "offsetZ": 1.8,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill4",
+                "knockback": 3.5,
+                "damageMult": 1.8,
+                "hitTimeSec": 0.3,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          }
+        ],
+        "detectedDamageZones": [
+          {
+            "shape": "PROJECTILE",
+            "width": 1.1,
+            "length": 14,
+            "radius": 0.65,
+            "offsetX": 0,
+            "offsetY": 1.15,
+            "offsetZ": 0.75,
+            "angleDeg": 24,
+            "nodeName": "DMG_ZONE_Skill1",
+            "knockback": 2,
+            "skillSlot": 1,
+            "damageMult": 1.1,
+            "hitTimeSec": 0.26,
+            "innerRadius": 0,
+            "projectileCount": 3,
+            "projectileSpeed": 19
+          },
+          {
+            "shape": "RING",
+            "width": 4.6,
+            "length": 4.6,
+            "radius": 4.6,
+            "offsetX": 0,
+            "offsetY": 0.6,
+            "offsetZ": 0,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill2",
+            "knockback": 5.2,
+            "skillSlot": 2,
+            "damageMult": 1.65,
+            "hitTimeSec": 0.36,
+            "innerRadius": 0.5,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 4.2,
+            "length": 4.2,
+            "radius": 4.2,
+            "offsetX": 0,
+            "offsetY": 0.35,
+            "offsetZ": 4.5,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill3",
+            "knockback": 2.4,
+            "skillSlot": 3,
+            "damageMult": 2.15,
+            "hitTimeSec": 0.45,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 3.6,
+            "length": 3.6,
+            "radius": 3.6,
+            "offsetX": 0,
+            "offsetY": 0.5,
+            "offsetZ": 1.8,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill4",
+            "knockback": 3.5,
+            "skillSlot": 4,
+            "damageMult": 1.8,
+            "hitTimeSec": 0.3,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          }
+        ]
+      },
+      "transformJson": {
+        "scale": 1,
+        "offsetY": 0,
+        "tintHex": "",
+        "emissiveHex": "",
+        "rotationYDeg": 0
+      },
+      "animationBindingsJson": {
+        "run": "run",
+        "hurt": "hurt",
+        "idle": "idle",
+        "walk": "walk",
+        "death": "death",
+        "dodge": "dodge",
+        "skill1": "Skill_1",
+        "skill2": "Skill_2",
+        "skill3": "Skill_3",
+        "skill4": "Skill_4"
+      },
+      "ambientVfxJson": {
+        "color": "#f59e0b",
+        "speed": 1.15,
+        "preset": "GOLDEN_SPARKLE",
+        "radius": 0.95,
+        "intensity": 1.25
+      },
+      "acquisitionJson": {
+        "mode": "SHOP_AND_EXCHANGE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 280,
+        "exchangeCosts": [
+          {
+            "qty": 3,
+            "itemId": "mana_stone_void"
+          }
+        ],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "SHOP",
+          "EXCHANGE",
+          "FORGE",
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "skin_mage_default",
+      "slug": "mage_astral_default",
+      "characterId": "char_mage",
+      "rarity": "COMMON",
+      "isDefault": true,
+      "isEnabled": true,
+      "nameJson": {
+        "en": "Astral Mage",
+        "vi": "Pháp Sư Tinh Quang"
+      },
+      "descriptionJson": {
+        "en": "Royal sapphire high-collar robe, pointed arcane hat, and floating crystal-orb staff.",
+        "vi": "Áo choàng xanh lam cổ cao, mũ nhọn cổ điển và quyền trượng gắn pha lê tinh vân phát sáng."
+      },
+      "loreJson": {
+        "en": "Traditional attire of the Astral Spire, stitched with gilded conduits to stabilize ranged arcane channeling.",
+        "vi": "Lễ phục truyền thống của Tháp Tinh Quang, thêu các đường chỉ vàng giúp dẫn truyền ma lực ổn định khi thi triển phép thuật tầm xa."
+      },
+      "flavorQuoteJson": {
+        "en": "“Starlight never fades; it merely awaits one who knows how to listen.”",
+        "vi": "“Ánh sao không bao giờ tắt, chúng chỉ chờ người biết lắng nghe.”"
+      },
+      "originJson": {
+        "en": "Starter outfit of the Astral Mage.",
+        "vi": "Trang phục khởi đầu của Pháp Sư Tinh Quang."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/characters/char_mage_default.glb",
+      "modelMetaJson": {
+        "meshCount": 7,
+        "nodeNames": [
+          "Arm_L",
+          "Weapon",
+          "Arm_R",
+          "Head",
+          "Leg_L",
+          "Leg_R",
+          "VFX_Origin",
+          "Body",
+          "DMG_ZONE_Skill1",
+          "DMG_ZONE_Skill2",
+          "DMG_ZONE_Skill3",
+          "DMG_ZONE_Skill4",
+          "PlayerRoot"
+        ],
+        "animations": [
+          {
+            "name": "idle",
+            "durationSec": 1.5,
+            "channelCount": 4
+          },
+          {
+            "name": "walk",
+            "durationSec": 1,
+            "channelCount": 7
+          },
+          {
+            "name": "run",
+            "durationSec": 0.67,
+            "channelCount": 6
+          },
+          {
+            "name": "dodge",
+            "durationSec": 0.58,
+            "channelCount": 6
+          },
+          {
+            "name": "hurt",
+            "durationSec": 0.42,
+            "channelCount": 5
+          },
+          {
+            "name": "death",
+            "durationSec": 0.83,
+            "channelCount": 6
+          },
+          {
+            "name": "Skill_1",
+            "durationSec": 0.67,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_2",
+            "durationSec": 0.83,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_3",
+            "durationSec": 0.92,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_4",
+            "durationSec": 0.67,
+            "channelCount": 5
+          }
+        ],
+        "triangleCount": 1504,
+        "detectedSkills": [
+          {
+            "id": "csk_skill_1_1",
+            "clip": "Skill_1",
+            "name": {
+              "en": "Skill 1",
+              "vi": "Kỹ Năng 1"
+            },
+            "slot": 1,
+            "slug": "skill_1",
+            "castTimeSec": 0.67,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "PROJECTILE",
+                "width": 1.1,
+                "length": 14,
+                "radius": 0.65,
+                "offsetX": 0,
+                "offsetY": 1.15,
+                "offsetZ": 0.75,
+                "angleDeg": 24,
+                "nodeName": "DMG_ZONE_Skill1",
+                "knockback": 2,
+                "damageMult": 1.1,
+                "hitTimeSec": 0.26,
+                "innerRadius": 0,
+                "projectileCount": 3,
+                "projectileSpeed": 19
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_2_2",
+            "clip": "Skill_2",
+            "name": {
+              "en": "Skill 2",
+              "vi": "Kỹ Năng 2"
+            },
+            "slot": 2,
+            "slug": "skill_2",
+            "castTimeSec": 0.83,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "RING",
+                "width": 4.6,
+                "length": 4.6,
+                "radius": 4.6,
+                "offsetX": 0,
+                "offsetY": 0.6,
+                "offsetZ": 0,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill2",
+                "knockback": 5.2,
+                "damageMult": 1.65,
+                "hitTimeSec": 0.36,
+                "innerRadius": 0.5,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_3_3",
+            "clip": "Skill_3",
+            "name": {
+              "en": "Skill 3",
+              "vi": "Kỹ Năng 3"
+            },
+            "slot": 3,
+            "slug": "skill_3",
+            "castTimeSec": 0.92,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 4.2,
+                "length": 4.2,
+                "radius": 4.2,
+                "offsetX": 0,
+                "offsetY": 0.35,
+                "offsetZ": 4.5,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill3",
+                "knockback": 2.4,
+                "damageMult": 2.15,
+                "hitTimeSec": 0.45,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_4_4",
+            "clip": "Skill_4",
+            "name": {
+              "en": "Skill 4",
+              "vi": "Kỹ Năng 4"
+            },
+            "slot": 4,
+            "slug": "skill_4",
+            "castTimeSec": 0.67,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 3.6,
+                "length": 3.6,
+                "radius": 3.6,
+                "offsetX": 0,
+                "offsetY": 0.5,
+                "offsetZ": 1.8,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill4",
+                "knockback": 3.5,
+                "damageMult": 1.8,
+                "hitTimeSec": 0.3,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          }
+        ],
+        "detectedDamageZones": [
+          {
+            "shape": "PROJECTILE",
+            "width": 1.1,
+            "length": 14,
+            "radius": 0.65,
+            "offsetX": 0,
+            "offsetY": 1.15,
+            "offsetZ": 0.75,
+            "angleDeg": 24,
+            "nodeName": "DMG_ZONE_Skill1",
+            "knockback": 2,
+            "skillSlot": 1,
+            "damageMult": 1.1,
+            "hitTimeSec": 0.26,
+            "innerRadius": 0,
+            "projectileCount": 3,
+            "projectileSpeed": 19
+          },
+          {
+            "shape": "RING",
+            "width": 4.6,
+            "length": 4.6,
+            "radius": 4.6,
+            "offsetX": 0,
+            "offsetY": 0.6,
+            "offsetZ": 0,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill2",
+            "knockback": 5.2,
+            "skillSlot": 2,
+            "damageMult": 1.65,
+            "hitTimeSec": 0.36,
+            "innerRadius": 0.5,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 4.2,
+            "length": 4.2,
+            "radius": 4.2,
+            "offsetX": 0,
+            "offsetY": 0.35,
+            "offsetZ": 4.5,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill3",
+            "knockback": 2.4,
+            "skillSlot": 3,
+            "damageMult": 2.15,
+            "hitTimeSec": 0.45,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 3.6,
+            "length": 3.6,
+            "radius": 3.6,
+            "offsetX": 0,
+            "offsetY": 0.5,
+            "offsetZ": 1.8,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill4",
+            "knockback": 3.5,
+            "skillSlot": 4,
+            "damageMult": 1.8,
+            "hitTimeSec": 0.3,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          }
+        ]
+      },
+      "transformJson": {
+        "scale": 1,
+        "offsetY": 0,
+        "tintHex": "",
+        "emissiveHex": "",
+        "rotationYDeg": 0
+      },
+      "animationBindingsJson": {
+        "run": "run",
+        "hurt": "hurt",
+        "idle": "idle",
+        "walk": "walk",
+        "death": "death",
+        "dodge": "dodge",
+        "skill1": "Skill_1",
+        "skill2": "Skill_2",
+        "skill3": "Skill_3",
+        "skill4": "Skill_4"
+      },
+      "ambientVfxJson": {
+        "color": "#38bdf8",
+        "speed": 1,
+        "preset": "ARCANE_ORBS",
+        "radius": 0.85,
+        "intensity": 0.9
+      },
+      "acquisitionJson": {
+        "mode": "FREE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 0,
+        "exchangeCosts": [],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "skin_rogue_bloodmoon",
+      "slug": "rogue_bloodmoon_assassin",
+      "characterId": "char_rogue",
+      "rarity": "LEGENDARY",
+      "isDefault": false,
+      "isEnabled": true,
+      "nameJson": {
+        "en": "Bloodmoon Assassin",
+        "vi": "Thích Khách Huyết Nguyệt"
+      },
+      "descriptionJson": {
+        "en": "Crimson-black split mantle with gold trim, silver fox mask, and glowing bloodmoon twin blades.",
+        "vi": "Áo choàng đỏ thẫm viền vàng kim, mặt nạ hồ ly bạc và cặp song đoản kiếm phát ánh sáng huyết nguyệt."
+      },
+      "loreJson": {
+        "en": "Whenever a bloodmoon rises over the canopy, legend speaks of a crimson silhouette reclaiming stolen Mana Stones from the Ancient Shrine.",
+        "vi": "Mỗi kỳ trăng máu mọc lên trên đỉnh rừng, truyền thuyết kể rằng một bóng áo đỏ sẽ xuất hiện để thu hồi những mảnh Ma Thạch bị đánh cắp khỏi Đền Cổ."
+      },
+      "flavorQuoteJson": {
+        "en": "“Beneath the crimson moon, every shadow bows.”",
+        "vi": "“Dưới ánh trăng đỏ, mọi bóng tối đều cúi đầu.”"
+      },
+      "originJson": {
+        "en": "Purchase with Lumina Shards or barter with Bloodmoon Mana Stones.",
+        "vi": "Mua bằng Quang Thạch hoặc trao đổi bằng Ma Thạch Huyết Nguyệt."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/characters/char_rogue_bloodmoon.glb",
+      "modelMetaJson": {
+        "meshCount": 7,
+        "nodeNames": [
+          "Arm_L",
+          "Weapon",
+          "Arm_R",
+          "Head",
+          "Leg_L",
+          "Leg_R",
+          "VFX_Origin",
+          "Body",
+          "DMG_ZONE_Skill1",
+          "DMG_ZONE_Skill2",
+          "DMG_ZONE_Skill3",
+          "DMG_ZONE_Skill4",
+          "PlayerRoot"
+        ],
+        "animations": [
+          {
+            "name": "idle",
+            "durationSec": 1.5,
+            "channelCount": 4
+          },
+          {
+            "name": "walk",
+            "durationSec": 1,
+            "channelCount": 7
+          },
+          {
+            "name": "run",
+            "durationSec": 0.67,
+            "channelCount": 6
+          },
+          {
+            "name": "dodge",
+            "durationSec": 0.58,
+            "channelCount": 6
+          },
+          {
+            "name": "hurt",
+            "durationSec": 0.42,
+            "channelCount": 5
+          },
+          {
+            "name": "death",
+            "durationSec": 0.83,
+            "channelCount": 6
+          },
+          {
+            "name": "Skill_1",
+            "durationSec": 0.63,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_2",
+            "durationSec": 0.67,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_3",
+            "durationSec": 0.75,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_4",
+            "durationSec": 0.75,
+            "channelCount": 4
+          }
+        ],
+        "triangleCount": 1212,
+        "detectedSkills": [
+          {
+            "id": "csk_skill_1_1",
+            "clip": "Skill_1",
+            "name": {
+              "en": "Skill 1",
+              "vi": "Kỹ Năng 1"
+            },
+            "slot": 1,
+            "slug": "skill_1",
+            "castTimeSec": 0.63,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "BOX",
+                "width": 1.8,
+                "length": 5.5,
+                "radius": 1.8,
+                "offsetX": 0,
+                "offsetY": 0.85,
+                "offsetZ": 2.6,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill1",
+                "knockback": 1.8,
+                "damageMult": 1.5,
+                "hitTimeSec": 0.2,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_2_2",
+            "clip": "Skill_2",
+            "name": {
+              "en": "Skill 2",
+              "vi": "Kỹ Năng 2"
+            },
+            "slot": 2,
+            "slug": "skill_2",
+            "castTimeSec": 0.67,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "PROJECTILE",
+                "width": 1,
+                "length": 11,
+                "radius": 0.55,
+                "offsetX": 0,
+                "offsetY": 1.05,
+                "offsetZ": 0.65,
+                "angleDeg": 52,
+                "nodeName": "DMG_ZONE_Skill2",
+                "knockback": 1.4,
+                "damageMult": 0.85,
+                "hitTimeSec": 0.25,
+                "innerRadius": 0,
+                "projectileCount": 5,
+                "projectileSpeed": 22
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_3_3",
+            "clip": "Skill_3",
+            "name": {
+              "en": "Skill 3",
+              "vi": "Kỹ Năng 3"
+            },
+            "slot": 3,
+            "slug": "skill_3",
+            "castTimeSec": 0.75,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CONE",
+                "width": 2.6,
+                "length": 3.8,
+                "radius": 3.8,
+                "offsetX": 0,
+                "offsetY": 0.9,
+                "offsetZ": 0.35,
+                "angleDeg": 120,
+                "nodeName": "DMG_ZONE_Skill3",
+                "knockback": 2,
+                "damageMult": 1.9,
+                "hitTimeSec": 0.28,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_4_4",
+            "clip": "Skill_4",
+            "name": {
+              "en": "Skill 4",
+              "vi": "Kỹ Năng 4"
+            },
+            "slot": 4,
+            "slug": "skill_4",
+            "castTimeSec": 0.75,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "RING",
+                "width": 4.2,
+                "length": 4.2,
+                "radius": 4.2,
+                "offsetX": 0,
+                "offsetY": 0.45,
+                "offsetZ": 0,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill4",
+                "knockback": 3.8,
+                "damageMult": 1.6,
+                "hitTimeSec": 0.24,
+                "innerRadius": 0.8,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          }
+        ],
+        "detectedDamageZones": [
+          {
+            "shape": "BOX",
+            "width": 1.8,
+            "length": 5.5,
+            "radius": 1.8,
+            "offsetX": 0,
+            "offsetY": 0.85,
+            "offsetZ": 2.6,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill1",
+            "knockback": 1.8,
+            "skillSlot": 1,
+            "damageMult": 1.5,
+            "hitTimeSec": 0.2,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "PROJECTILE",
+            "width": 1,
+            "length": 11,
+            "radius": 0.55,
+            "offsetX": 0,
+            "offsetY": 1.05,
+            "offsetZ": 0.65,
+            "angleDeg": 52,
+            "nodeName": "DMG_ZONE_Skill2",
+            "knockback": 1.4,
+            "skillSlot": 2,
+            "damageMult": 0.85,
+            "hitTimeSec": 0.25,
+            "innerRadius": 0,
+            "projectileCount": 5,
+            "projectileSpeed": 22
+          },
+          {
+            "shape": "CONE",
+            "width": 2.6,
+            "length": 3.8,
+            "radius": 3.8,
+            "offsetX": 0,
+            "offsetY": 0.9,
+            "offsetZ": 0.35,
+            "angleDeg": 120,
+            "nodeName": "DMG_ZONE_Skill3",
+            "knockback": 2,
+            "skillSlot": 3,
+            "damageMult": 1.9,
+            "hitTimeSec": 0.28,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "RING",
+            "width": 4.2,
+            "length": 4.2,
+            "radius": 4.2,
+            "offsetX": 0,
+            "offsetY": 0.45,
+            "offsetZ": 0,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill4",
+            "knockback": 3.8,
+            "skillSlot": 4,
+            "damageMult": 1.6,
+            "hitTimeSec": 0.24,
+            "innerRadius": 0.8,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          }
+        ]
+      },
+      "transformJson": {
+        "scale": 1,
+        "offsetY": 0,
+        "tintHex": "",
+        "emissiveHex": "",
+        "rotationYDeg": 0
+      },
+      "animationBindingsJson": {
+        "run": "run",
+        "hurt": "hurt",
+        "idle": "idle",
+        "walk": "walk",
+        "death": "death",
+        "dodge": "dodge",
+        "skill1": "Skill_1",
+        "skill2": "Skill_2",
+        "skill3": "Skill_3",
+        "skill4": "Skill_4"
+      },
+      "ambientVfxJson": {
+        "color": "#fb7185",
+        "speed": 1.15,
+        "preset": "SHADOW_MIST",
+        "radius": 0.9,
+        "intensity": 1.2
+      },
+      "acquisitionJson": {
+        "mode": "SHOP_AND_EXCHANGE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 260,
+        "exchangeCosts": [
+          {
+            "qty": 3,
+            "itemId": "mana_stone_bloodmoon"
+          }
+        ],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "SHOP",
+          "EXCHANGE",
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "skin_rogue_default",
+      "slug": "rogue_shadow_default",
+      "characterId": "char_rogue",
+      "rarity": "COMMON",
+      "isDefault": true,
+      "isEnabled": true,
+      "nameJson": {
+        "en": "Shadow Rogue",
+        "vi": "Đạo Chích Bóng Đêm"
+      },
+      "descriptionJson": {
+        "en": "Midnight indigo hooded garb with split mantle and twin cold-steel daggers.",
+        "vi": "Trang phục trinh sát xanh chàm tối màu với mũ trùm kín, khăn quàng và song đoản kiếm thép lạnh."
+      },
+      "loreJson": {
+        "en": "Dyed in night-sap to swallow moonlight, allowing its wearer to melt seamlessly into forest shadows.",
+        "vi": "May bằng vải nhuộm nhựa cây đêm giúp hấp thụ ánh trăng, cho phép người mặc hòa lẫn hoàn toàn vào bóng cây rậm rạp."
+      },
+      "flavorQuoteJson": {
+        "en": "“The last sound you hear is never footsteps — only the whisper of steel.”",
+        "vi": "“Thứ bạn nghe thấy cuối cùng không phải tiếng bước chân, mà là tiếng gió rít.”"
+      },
+      "originJson": {
+        "en": "Starter outfit of the Shadow Rogue.",
+        "vi": "Trang phục khởi đầu của Đạo Chích Bóng Đêm."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/characters/char_rogue_default.glb",
+      "modelMetaJson": {
+        "meshCount": 7,
+        "nodeNames": [
+          "Arm_L",
+          "Weapon",
+          "Arm_R",
+          "Head",
+          "Leg_L",
+          "Leg_R",
+          "VFX_Origin",
+          "Body",
+          "DMG_ZONE_Skill1",
+          "DMG_ZONE_Skill2",
+          "DMG_ZONE_Skill3",
+          "DMG_ZONE_Skill4",
+          "PlayerRoot"
+        ],
+        "animations": [
+          {
+            "name": "idle",
+            "durationSec": 1.5,
+            "channelCount": 4
+          },
+          {
+            "name": "walk",
+            "durationSec": 1,
+            "channelCount": 7
+          },
+          {
+            "name": "run",
+            "durationSec": 0.67,
+            "channelCount": 6
+          },
+          {
+            "name": "dodge",
+            "durationSec": 0.58,
+            "channelCount": 6
+          },
+          {
+            "name": "hurt",
+            "durationSec": 0.42,
+            "channelCount": 5
+          },
+          {
+            "name": "death",
+            "durationSec": 0.83,
+            "channelCount": 6
+          },
+          {
+            "name": "Skill_1",
+            "durationSec": 0.63,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_2",
+            "durationSec": 0.67,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_3",
+            "durationSec": 0.75,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_4",
+            "durationSec": 0.75,
+            "channelCount": 4
+          }
+        ],
+        "triangleCount": 1180,
+        "detectedSkills": [
+          {
+            "id": "csk_skill_1_1",
+            "clip": "Skill_1",
+            "name": {
+              "en": "Skill 1",
+              "vi": "Kỹ Năng 1"
+            },
+            "slot": 1,
+            "slug": "skill_1",
+            "castTimeSec": 0.63,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "BOX",
+                "width": 1.8,
+                "length": 5.5,
+                "radius": 1.8,
+                "offsetX": 0,
+                "offsetY": 0.85,
+                "offsetZ": 2.6,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill1",
+                "knockback": 1.8,
+                "damageMult": 1.5,
+                "hitTimeSec": 0.2,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_2_2",
+            "clip": "Skill_2",
+            "name": {
+              "en": "Skill 2",
+              "vi": "Kỹ Năng 2"
+            },
+            "slot": 2,
+            "slug": "skill_2",
+            "castTimeSec": 0.67,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "PROJECTILE",
+                "width": 1,
+                "length": 11,
+                "radius": 0.55,
+                "offsetX": 0,
+                "offsetY": 1.05,
+                "offsetZ": 0.65,
+                "angleDeg": 52,
+                "nodeName": "DMG_ZONE_Skill2",
+                "knockback": 1.4,
+                "damageMult": 0.85,
+                "hitTimeSec": 0.25,
+                "innerRadius": 0,
+                "projectileCount": 5,
+                "projectileSpeed": 22
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_3_3",
+            "clip": "Skill_3",
+            "name": {
+              "en": "Skill 3",
+              "vi": "Kỹ Năng 3"
+            },
+            "slot": 3,
+            "slug": "skill_3",
+            "castTimeSec": 0.75,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CONE",
+                "width": 2.6,
+                "length": 3.8,
+                "radius": 3.8,
+                "offsetX": 0,
+                "offsetY": 0.9,
+                "offsetZ": 0.35,
+                "angleDeg": 120,
+                "nodeName": "DMG_ZONE_Skill3",
+                "knockback": 2,
+                "damageMult": 1.9,
+                "hitTimeSec": 0.28,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_4_4",
+            "clip": "Skill_4",
+            "name": {
+              "en": "Skill 4",
+              "vi": "Kỹ Năng 4"
+            },
+            "slot": 4,
+            "slug": "skill_4",
+            "castTimeSec": 0.75,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "RING",
+                "width": 4.2,
+                "length": 4.2,
+                "radius": 4.2,
+                "offsetX": 0,
+                "offsetY": 0.45,
+                "offsetZ": 0,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill4",
+                "knockback": 3.8,
+                "damageMult": 1.6,
+                "hitTimeSec": 0.24,
+                "innerRadius": 0.8,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          }
+        ],
+        "detectedDamageZones": [
+          {
+            "shape": "BOX",
+            "width": 1.8,
+            "length": 5.5,
+            "radius": 1.8,
+            "offsetX": 0,
+            "offsetY": 0.85,
+            "offsetZ": 2.6,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill1",
+            "knockback": 1.8,
+            "skillSlot": 1,
+            "damageMult": 1.5,
+            "hitTimeSec": 0.2,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "PROJECTILE",
+            "width": 1,
+            "length": 11,
+            "radius": 0.55,
+            "offsetX": 0,
+            "offsetY": 1.05,
+            "offsetZ": 0.65,
+            "angleDeg": 52,
+            "nodeName": "DMG_ZONE_Skill2",
+            "knockback": 1.4,
+            "skillSlot": 2,
+            "damageMult": 0.85,
+            "hitTimeSec": 0.25,
+            "innerRadius": 0,
+            "projectileCount": 5,
+            "projectileSpeed": 22
+          },
+          {
+            "shape": "CONE",
+            "width": 2.6,
+            "length": 3.8,
+            "radius": 3.8,
+            "offsetX": 0,
+            "offsetY": 0.9,
+            "offsetZ": 0.35,
+            "angleDeg": 120,
+            "nodeName": "DMG_ZONE_Skill3",
+            "knockback": 2,
+            "skillSlot": 3,
+            "damageMult": 1.9,
+            "hitTimeSec": 0.28,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "RING",
+            "width": 4.2,
+            "length": 4.2,
+            "radius": 4.2,
+            "offsetX": 0,
+            "offsetY": 0.45,
+            "offsetZ": 0,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill4",
+            "knockback": 3.8,
+            "skillSlot": 4,
+            "damageMult": 1.6,
+            "hitTimeSec": 0.24,
+            "innerRadius": 0.8,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          }
+        ]
+      },
+      "transformJson": {
+        "scale": 1,
+        "offsetY": 0,
+        "tintHex": "",
+        "emissiveHex": "",
+        "rotationYDeg": 0
+      },
+      "animationBindingsJson": {
+        "run": "run",
+        "hurt": "hurt",
+        "idle": "idle",
+        "walk": "walk",
+        "death": "death",
+        "dodge": "dodge",
+        "skill1": "Skill_1",
+        "skill2": "Skill_2",
+        "skill3": "Skill_3",
+        "skill4": "Skill_4"
+      },
+      "ambientVfxJson": {
+        "color": "#a855f7",
+        "speed": 1,
+        "preset": "NONE",
+        "radius": 1,
+        "intensity": 1
+      },
+      "acquisitionJson": {
+        "mode": "FREE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 0,
+        "exchangeCosts": [],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "skin_swordsman_default",
+      "slug": "swordsman_meadow_warden",
+      "characterId": "char_swordsman",
+      "rarity": "COMMON",
+      "isDefault": true,
+      "isEnabled": true,
+      "nameJson": {
+        "en": "Meadow Warden",
+        "vi": "Hiệp Sĩ Thảo Nguyên"
+      },
+      "descriptionJson": {
+        "en": "Emerald tunic with crimson cloak and silver broadsword — standard regalia of the Meadow Wardens.",
+        "vi": "Giáp nhẹ xanh lục kết hợp áo choàng đỏ thẫm — bộ trang phục tiêu chuẩn của đoàn Hộ Vệ Đồng Cỏ."
+      },
+      "loreJson": {
+        "en": "Woven from wind-resistant meadow fibers, every frayed hem bears witness to countless frontier patrols.",
+        "vi": "Được dệt từ sợi cỏ ánh sáng chịu gió bão ở Rìa Thảo Nguyên, mỗi vết sờn trên áo choàng là chứng tích của hàng trăm cuộc tuần tra biên giới."
+      },
+      "flavorQuoteJson": {
+        "en": "“So long as dawn touches the meadow, this blade shall never falter.”",
+        "vi": "“Chỉ cần còn ánh bình minh trên thảo nguyên, thanh kiếm này sẽ không bao giờ gục ngã.”"
+      },
+      "originJson": {
+        "en": "Starter outfit of the Forest Warden.",
+        "vi": "Trang phục khởi đầu của Kiếm Sĩ Rừng."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/characters/char_swordsman_default.glb",
+      "modelMetaJson": {
+        "meshCount": 7,
+        "nodeNames": [
+          "Arm_L",
+          "Weapon",
+          "Arm_R",
+          "Head",
+          "Leg_L",
+          "Leg_R",
+          "VFX_Origin",
+          "Body",
+          "DMG_ZONE_Skill1",
+          "DMG_ZONE_Skill2",
+          "DMG_ZONE_Skill3",
+          "DMG_ZONE_Skill4",
+          "PlayerRoot"
+        ],
+        "animations": [
+          {
+            "name": "idle",
+            "durationSec": 1.5,
+            "channelCount": 4
+          },
+          {
+            "name": "walk",
+            "durationSec": 1,
+            "channelCount": 7
+          },
+          {
+            "name": "run",
+            "durationSec": 0.67,
+            "channelCount": 6
+          },
+          {
+            "name": "dodge",
+            "durationSec": 0.58,
+            "channelCount": 6
+          },
+          {
+            "name": "hurt",
+            "durationSec": 0.42,
+            "channelCount": 5
+          },
+          {
+            "name": "death",
+            "durationSec": 0.83,
+            "channelCount": 6
+          },
+          {
+            "name": "Skill_1",
+            "durationSec": 0.75,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_2",
+            "durationSec": 0.83,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_3",
+            "durationSec": 0.83,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_4",
+            "durationSec": 0.92,
+            "channelCount": 5
+          }
+        ],
+        "triangleCount": 1168,
+        "detectedSkills": [
+          {
+            "id": "csk_skill_1_1",
+            "clip": "Skill_1",
+            "name": {
+              "en": "Skill 1",
+              "vi": "Kỹ Năng 1"
+            },
+            "slot": 1,
+            "slug": "skill_1",
+            "castTimeSec": 0.75,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "BOX",
+                "width": 2.2,
+                "length": 4.4,
+                "radius": 2.2,
+                "offsetX": 0,
+                "offsetY": 0.9,
+                "offsetZ": 2.1,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill1",
+                "knockback": 2.6,
+                "damageMult": 1.45,
+                "hitTimeSec": 0.28,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_2_2",
+            "clip": "Skill_2",
+            "name": {
+              "en": "Skill 2",
+              "vi": "Kỹ Năng 2"
+            },
+            "slot": 2,
+            "slug": "skill_2",
+            "castTimeSec": 0.83,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 3.4,
+                "length": 3.4,
+                "radius": 3.4,
+                "offsetX": 0,
+                "offsetY": 0.85,
+                "offsetZ": 0,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill2",
+                "knockback": 3.2,
+                "damageMult": 1.65,
+                "hitTimeSec": 0.34,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_3_3",
+            "clip": "Skill_3",
+            "name": {
+              "en": "Skill 3",
+              "vi": "Kỹ Năng 3"
+            },
+            "slot": 3,
+            "slug": "skill_3",
+            "castTimeSec": 0.83,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CONE",
+                "width": 3,
+                "length": 5.2,
+                "radius": 5.2,
+                "offsetX": 0,
+                "offsetY": 0.9,
+                "offsetZ": 0.4,
+                "angleDeg": 95,
+                "nodeName": "DMG_ZONE_Skill3",
+                "knockback": 3.5,
+                "damageMult": 1.75,
+                "hitTimeSec": 0.36,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_4_4",
+            "clip": "Skill_4",
+            "name": {
+              "en": "Skill 4",
+              "vi": "Kỹ Năng 4"
+            },
+            "slot": 4,
+            "slug": "skill_4",
+            "castTimeSec": 0.92,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 4.3,
+                "length": 4.3,
+                "radius": 4.3,
+                "offsetX": 0,
+                "offsetY": 0.25,
+                "offsetZ": 1.1,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill4",
+                "knockback": 4.6,
+                "damageMult": 2.25,
+                "hitTimeSec": 0.42,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          }
+        ],
+        "detectedDamageZones": [
+          {
+            "shape": "BOX",
+            "width": 2.2,
+            "length": 4.4,
+            "radius": 2.2,
+            "offsetX": 0,
+            "offsetY": 0.9,
+            "offsetZ": 2.1,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill1",
+            "knockback": 2.6,
+            "skillSlot": 1,
+            "damageMult": 1.45,
+            "hitTimeSec": 0.28,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 3.4,
+            "length": 3.4,
+            "radius": 3.4,
+            "offsetX": 0,
+            "offsetY": 0.85,
+            "offsetZ": 0,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill2",
+            "knockback": 3.2,
+            "skillSlot": 2,
+            "damageMult": 1.65,
+            "hitTimeSec": 0.34,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CONE",
+            "width": 3,
+            "length": 5.2,
+            "radius": 5.2,
+            "offsetX": 0,
+            "offsetY": 0.9,
+            "offsetZ": 0.4,
+            "angleDeg": 95,
+            "nodeName": "DMG_ZONE_Skill3",
+            "knockback": 3.5,
+            "skillSlot": 3,
+            "damageMult": 1.75,
+            "hitTimeSec": 0.36,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 4.3,
+            "length": 4.3,
+            "radius": 4.3,
+            "offsetX": 0,
+            "offsetY": 0.25,
+            "offsetZ": 1.1,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill4",
+            "knockback": 4.6,
+            "skillSlot": 4,
+            "damageMult": 2.25,
+            "hitTimeSec": 0.42,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          }
+        ]
+      },
+      "transformJson": {
+        "scale": 1,
+        "offsetY": 0,
+        "tintHex": "",
+        "emissiveHex": "",
+        "rotationYDeg": 0
+      },
+      "animationBindingsJson": {
+        "run": "run",
+        "hurt": "hurt",
+        "idle": "idle",
+        "walk": "walk",
+        "death": "death",
+        "dodge": "dodge",
+        "skill1": "Skill_1",
+        "skill2": "Skill_2",
+        "skill3": "Skill_3",
+        "skill4": "Skill_4"
+      },
+      "ambientVfxJson": {
+        "color": "#38bdf8",
+        "speed": 1,
+        "preset": "NONE",
+        "radius": 1,
+        "intensity": 1
+      },
+      "acquisitionJson": {
+        "mode": "FREE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 0,
+        "exchangeCosts": [],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "LOCKER"
+        ]
+      },
+      "isBuiltin": true
+    },
+    {
+      "id": "skin_swordsman_obsidian",
+      "slug": "swordsman_obsidian_flame",
+      "characterId": "char_swordsman",
+      "rarity": "EPIC",
+      "isDefault": false,
+      "isEnabled": true,
+      "nameJson": {
+        "en": "Obsidian Flameblade",
+        "vi": "Kiếm Sĩ Hắc Diệm"
+      },
+      "descriptionJson": {
+        "en": "Volcanic obsidian plate armor with glowing magma veins, horned knight helm, and ember greatsword.",
+        "vi": "Bộ giáp hắc diện thạch rực lửa dung nham cùng mũ chiến có sừng và đại kiếm lõi hỏa diệm."
+      },
+      "loreJson": {
+        "en": "Forged inside the ancient calderas beneath the Ashfall Fracture. Only wardens who survived an Elder Sovereign can bear its searing weight.",
+        "vi": "Được rèn trong lò lửa cổ sâu dưới khe nứt Đêm Tàn Tro. Chỉ những kiếm sĩ từng sống sót trước Cổ Thần mới đủ sức khoác lên sức nặng rực cháy của bộ giáp này."
+      },
+      "flavorQuoteJson": {
+        "en": "“Ash does not smother the flame — it tempers the steel.”",
+        "vi": "“Tro tàn không dập tắt ngọn lửa — nó chỉ tôi luyện thép thêm sắc.”"
+      },
+      "originJson": {
+        "en": "Available in Shop or via Mana Stone Exchange at the Forge.",
+        "vi": "Bán tại Cửa Hàng hoặc đổi bằng Ma Thạch tại Bàn Rèn."
+      },
+      "iconBlobSha256": null,
+      "modelBlobSha256": null,
+      "defaultModelPath": "/models/characters/char_swordsman_obsidian.glb",
+      "modelMetaJson": {
+        "meshCount": 7,
+        "nodeNames": [
+          "Arm_L",
+          "Weapon",
+          "Arm_R",
+          "Head",
+          "Leg_L",
+          "Leg_R",
+          "VFX_Origin",
+          "Body",
+          "DMG_ZONE_Skill1",
+          "DMG_ZONE_Skill2",
+          "DMG_ZONE_Skill3",
+          "DMG_ZONE_Skill4",
+          "PlayerRoot"
+        ],
+        "animations": [
+          {
+            "name": "idle",
+            "durationSec": 1.5,
+            "channelCount": 4
+          },
+          {
+            "name": "walk",
+            "durationSec": 1,
+            "channelCount": 7
+          },
+          {
+            "name": "run",
+            "durationSec": 0.67,
+            "channelCount": 6
+          },
+          {
+            "name": "dodge",
+            "durationSec": 0.58,
+            "channelCount": 6
+          },
+          {
+            "name": "hurt",
+            "durationSec": 0.42,
+            "channelCount": 5
+          },
+          {
+            "name": "death",
+            "durationSec": 0.83,
+            "channelCount": 6
+          },
+          {
+            "name": "Skill_1",
+            "durationSec": 0.75,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_2",
+            "durationSec": 0.83,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_3",
+            "durationSec": 0.83,
+            "channelCount": 4
+          },
+          {
+            "name": "Skill_4",
+            "durationSec": 0.92,
+            "channelCount": 5
+          }
+        ],
+        "triangleCount": 972,
+        "detectedSkills": [
+          {
+            "id": "csk_skill_1_1",
+            "clip": "Skill_1",
+            "name": {
+              "en": "Skill 1",
+              "vi": "Kỹ Năng 1"
+            },
+            "slot": 1,
+            "slug": "skill_1",
+            "castTimeSec": 0.75,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "BOX",
+                "width": 2.2,
+                "length": 4.4,
+                "radius": 2.2,
+                "offsetX": 0,
+                "offsetY": 0.9,
+                "offsetZ": 2.1,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill1",
+                "knockback": 2.6,
+                "damageMult": 1.45,
+                "hitTimeSec": 0.28,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_2_2",
+            "clip": "Skill_2",
+            "name": {
+              "en": "Skill 2",
+              "vi": "Kỹ Năng 2"
+            },
+            "slot": 2,
+            "slug": "skill_2",
+            "castTimeSec": 0.83,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 3.4,
+                "length": 3.4,
+                "radius": 3.4,
+                "offsetX": 0,
+                "offsetY": 0.85,
+                "offsetZ": 0,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill2",
+                "knockback": 3.2,
+                "damageMult": 1.65,
+                "hitTimeSec": 0.34,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_3_3",
+            "clip": "Skill_3",
+            "name": {
+              "en": "Skill 3",
+              "vi": "Kỹ Năng 3"
+            },
+            "slot": 3,
+            "slug": "skill_3",
+            "castTimeSec": 0.83,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CONE",
+                "width": 3,
+                "length": 5.2,
+                "radius": 5.2,
+                "offsetX": 0,
+                "offsetY": 0.9,
+                "offsetZ": 0.4,
+                "angleDeg": 95,
+                "nodeName": "DMG_ZONE_Skill3",
+                "knockback": 3.5,
+                "damageMult": 1.75,
+                "hitTimeSec": 0.36,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          },
+          {
+            "id": "csk_skill_4_4",
+            "clip": "Skill_4",
+            "name": {
+              "en": "Skill 4",
+              "vi": "Kỹ Năng 4"
+            },
+            "slot": 4,
+            "slug": "skill_4",
+            "castTimeSec": 0.92,
+            "cooldownSec": 5,
+            "damageZones": [
+              {
+                "shape": "CIRCLE",
+                "width": 4.3,
+                "length": 4.3,
+                "radius": 4.3,
+                "offsetX": 0,
+                "offsetY": 0.25,
+                "offsetZ": 1.1,
+                "angleDeg": 360,
+                "nodeName": "DMG_ZONE_Skill4",
+                "knockback": 4.6,
+                "damageMult": 2.25,
+                "hitTimeSec": 0.42,
+                "innerRadius": 0,
+                "projectileCount": 1,
+                "projectileSpeed": 18
+              }
+            ],
+            "description": {
+              "en": "Active character skill.",
+              "vi": "Kỹ năng chủ động của nhân vật."
+            },
+            "staminaCost": 24,
+            "vfxColorHex": "#38bdf8",
+            "dashDistance": 0,
+            "statusEffect": null
+          }
+        ],
+        "detectedDamageZones": [
+          {
+            "shape": "BOX",
+            "width": 2.2,
+            "length": 4.4,
+            "radius": 2.2,
+            "offsetX": 0,
+            "offsetY": 0.9,
+            "offsetZ": 2.1,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill1",
+            "knockback": 2.6,
+            "skillSlot": 1,
+            "damageMult": 1.45,
+            "hitTimeSec": 0.28,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 3.4,
+            "length": 3.4,
+            "radius": 3.4,
+            "offsetX": 0,
+            "offsetY": 0.85,
+            "offsetZ": 0,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill2",
+            "knockback": 3.2,
+            "skillSlot": 2,
+            "damageMult": 1.65,
+            "hitTimeSec": 0.34,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CONE",
+            "width": 3,
+            "length": 5.2,
+            "radius": 5.2,
+            "offsetX": 0,
+            "offsetY": 0.9,
+            "offsetZ": 0.4,
+            "angleDeg": 95,
+            "nodeName": "DMG_ZONE_Skill3",
+            "knockback": 3.5,
+            "skillSlot": 3,
+            "damageMult": 1.75,
+            "hitTimeSec": 0.36,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          },
+          {
+            "shape": "CIRCLE",
+            "width": 4.3,
+            "length": 4.3,
+            "radius": 4.3,
+            "offsetX": 0,
+            "offsetY": 0.25,
+            "offsetZ": 1.1,
+            "angleDeg": 360,
+            "nodeName": "DMG_ZONE_Skill4",
+            "knockback": 4.6,
+            "skillSlot": 4,
+            "damageMult": 2.25,
+            "hitTimeSec": 0.42,
+            "innerRadius": 0,
+            "projectileCount": 1,
+            "projectileSpeed": 18
+          }
+        ]
+      },
+      "transformJson": {
+        "scale": 1,
+        "offsetY": 0,
+        "tintHex": "",
+        "emissiveHex": "",
+        "rotationYDeg": 0
+      },
+      "animationBindingsJson": {
+        "run": "run",
+        "hurt": "hurt",
+        "idle": "idle",
+        "walk": "walk",
+        "death": "death",
+        "dodge": "dodge",
+        "skill1": "Skill_1",
+        "skill2": "Skill_2",
+        "skill3": "Skill_3",
+        "skill4": "Skill_4"
+      },
+      "ambientVfxJson": {
+        "color": "#f97316",
+        "speed": 1.1,
+        "preset": "EMBER_RISE",
+        "radius": 0.9,
+        "intensity": 1.15
+      },
+      "acquisitionJson": {
+        "mode": "SHOP_AND_EXCHANGE",
+        "currencyId": "currency_lumina_shard",
+        "priceAmount": 180,
+        "exchangeCosts": [
+          {
+            "qty": 4,
+            "itemId": "mana_stone_ember"
+          }
+        ],
+        "stationAssetIds": [],
+        "exchangeLocations": [
+          "SHOP",
+          "EXCHANGE",
+          "FORGE",
+          "LOCKER"
+        ]
       },
       "isBuiltin": true
     }

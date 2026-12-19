@@ -23,6 +23,28 @@ import type {
   PlayerEffectPreset,
   PlayerInteractionEffectConfig,
 } from '../../shared/mapAssetTypes.mjs';
+import type {
+  DamageZoneShape,
+  SkillEffectDefinition,
+  SkillFieldVfxStyle,
+} from '../../shared/characterTypes.mjs';
+
+export interface ActiveSkillFieldRuntime {
+  id: string;
+  casterId: string;
+  isLocalCaster: boolean;
+  isFromAlly: boolean;
+  casterX: number;
+  casterZ: number;
+  casterYaw: number;
+  vfxColorHex: string;
+  vfxStyle: Exclude<SkillFieldVfxStyle, 'AUTO'>;
+  effect: SkillEffectDefinition;
+  createdAt: number;
+  expiresAt: number;
+  lastTickAt: number;
+  atkBuffAtCast: number;
+}
 
 export interface RemotePlayerSnapshot {
   x: number;
@@ -164,13 +186,21 @@ export const gameRefs = {
   // Hold-to-Aim Range & Direction Telegraph (PC mouse/key hold & Mobile drag-aim; zero React setState!)
   aimPreview: {
     active: false,
-    kind: 'MELEE' as 'MELEE' | 'BOW' | 'ART',
+    kind: 'MELEE' as 'MELEE' | 'BOW' | 'ART' | 'SKILL',
     yaw: Math.PI,
     range: 2.5,
     arcRad: Math.PI * 0.65,
     artKind: null as WeaponArtKind | null,
     colorHex: '#facc15',
     hasManualDir: false,
+    // Dynamic Character Skill (1..4) telegraph geometry params
+    skillShape: 'CIRCLE' as DamageZoneShape,
+    skillWidth: 1.6,
+    skillAngleRad: Math.PI * 0.5,
+    skillOffsetX: 0,
+    skillOffsetZ: 0,
+    skillProjectileCount: 1,
+    skillDashDistance: 0,
   },
 
   // Tutorial simulation runtime refs (zero React re-renders in useFrame!)
@@ -187,7 +217,26 @@ export const gameRefs = {
   // Status effects on mobs & Boss (Host-authoritative, zero React re-renders!)
   enemyRootUntil: new Map<string, number>(),
   enemyBurn: new Map<string, { until: number; lastTickAt: number; dps: number }>(),
+  enemySlow: new Map<string, { until: number; mult: number }>(),
+  enemyVulnerable: new Map<string, { until: number; bonusMult: number }>(),
   bossBurn: { until: 0, lastTickAt: 0, dps: 6 },
+  bossSlow: new Map<string, { until: number; mult: number }>(),
+  bossVulnerable: new Map<string, { until: number; bonusMult: number }>(),
+
+  // Active character skill buffs & debuffs on local player (zero allocations!)
+  playerSkillBuff: {
+    untilMs: 0,
+    speedMult: 1.0,
+    atkMult: 1.0,
+    damageReductionPct: 0,
+    staminaRegenMult: 1.0,
+    activeStats: [] as string[],
+  },
+  playerSkillSlow: {
+    untilMs: 0,
+    mult: 1.0,
+  },
+  activeSkillFields: [] as ActiveSkillFieldRuntime[],
 
   // PvP combat, Match Stats & Spectator runtime refs
   lastAttackerId: null as string | null,
@@ -249,6 +298,11 @@ export const gameRefs = {
   },
 
   remotePlayers: new Map<string, RemotePlayerRuntime>(),
+
+  /** Trigger local player's 4-skill character kit (slot 0..3) from HUD or Mobile controls with optional aimed yaw */
+  triggerCharacterSkill: null as ((slotIndex: number, overrideYaw?: number) => void) | null,
+  /** Check if a character skill slot (0..3) is currently ready to begin aiming/casting */
+  isCharacterSkillReady: null as ((slotIndex: number, warnStamina?: boolean) => boolean) | null,
 };
 
 export function triggerPlayerAssetEffect(

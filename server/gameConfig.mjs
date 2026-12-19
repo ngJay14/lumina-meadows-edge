@@ -3,6 +3,8 @@
  * Persisted in PostgreSQL (`game_config` table) and synced in real time to all clients & RoomSimulations.
  */
 
+import { buildDefaultAudioBgmConfig, sanitizeAudioBgmConfig } from '../shared/bgmCatalog.mjs';
+
 export const DEFAULT_GAME_CONFIG = {
   map: {
     baseHalfSize: 48, // PvP 1p half-size (96x96m)
@@ -116,6 +118,15 @@ export const DEFAULT_GAME_CONFIG = {
     successRateDecayPerLevel: 0.15,
     downgradeOnFail: false,
   },
+  gameModes: {
+    soloEnabled: true,
+    coopEnabled: true,
+    pvpEnabled: true,
+    tutorialEnabled: true,
+    lockReasonVi: 'Chế độ này đang tạm khoá bảo trì. Vui lòng quay lại sau!',
+    lockReasonEn: 'This mode is temporarily locked for maintenance. Please check back later!',
+  },
+  audio: buildDefaultAudioBgmConfig(),
 };
 
 function clampInt(raw, fallback, min, max) {
@@ -152,6 +163,8 @@ export function sanitizeGameConfig(raw) {
   const durability = src.durability && typeof src.durability === 'object' ? src.durability : {};
   const inventory = src.inventory && typeof src.inventory === 'object' ? src.inventory : {};
   const forge = src.forge && typeof src.forge === 'object' ? src.forge : {};
+  const gameModes = src.gameModes && typeof src.gameModes === 'object' ? src.gameModes : {};
+  const audio = src.audio && typeof src.audio === 'object' ? src.audio : {};
 
   return {
     map: {
@@ -293,6 +306,21 @@ export function sanitizeGameConfig(raw) {
       successRateDecayPerLevel: clampFloat(forge.successRateDecayPerLevel, d.forge.successRateDecayPerLevel, 0, 0.4, 2),
       downgradeOnFail: Boolean(forge.downgradeOnFail),
     },
+    gameModes: {
+      soloEnabled: gameModes.soloEnabled !== false,
+      coopEnabled: gameModes.coopEnabled !== false,
+      pvpEnabled: gameModes.pvpEnabled !== false,
+      tutorialEnabled: gameModes.tutorialEnabled !== false,
+      lockReasonVi:
+        typeof gameModes.lockReasonVi === 'string' && gameModes.lockReasonVi.trim().length > 0
+          ? gameModes.lockReasonVi.trim().slice(0, 160)
+          : d.gameModes.lockReasonVi,
+      lockReasonEn:
+        typeof gameModes.lockReasonEn === 'string' && gameModes.lockReasonEn.trim().length > 0
+          ? gameModes.lockReasonEn.trim().slice(0, 160)
+          : d.gameModes.lockReasonEn,
+    },
+    audio: sanitizeAudioBgmConfig(audio),
   };
 }
 

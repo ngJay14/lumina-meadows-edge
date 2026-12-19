@@ -43,6 +43,7 @@ import {
 import { applyLiveSkills } from '../../store/useSkillCatalogStore';
 import { applyLiveCreatureAssets, useCreatureAssetStore } from '../../store/useCreatureAssetStore';
 import { AdminNumericInput } from './AdminNumericInput';
+import { AdminJsonToolkit } from './AdminJsonToolkit';
 import { FieldHelpLabel } from './FieldHelpLabel';
 import { BossSkillPreview3D } from './BossSkillPreview3D';
 
@@ -1709,6 +1710,22 @@ export function AdminSkillsTab({ token, creatures: creaturesProp }: AdminSkillsT
                   Xóa
                 </button>
               )}
+              <AdminJsonToolkit<typeof draft>
+                sectionName={`Kỹ năng Boss: ${draft.name.vi}`}
+                filePrefix={`boss_skill_${draft.id}`}
+                sampleData={draft}
+                currentData={draft}
+                compact
+                guideText="Import JSON để nạp nhanh bộ thông số timing, telegraph, payload và phase2Override của kỹ năng Boss."
+                validate={(parsed) => {
+                  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    return { ok: false, error: 'JSON phải là object SkillDefinition.' };
+                  }
+                  const merged = { ...draft, ...(parsed as Partial<typeof draft>), id: draft.id };
+                  return { ok: true, data: merged, summary: `Hợp lệ — cập nhật kỹ năng "${merged.name?.vi || merged.id}"` };
+                }}
+                onApply={(merged) => setDraft(merged)}
+              />
               <button
                 type="button"
                 disabled={saving}

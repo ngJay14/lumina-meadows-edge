@@ -1391,6 +1391,10 @@ export async function storeItemGlbBlob(pool, buffer, filename = 'item.glb') {
   if (!Buffer.isBuffer(buffer) || buffer.length < 20) throw new Error('File .glb không hợp lệ.');
   if (buffer.length > MAX_ITEM_GLB_BYTES) throw new Error(`File .glb vượt quá giới hạn ${Math.round(MAX_ITEM_GLB_BYTES / (1024 * 1024))}MB.`);
   const inspected = inspectGlbBuffer(buffer);
+  if (!inspected?.ok) {
+    throw new Error(inspected?.error || 'File .glb không hợp lệ.');
+  }
+  const meta = inspected.meta || {};
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   if (pool) {
     await pool.query(
@@ -1400,14 +1404,18 @@ export async function storeItemGlbBlob(pool, buffer, filename = 'item.glb') {
       [sha256, buffer.length, buffer, String(filename).slice(0, 120)]
     );
   }
+  const blobUrl = `/api/blobs/${sha256}`;
   return {
     sha256,
-    url: `/api/blobs/${sha256}`,
+    url: blobUrl,
+    modelUrl: blobUrl,
     modelMeta: {
-      meshCount: inspected.meshCount ?? 0,
-      triangleCount: inspected.triangleCount ?? 0,
-      nodeNames: inspected.nodeNames ?? [],
-      animations: inspected.animations ?? [],
+      meshCount: meta.meshCount ?? 0,
+      triangleCount: meta.triangleCount ?? 0,
+      nodeNames: meta.nodeNames ?? [],
+      animations: meta.animations ?? [],
+      detectedDamageZones: meta.detectedDamageZones ?? [],
+      detectedSkills: meta.detectedCharacterSkills ?? [],
     },
   };
 }
@@ -1426,8 +1434,10 @@ export async function storeItemIconBlob(pool, buffer, mimeType = 'image/png', fi
       [sha256, safeMime, buffer.length, buffer, String(filename).slice(0, 120)]
     );
   }
+  const blobUrl = `/api/blobs/${sha256}`;
   return {
     sha256,
-    url: `/api/blobs/${sha256}`,
+    url: blobUrl,
+    iconUrl: blobUrl,
   };
 }

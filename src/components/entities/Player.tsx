@@ -40,6 +40,14 @@ import {
   sampleDynamicSlowZoneAt,
 } from '../../data/dynamicMapAssets';
 import { stepStaminaState, tryConsumeInstantStamina } from '../../../shared/staminaEngine.mjs';
+import { testTargetInDamageZone } from '../../../shared/characterSkillEngine.mjs';
+import { resolveFieldVfxStyle, resolveSkillVfxPreset } from '../../../shared/characterTypes.mjs';
+import {
+  getActiveCharacterDef,
+  getActiveSkinDef,
+  useCharacterStore,
+} from '../../store/useCharacterStore';
+import { CharacterSkillVfx3D } from '../shared/CharacterSkillVfx3D';
 import { soundEngine } from '../../utils/audio';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
@@ -70,6 +78,20 @@ const IS_MOBILE_TOUCH = detectTouchDevice();
 
 export function Player() {
   const posRef = useRef({ x: PLAYER_SPAWN[0], y: PLAYER_SPAWN[1], z: PLAYER_SPAWN[2] });
+  const skillDashRef = useRef<{
+    active: boolean;
+    startX: number;
+    startZ: number;
+    endX: number;
+    endZ: number;
+    startedAt: number;
+    durationMs: number;
+  }>({ active: false, startX: 0, startZ: 0, endX: 0, endZ: 0, startedAt: 0, durationMs: 160 });
+  const skillBuffRef = useRef<{ untilMs: number; speedMult: number; atkMult: number }>({
+    untilMs: 0,
+    speedMult: 1,
+    atkMult: 1,
+  });
   const lastIsSwimmingRef = useRef(false);
   const visualGroupRef = useRef<THREE.Group>(null);
 
@@ -142,12 +164,16 @@ export function Player() {
   const bowReleaseAtRef = useRef(0);
   const bowCooldownUntilRef = useRef(0);
   const castLockUntilRef = useRef(0);
+  const skillMoveRotLockUntilRef = useRef(0);
   const dodgeStartRef = useRef(0);
   const dodgeUntilRef = useRef(0);
   const lastCleanupRef = useRef(0);
   const appliedResetCounterRef = useRef(resetCounter);
-  const pcAimKindRef = useRef<'MELEE' | 'BOW' | 'ART' | null>(null);
-  const pcAimSourceRef = useRef<'LMB' | 'RMB' | 'KEY_E' | 'KEY_R' | null>(null);
+  const pcAimKindRef = useRef<'MELEE' | 'BOW' | 'ART' | 'SKILL' | null>(null);
+  const pcAimSourceRef = useRef<
+    'LMB' | 'RMB' | 'KEY_E' | 'KEY_R' | 'KEY_SKILL_0' | 'KEY_SKILL_1' | 'KEY_SKILL_2' | 'KEY_SKILL_3' | null
+  >(null);
+  const pcAimSkillSlotRef = useRef<number>(0);
 
   // Reset physics position, decoupled visual position & all combat timers on Retry / Co-op Respawn / PvP Launch
   useEffect(() => {
@@ -309,8 +335,8 @@ export function Player() {
       typeof overrideYaw === 'number'
         ? overrideYaw
         : useTouchAutoAim
-        ? resolveTouchAimDir(weapon.range + 6.5).yaw
-        : Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
+          ? resolveTouchAimDir(weapon.range + 6.5).yaw
+          : Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
     attackYawRef.current = aimYaw;
     targetYawRef.current = aimYaw;
     gameRefs.playerYaw = aimYaw;
@@ -486,14 +512,14 @@ export function Player() {
     const activePlayerCount =
       store.mode === 'PVP'
         ? Math.max(
-            1,
-            store.roomPlayers.filter((rp) => rp.alive !== false).length ||
-              store.roomPlayers.length ||
-              1
-          )
+          1,
+          store.roomPlayers.filter((rp) => rp.alive !== false).length ||
+          store.roomPlayers.length ||
+          1
+        )
         : store.mode === 'COOP'
-        ? Math.max(1, store.roomPlayers.length || 1)
-        : 1;
+          ? Math.max(1, store.roomPlayers.length || 1)
+          : 1;
     const scaledArtCdMs = getScaledWeaponArtCooldownMs(
       art.cooldownMs,
       store.mode,
@@ -504,12 +530,16 @@ export function Player() {
       typeof overrideYaw === 'number'
         ? overrideYaw
         : useTouchAutoAim
-        ? resolveTouchAimDir(art.kind === 'STARLIGHT_VOLLEY' ? 18 : 12).yaw
-        : Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
+          ? resolveTouchAimDir(art.kind === 'STARLIGHT_VOLLEY' ? 18 : 12).yaw
+          : Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
     const dirX = Math.sin(aimYaw);
     const dirZ = Math.cos(aimYaw);
     targetYawRef.current = aimYaw;
     gameRefs.playerYaw = aimYaw;
+    const artLockMs =
+      art.kind === 'DASH_SLASH' ? 280 : art.kind === 'SOLAR_WHIRLWIND' ? 420 : 360;
+    castLockUntilRef.current = now + artLockMs;
+    skillMoveRotLockUntilRef.current = now + artLockMs;
 
     const isMultiplayer = store.mode === 'COOP' || store.mode === 'PVP';
     const getDomain = (x: number, z: number): string | null => {
@@ -819,14 +849,14 @@ export function Player() {
     const activePlayerCount =
       store.mode === 'PVP'
         ? Math.max(
-            1,
-            store.roomPlayers.filter((rp) => rp.alive !== false).length ||
-              store.roomPlayers.length ||
-              1
-          )
+          1,
+          store.roomPlayers.filter((rp) => rp.alive !== false).length ||
+          store.roomPlayers.length ||
+          1
+        )
         : store.mode === 'COOP'
-        ? Math.max(1, store.roomPlayers.length || 1)
-        : 1;
+          ? Math.max(1, store.roomPlayers.length || 1)
+          : 1;
     const scaledDodgeCdMs = getScaledDodgeCooldownMs(store.mode, activePlayerCount);
     store.setDodgeCooldown(now + scaledDodgeCdMs, scaledDodgeCdMs);
     store.setPlayerState('DODGE');
@@ -863,6 +893,58 @@ export function Player() {
       );
     };
 
+    const syncSkillAimPreview = (slotIndex: number, yaw: number, hasManualDir: boolean): boolean => {
+      const charStore = useCharacterStore.getState();
+      const charDef = getActiveCharacterDef(charStore);
+      const skill = charDef?.skills?.[slotIndex];
+      if (!skill) {
+        gameRefs.aimPreview.active = false;
+        return false;
+      }
+      const primaryEff = Array.isArray(skill.effects) && skill.effects.length > 0 ? skill.effects[0] : null;
+      const primaryZone =
+        Array.isArray(skill.damageZones) && skill.damageZones.length > 0 ? skill.damageZones[0] : null;
+      const shape = primaryEff?.shape ?? primaryZone?.shape ?? 'CIRCLE';
+      const radius = primaryEff?.radius ?? primaryZone?.radius ?? 3.2;
+      const length = primaryEff?.length ?? primaryZone?.length ?? 6.0;
+      const width = primaryEff?.width ?? primaryZone?.width ?? 1.8;
+      const angleDeg = primaryEff?.angleDeg ?? primaryZone?.angleDeg ?? 50;
+      const offsetX = primaryEff?.offsetX ?? primaryZone?.offsetX ?? 0;
+      const offsetZ = primaryEff?.offsetZ ?? primaryZone?.offsetZ ?? 0;
+      const projCount = primaryEff?.projectileCount ?? primaryZone?.projectileCount ?? 1;
+      const dashDist = skill.dashDistance || 0;
+
+      let range = radius;
+      if (shape === 'PROJECTILE') {
+        range = Math.max(4.5, length);
+      } else if (shape === 'BOX') {
+        range = Math.max(2.6, length + Math.max(0, offsetZ), Math.abs(dashDist));
+      } else if (Math.abs(dashDist) > 0.6 && shape !== 'CONE') {
+        range = Math.max(2.6, Math.abs(dashDist) + radius * 0.5);
+      } else if (shape === 'CONE') {
+        range = Math.max(2.2, length > radius * 1.3 ? length : radius);
+      } else {
+        range = Math.max(1.8, radius);
+      }
+
+      const ap = gameRefs.aimPreview;
+      ap.active = true;
+      ap.kind = 'SKILL';
+      ap.yaw = yaw;
+      ap.range = range;
+      ap.artKind = null;
+      ap.colorHex = skill.vfxColorHex || '#38bdf8';
+      ap.hasManualDir = hasManualDir;
+      ap.skillShape = shape;
+      ap.skillWidth = width;
+      ap.skillAngleRad = (Math.max(5, Math.min(360, angleDeg)) * Math.PI) / 180;
+      ap.skillOffsetX = offsetX;
+      ap.skillOffsetZ = offsetZ;
+      ap.skillProjectileCount = Math.max(1, Math.min(7, Math.round(projCount)));
+      ap.skillDashDistance = dashDist;
+      return true;
+    };
+
     const syncAimVisualForKind = (kind: 'MELEE' | 'BOW' | 'ART', yaw: number, hasManualDir: boolean) => {
       const s = useGameStore.getState();
       const ap = gameRefs.aimPreview;
@@ -897,10 +979,10 @@ export function Player() {
           resolved.art.kind === 'DASH_SLASH'
             ? 4.6
             : resolved.art.kind === 'SOLAR_WHIRLWIND'
-            ? 3.35
-            : resolved.art.kind === 'RADIANT_WAVE'
-            ? 12.0
-            : s.player.equippedBow.range;
+              ? 3.35
+              : resolved.art.kind === 'RADIANT_WAVE'
+                ? 12.0
+                : s.player.equippedBow.range;
         ap.hasManualDir = hasManualDir;
       }
     };
@@ -1077,7 +1159,21 @@ export function Player() {
         const idx = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : 2;
         const chosen = storeNow.pendingPerkChoices[idx];
         if (chosen) storeNow.selectPerk(chosen);
-      } else if (code === 'KeyQ' || code === 'Digit1') {
+      } else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
+        const slotIdx = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : code === 'Digit3' ? 2 : 3;
+        if (canBeginAim() && gameRefs.isCharacterSkillReady?.(slotIdx, true)) {
+          const p = gameRefs.playerPosition;
+          const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
+          pcAimKindRef.current = 'SKILL';
+          pcAimSkillSlotRef.current = slotIdx;
+          pcAimSourceRef.current = `KEY_SKILL_${slotIdx}` as
+            | 'KEY_SKILL_0'
+            | 'KEY_SKILL_1'
+            | 'KEY_SKILL_2'
+            | 'KEY_SKILL_3';
+          syncSkillAimPreview(slotIdx, yaw, true);
+        }
+      } else if (code === 'KeyQ') {
         if (!storeNow.isSpectating && !storeNow.pvpMatchEnded && storeNow.playerState !== 'DOWNED') {
           storeNow.healPlayerWithPotion();
         }
@@ -1086,6 +1182,16 @@ export function Player() {
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
           resetAllInputs();
           storeNow.toggleInventory();
+        }
+      } else if (code === 'KeyH') {
+        if (storeNow.started && !storeNow.gameOver && storeNow.mode !== 'PVP' && !storeNow.isSpectating) {
+          resetAllInputs();
+          const cs = useCharacterStore.getState();
+          cs.setLockerOpen(!cs.lockerOpen);
+        }
+      } else if (code === 'KeyN') {
+        if (storeNow.started) {
+          storeNow.toggleMute();
         }
       } else if (code === 'KeyF') {
         gameRefs.holdingInteractKey = true;
@@ -1128,6 +1234,13 @@ export function Player() {
         const yaw = gameRefs.aimPreview.yaw;
         cancelPcAim();
         performWeaponArt(false, yaw);
+      } else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
+        const slotIdx = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : code === 'Digit3' ? 2 : 3;
+        if (pcAimSourceRef.current === `KEY_SKILL_${slotIdx}`) {
+          const yaw = gameRefs.aimPreview.yaw;
+          cancelPcAim();
+          gameRefs.triggerCharacterSkill?.(slotIdx, yaw);
+        }
       }
     };
 
@@ -1175,11 +1288,17 @@ export function Player() {
       const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
 
       if (e.button === 0) {
+        if (pcAimKindRef.current === 'SKILL') return;
         if (!isSkillReady('MELEE')) return;
         pcAimKindRef.current = 'MELEE';
         pcAimSourceRef.current = 'LMB';
         syncAimVisualForKind('MELEE', yaw, true);
       } else if (e.button === 2) {
+        // Right-click cancels active keyboard skill aiming without casting
+        if (pcAimKindRef.current === 'SKILL') {
+          cancelPcAim();
+          return;
+        }
         if (!isSkillReady('BOW')) return;
         pcAimKindRef.current = 'BOW';
         pcAimSourceRef.current = 'RMB';
@@ -1288,10 +1407,10 @@ export function Player() {
             hpPct <= 25
               ? 'linear-gradient(90deg, #b91c1c, #ef4444, #fb7185)'
               : hpPct <= 35
-              ? 'linear-gradient(90deg, #c2410c, #f97316, #fb923c)'
-              : hpPct <= 60
-              ? 'linear-gradient(90deg, #d97706, #f59e0b, #facc15)'
-              : 'linear-gradient(90deg, #059669, #10b981, #a3e635)';
+                ? 'linear-gradient(90deg, #c2410c, #f97316, #fb923c)'
+                : hpPct <= 60
+                  ? 'linear-gradient(90deg, #d97706, #f59e0b, #facc15)'
+                  : 'linear-gradient(90deg, #059669, #10b981, #a3e635)';
           if (hpTone !== lastOverheadHpToneRef.current || !overheadHpBarRef.current.style.background) {
             lastOverheadHpToneRef.current = hpTone;
             overheadHpBarRef.current.style.background = hpTone;
@@ -1398,8 +1517,22 @@ export function Player() {
       gameRefs.lockedBossArenaId = null;
     }
 
-    // Current pure-JS 2D physics position
+    // Smoothly step active character skill dash/blink directly on posRef (never snaps back!)
     const tr = posRef.current;
+    const sd = skillDashRef.current;
+    if (sd.active) {
+      const k = Math.min(1, (now - sd.startedAt) / Math.max(60, sd.durationMs));
+      const eased = 1 - Math.pow(1 - k, 2.2);
+      const nextX = THREE.MathUtils.lerp(sd.startX, sd.endX, eased);
+      const nextZ = THREE.MathUtils.lerp(sd.startZ, sd.endZ, eased);
+      if (!isPointBlockedBySolidObstacle(nextX, nextZ, PLAYER_BODY_RADIUS)) {
+        tr.x = nextX;
+        tr.z = nextZ;
+      } else {
+        sd.active = false;
+      }
+      if (k >= 1) sd.active = false;
+    }
     gameRefs.playerPosition.set(tr.x, tr.y, tr.z);
 
     // Smoothly damp decoupled Visual Mesh onto physics position (lambda = 26 -> crisp & zero jitter!)
@@ -1730,15 +1863,33 @@ export function Player() {
 
     const isRooted = now < gameRefs.rootedUntil;
     const isDodging = !isDowned && !isRooted && now < dodgeUntilRef.current;
+    const isSkillCastLocked = !isDowned && (now < skillMoveRotLockUntilRef.current || skillDashRef.current.active);
     gameRefs.isDodgingLocal = isDodging;
     gameRefs.isInvincible = false;
 
     let targetVx = 0;
     let targetVz = 0;
 
-    if (isRooted) {
+    if (isRooted || isSkillCastLocked) {
       targetVx = 0;
       targetVz = 0;
+      // Keep stamina regeneration ticking while standing still during cast lock
+      const stamCfg = getLiveGameConfig().stamina;
+      _staminaStepInput.wantsSprint = false;
+      _staminaStepInput.isMoving = false;
+      _staminaStepInput.isStunned = isRooted || now < gameRefs.playerHurtFlashUntil;
+      _staminaStepInput.isDead = store.gameOver;
+      _staminaStepInput.isDowned = isDowned;
+      _staminaStepInput.isDodging = false;
+      _staminaStepInput.isAttacking = true;
+      stepStaminaState(gameRefs.staminaState, _staminaStepInput, stamCfg, dt, now, store.player.maxStamina);
+      gameRefs.isSprintingLocal = false;
+      animInputRef.current.isSprinting = false;
+      store.syncStaminaHud(
+        gameRefs.staminaState.current,
+        gameRefs.staminaState.max,
+        gameRefs.staminaState.isExhausted
+      );
     } else if (isDodging) {
       const dodgeSpeed = store.player.moveSpeed * 2.2;
       targetVx = _dodgeDir.x * dodgeSpeed;
@@ -1772,6 +1923,18 @@ export function Player() {
         now,
         store.player.maxStamina
       );
+      if (
+        !isSprintingNow &&
+        !isDodging &&
+        now < gameRefs.playerSkillBuff.untilMs &&
+        gameRefs.playerSkillBuff.staminaRegenMult > 1.01
+      ) {
+        const bonusRegen = (stamCfg.regenPerSec || 22) * (gameRefs.playerSkillBuff.staminaRegenMult - 1) * dt;
+        gameRefs.staminaState.current = Math.min(
+          gameRefs.staminaState.max,
+          gameRefs.staminaState.current + bonusRegen
+        );
+      }
       gameRefs.isSprintingLocal = isSprintingNow;
       animInputRef.current.isSprinting = isSprintingNow;
       store.syncStaminaHud(
@@ -1789,6 +1952,11 @@ export function Player() {
         const windMult = now < gameRefs.windBuffUntil ? 1.35 : 1.0;
         const stepMult = now < gameRefs.windStepUntil ? 1.25 : 1.0;
         const sprintMult = isSprintingNow ? stamCfg.sprintSpeedMult : 1.0;
+        const skillSpeedMult = Math.max(
+          now < skillBuffRef.current.untilMs ? skillBuffRef.current.speedMult : 1.0,
+          now < gameRefs.playerSkillBuff.untilMs ? gameRefs.playerSkillBuff.speedMult : 1.0
+        );
+        const skillSlowMult = now < gameRefs.playerSkillSlow.untilMs ? gameRefs.playerSkillSlow.mult : 1.0;
         const downedMult = isDowned ? 0.25 : 1.0;
         const baseMoveSpeed =
           store.player.moveSpeed *
@@ -1797,6 +1965,8 @@ export function Player() {
           windMult *
           stepMult *
           sprintMult *
+          skillSpeedMult *
+          skillSlowMult *
           downedMult;
         const activeArtNow = getActivePlayerWeaponArt(store.player.equippedMelee, store.player.equippedBow);
         const aimingBowNow =
@@ -1811,8 +1981,8 @@ export function Player() {
           (attackActiveRef.current
             ? baseMoveSpeed * 0.42
             : aimingBowNow
-            ? baseMoveSpeed * 0.58
-            : baseMoveSpeed) * inMag;
+              ? baseMoveSpeed * 0.58
+              : baseMoveSpeed) * inMag;
         targetVx = (wx / len) * speed;
         targetVz = (wz / len) * speed;
 
@@ -1829,7 +1999,7 @@ export function Player() {
       }
     }
 
-    const accelLambda = isDodging ? 30 : 16;
+    const accelLambda = isDodging ? 30 : isSkillCastLocked ? 28 : 16;
     _smoothedVel.x = THREE.MathUtils.damp(_smoothedVel.x, targetVx, accelLambda, dt);
     _smoothedVel.y = THREE.MathUtils.damp(_smoothedVel.y, targetVz, accelLambda, dt);
 
@@ -2029,49 +2199,99 @@ export function Player() {
       if (mobileInput.aimActive) {
         const kind = mobileInput.aimKind;
         let yaw = mobileInput.aimYaw;
-        if (!mobileInput.aimHasDir) {
-          const autoR =
-            kind === 'MELEE'
-              ? store.player.equippedMelee.range + 6.5
-              : Math.min(18, store.player.equippedBow.range);
-          yaw = resolveTouchAimDir(autoR).yaw;
-        }
-        ap.active = true;
-        ap.kind = kind;
-        ap.yaw = yaw;
-        ap.hasManualDir = mobileInput.aimHasDir;
-        if (kind === 'MELEE') {
-          ap.range = store.player.equippedMelee.range + 0.85;
-          ap.artKind = null;
-          ap.colorHex =
-            store.player.equippedMelee.colorHex === '#bdc3c7'
-              ? '#facc15'
-              : store.player.equippedMelee.colorHex;
-        } else if (kind === 'BOW') {
-          ap.range = store.player.equippedBow.range;
-          ap.artKind = null;
-          ap.colorHex = '#c084fc';
-        } else {
-          const resolved = getActivePlayerWeaponArt(
-            store.player.equippedMelee,
-            store.player.equippedBow
-          );
-          if (resolved) {
-            ap.artKind = resolved.art.kind;
-            ap.colorHex = resolved.art.colorHex;
-            ap.range =
-              resolved.art.kind === 'DASH_SLASH'
-                ? 4.6
-                : resolved.art.kind === 'SOLAR_WHIRLWIND'
-                ? 3.35
-                : resolved.art.kind === 'RADIANT_WAVE'
-                ? 12.0
-                : store.player.equippedBow.range;
+        if (kind === 'SKILL') {
+          const charDef = getActiveCharacterDef(useCharacterStore.getState());
+          const skill = charDef?.skills?.[mobileInput.aimSkillSlot];
+          if (skill) {
+            const pEff = Array.isArray(skill.effects) && skill.effects.length > 0 ? skill.effects[0] : null;
+            const pZone = Array.isArray(skill.damageZones) && skill.damageZones.length > 0 ? skill.damageZones[0] : null;
+            const shape = pEff?.shape ?? pZone?.shape ?? 'CIRCLE';
+            const radius = pEff?.radius ?? pZone?.radius ?? 3.2;
+            const length = pEff?.length ?? pZone?.length ?? 6.0;
+            const width = pEff?.width ?? pZone?.width ?? 1.8;
+            const angleDeg = pEff?.angleDeg ?? pZone?.angleDeg ?? 50;
+            const offsetX = pEff?.offsetX ?? pZone?.offsetX ?? 0;
+            const offsetZ = pEff?.offsetZ ?? pZone?.offsetZ ?? 0;
+            const projCount = pEff?.projectileCount ?? pZone?.projectileCount ?? 1;
+            const dashDist = skill.dashDistance || 0;
+            let range = radius;
+            if (shape === 'PROJECTILE') {
+              range = Math.max(4.5, length);
+            } else if (shape === 'BOX') {
+              range = Math.max(2.6, length + Math.max(0, offsetZ), Math.abs(dashDist));
+            } else if (Math.abs(dashDist) > 0.6 && shape !== 'CONE') {
+              range = Math.max(2.6, Math.abs(dashDist) + radius * 0.5);
+            } else if (shape === 'CONE') {
+              range = Math.max(2.2, length > radius * 1.3 ? length : radius);
+            } else {
+              range = Math.max(1.8, radius);
+            }
+            if (!mobileInput.aimHasDir) {
+              const autoR = Math.max(6.5, Math.min(20, range + 3.0));
+              yaw = resolveTouchAimDir(autoR).yaw;
+            }
+            ap.active = true;
+            ap.kind = 'SKILL';
+            ap.yaw = yaw;
+            ap.range = range;
+            ap.artKind = null;
+            ap.colorHex = skill.vfxColorHex || '#38bdf8';
+            ap.hasManualDir = mobileInput.aimHasDir;
+            ap.skillShape = shape;
+            ap.skillWidth = width;
+            ap.skillAngleRad = (Math.max(5, Math.min(360, angleDeg)) * Math.PI) / 180;
+            ap.skillOffsetX = offsetX;
+            ap.skillOffsetZ = offsetZ;
+            ap.skillProjectileCount = Math.max(1, Math.min(7, Math.round(projCount)));
+            ap.skillDashDistance = dashDist;
           } else {
             ap.active = false;
           }
+        } else {
+          if (!mobileInput.aimHasDir) {
+            const autoR =
+              kind === 'MELEE'
+                ? store.player.equippedMelee.range + 6.5
+                : Math.min(18, store.player.equippedBow.range);
+            yaw = resolveTouchAimDir(autoR).yaw;
+          }
+          ap.active = true;
+          ap.kind = kind;
+          ap.yaw = yaw;
+          ap.hasManualDir = mobileInput.aimHasDir;
+          if (kind === 'MELEE') {
+            ap.range = store.player.equippedMelee.range + 0.85;
+            ap.artKind = null;
+            ap.colorHex =
+              store.player.equippedMelee.colorHex === '#bdc3c7'
+                ? '#facc15'
+                : store.player.equippedMelee.colorHex;
+          } else if (kind === 'BOW') {
+            ap.range = store.player.equippedBow.range;
+            ap.artKind = null;
+            ap.colorHex = '#c084fc';
+          } else {
+            const resolved = getActivePlayerWeaponArt(
+              store.player.equippedMelee,
+              store.player.equippedBow
+            );
+            if (resolved) {
+              ap.artKind = resolved.art.kind;
+              ap.colorHex = resolved.art.colorHex;
+              ap.range =
+                resolved.art.kind === 'DASH_SLASH'
+                  ? 4.6
+                  : resolved.art.kind === 'SOLAR_WHIRLWIND'
+                    ? 3.35
+                    : resolved.art.kind === 'RADIANT_WAVE'
+                      ? 12.0
+                      : store.player.equippedBow.range;
+            } else {
+              ap.active = false;
+            }
+          }
         }
-        if (ap.active && !attackActiveRef.current) {
+        if (ap.active && !attackActiveRef.current && !isSkillCastLocked) {
           targetYawRef.current = yaw;
           gameRefs.playerYaw = yaw;
         }
@@ -2079,42 +2299,88 @@ export function Player() {
         const kind = pcAimKindRef.current;
         const m = gameRefs.mouseWorldPos;
         const yaw = Math.atan2(m.x - tr.x, m.z - tr.z);
-        ap.active = true;
-        ap.kind = kind;
-        ap.yaw = yaw;
-        ap.hasManualDir = true;
-        if (kind === 'MELEE') {
-          ap.range = store.player.equippedMelee.range + 0.85;
-          ap.artKind = null;
-          ap.colorHex =
-            store.player.equippedMelee.colorHex === '#bdc3c7'
-              ? '#facc15'
-              : store.player.equippedMelee.colorHex;
-        } else if (kind === 'BOW') {
-          ap.range = store.player.equippedBow.range;
-          ap.artKind = null;
-          ap.colorHex = '#c084fc';
-        } else {
-          const resolved = getActivePlayerWeaponArt(
-            store.player.equippedMelee,
-            store.player.equippedBow
-          );
-          if (resolved) {
-            ap.artKind = resolved.art.kind;
-            ap.colorHex = resolved.art.colorHex;
-            ap.range =
-              resolved.art.kind === 'DASH_SLASH'
-                ? 4.6
-                : resolved.art.kind === 'SOLAR_WHIRLWIND'
-                ? 3.35
-                : resolved.art.kind === 'RADIANT_WAVE'
-                ? 12.0
-                : store.player.equippedBow.range;
+        if (kind === 'SKILL') {
+          const charDef = getActiveCharacterDef(useCharacterStore.getState());
+          const skill = charDef?.skills?.[pcAimSkillSlotRef.current];
+          if (skill) {
+            const pEff = Array.isArray(skill.effects) && skill.effects.length > 0 ? skill.effects[0] : null;
+            const pZone = Array.isArray(skill.damageZones) && skill.damageZones.length > 0 ? skill.damageZones[0] : null;
+            const shape = pEff?.shape ?? pZone?.shape ?? 'CIRCLE';
+            const radius = pEff?.radius ?? pZone?.radius ?? 3.2;
+            const length = pEff?.length ?? pZone?.length ?? 6.0;
+            const width = pEff?.width ?? pZone?.width ?? 1.8;
+            const angleDeg = pEff?.angleDeg ?? pZone?.angleDeg ?? 50;
+            const offsetX = pEff?.offsetX ?? pZone?.offsetX ?? 0;
+            const offsetZ = pEff?.offsetZ ?? pZone?.offsetZ ?? 0;
+            const projCount = pEff?.projectileCount ?? pZone?.projectileCount ?? 1;
+            const dashDist = skill.dashDistance || 0;
+            let range = radius;
+            if (shape === 'PROJECTILE') {
+              range = Math.max(4.5, length);
+            } else if (shape === 'BOX') {
+              range = Math.max(2.6, length + Math.max(0, offsetZ), Math.abs(dashDist));
+            } else if (Math.abs(dashDist) > 0.6 && shape !== 'CONE') {
+              range = Math.max(2.6, Math.abs(dashDist) + radius * 0.5);
+            } else if (shape === 'CONE') {
+              range = Math.max(2.2, length > radius * 1.3 ? length : radius);
+            } else {
+              range = Math.max(1.8, radius);
+            }
+            ap.active = true;
+            ap.kind = 'SKILL';
+            ap.yaw = yaw;
+            ap.range = range;
+            ap.artKind = null;
+            ap.colorHex = skill.vfxColorHex || '#38bdf8';
+            ap.hasManualDir = true;
+            ap.skillShape = shape;
+            ap.skillWidth = width;
+            ap.skillAngleRad = (Math.max(5, Math.min(360, angleDeg)) * Math.PI) / 180;
+            ap.skillOffsetX = offsetX;
+            ap.skillOffsetZ = offsetZ;
+            ap.skillProjectileCount = Math.max(1, Math.min(7, Math.round(projCount)));
+            ap.skillDashDistance = dashDist;
           } else {
             ap.active = false;
           }
+        } else {
+          ap.active = true;
+          ap.kind = kind;
+          ap.yaw = yaw;
+          ap.hasManualDir = true;
+          if (kind === 'MELEE') {
+            ap.range = store.player.equippedMelee.range + 0.85;
+            ap.artKind = null;
+            ap.colorHex =
+              store.player.equippedMelee.colorHex === '#bdc3c7'
+                ? '#facc15'
+                : store.player.equippedMelee.colorHex;
+          } else if (kind === 'BOW') {
+            ap.range = store.player.equippedBow.range;
+            ap.artKind = null;
+            ap.colorHex = '#c084fc';
+          } else {
+            const resolved = getActivePlayerWeaponArt(
+              store.player.equippedMelee,
+              store.player.equippedBow
+            );
+            if (resolved) {
+              ap.artKind = resolved.art.kind;
+              ap.colorHex = resolved.art.colorHex;
+              ap.range =
+                resolved.art.kind === 'DASH_SLASH'
+                  ? 4.6
+                  : resolved.art.kind === 'SOLAR_WHIRLWIND'
+                    ? 3.35
+                    : resolved.art.kind === 'RADIANT_WAVE'
+                      ? 12.0
+                      : store.player.equippedBow.range;
+            } else {
+              ap.active = false;
+            }
+          }
         }
-        if (ap.active && !attackActiveRef.current) {
+        if (ap.active && !attackActiveRef.current && !isSkillCastLocked) {
           targetYawRef.current = yaw;
           gameRefs.playerYaw = yaw;
         }
@@ -2165,10 +2431,10 @@ export function Player() {
     animIn.state = isDodging
       ? 'DODGE'
       : attackActiveRef.current || usingBow
-      ? 'ATTACK'
-      : speedMag > 0.45
-      ? 'RUN'
-      : 'IDLE';
+        ? 'ATTACK'
+        : speedMag > 0.45
+          ? 'RUN'
+          : 'IDLE';
     animIn.speedRatio = Math.min(2.2, speedMag / 6.0);
     animIn.attackProgress = attackActiveRef.current
       ? Math.min(1, (now - attackStartRef.current) / Math.max(1, attackDurationRef.current * 1000))
@@ -2204,10 +2470,574 @@ export function Player() {
       animIn.assetEffectProgress = 0;
       animIn.assetEffectBodyAnim = 'NONE';
     }
+    // Prune expired 3D character skill VFX
+    useCharacterStore.getState().pruneWorldSkillVfx(Date.now());
   });
+
+  // Dynamic Character & Skin subscriptions + 4-Skill Executor
+  const selectedCharId = useCharacterStore((s) => s.selectedCharacterId);
+  const selectedSkinsMap = useCharacterStore((s) => s.selectedSkins);
+  const allSkinsList = useCharacterStore((s) => s.skins);
+  const activeCharSkillCast = useCharacterStore((s) => s.activeSkillCast);
+  const worldSkillVfx = useCharacterStore((s) => s.worldSkillVfx);
+
+  const activeSkinUrl = useMemo(() => {
+    const sk = getActiveSkinDef(selectedCharId);
+    return sk?.modelUrl || sk?.defaultModelPath || null;
+  }, [selectedCharId, selectedSkinsMap, allSkinsList]);
+
+  useEffect(() => {
+    const canCastCharacterSkill = (slotIndex: number, warnStamina = false): boolean => {
+      const storeNow = useGameStore.getState();
+      if (
+        !storeNow.started ||
+        storeNow.gameOver ||
+        storeNow.isSpectating ||
+        storeNow.pvpMatchEnded ||
+        storeNow.pauseOpen ||
+        storeNow.inventoryOpen ||
+        storeNow.forgeOpen ||
+        storeNow.pendingPerkChoices.length > 0 ||
+        storeNow.playerState === 'DOWNED' ||
+        gameRefs.isSwimmingLocal
+      ) {
+        return false;
+      }
+      const charStore = useCharacterStore.getState();
+      const charDef = getActiveCharacterDef(charStore);
+      const skill = charDef?.skills?.[slotIndex];
+      if (!skill) return false;
+      const now = performance.now();
+      if (now < dodgeUntilRef.current || now < castLockUntilRef.current) return false;
+      const wallNow = Date.now();
+      const cdUntil = charStore.skillCooldownUntil[slotIndex] || 0;
+      if (wallNow < cdUntil) return false;
+
+      if (gameRefs.staminaState.isExhausted || gameRefs.staminaState.current < skill.staminaCost) {
+        if (warnStamina) {
+          const isEn = storeNow.language === 'en';
+          storeNow.showEventBanner(
+            isEn
+              ? gameRefs.staminaState.isExhausted
+                ? '⚡ Exhausted! Recover Stamina first.'
+                : `⚡ Not enough Stamina (${skill.staminaCost})!`
+              : gameRefs.staminaState.isExhausted
+                ? '⚡ Đang kiệt sức! Chờ hồi Thể Lực.'
+                : `⚡ Không đủ Thể Lực (cần ${skill.staminaCost})!`,
+            1800
+          );
+        }
+        return false;
+      }
+      return true;
+    };
+
+    const performCharacterSkill = (slotIndex: number, overrideYaw?: number) => {
+      const storeNow = useGameStore.getState();
+      if (
+        !storeNow.started ||
+        storeNow.gameOver ||
+        storeNow.isSpectating ||
+        storeNow.pvpMatchEnded ||
+        storeNow.pauseOpen ||
+        storeNow.inventoryOpen ||
+        storeNow.forgeOpen ||
+        storeNow.playerState === 'DOWNED'
+      ) {
+        return;
+      }
+      const charStore = useCharacterStore.getState();
+      const charDef = getActiveCharacterDef(charStore);
+      if (!charDef || !charDef.skills[slotIndex]) return;
+      const skill = charDef.skills[slotIndex];
+      const now = performance.now();
+      const wallNow = Date.now();
+      if (now < castLockUntilRef.current || now < dodgeUntilRef.current) return;
+      const cdUntil = charStore.skillCooldownUntil[slotIndex] || 0;
+      if (wallNow < cdUntil) return;
+
+      const stamCfg = getLiveGameConfig().stamina;
+      const stamRes = tryConsumeInstantStamina(gameRefs.staminaState, skill.staminaCost, stamCfg, now);
+      if (!stamRes.ok) {
+        const isEn = storeNow.language === 'en';
+        storeNow.showEventBanner(
+          isEn
+            ? stamRes.reason === 'EXHAUSTED'
+              ? '⚡ Exhausted! Recover Stamina first.'
+              : `⚡ Not enough Stamina (${skill.staminaCost})!`
+            : stamRes.reason === 'EXHAUSTED'
+              ? '⚡ Đang kiệt sức! Chờ hồi Thể Lực.'
+              : `⚡ Không đủ Thể Lực (cần ${skill.staminaCost})!`,
+          1800
+        );
+        return;
+      }
+
+      // Capture cast start position BEFORE dashing so dash-through hitboxes align accurately
+      const castStartX = posRef.current.x;
+      const castStartZ = posRef.current.z;
+
+      // Use explicitly aimed yaw from hold-to-aim release, otherwise fall back to cursor (PC) or facing yaw
+      const yaw =
+        typeof overrideYaw === 'number' && Number.isFinite(overrideYaw)
+          ? overrideYaw
+          : detectTouchDevice()
+            ? gameRefs.playerYaw
+            : Math.atan2(gameRefs.mouseWorldPos.x - castStartX, gameRefs.mouseWorldPos.z - castStartZ);
+      if (Number.isFinite(yaw)) {
+        targetYawRef.current = yaw;
+        gameRefs.playerYaw = yaw;
+      }
+      const durMs = Math.max(360, Math.round(skill.castTimeSec * 1000));
+      castLockUntilRef.current = now + durMs;
+      skillMoveRotLockUntilRef.current = now + durMs;
+      const castYaw = gameRefs.playerYaw;
+      const dirX = Math.sin(castYaw);
+      const dirZ = Math.cos(castYaw);
+
+      // Compute safe smooth dash/blink target along obstacle-checked steps
+      let endX = castStartX;
+      let endZ = castStartZ;
+      if (Math.abs(skill.dashDistance) > 0.05) {
+        const steps = 8;
+        for (let s = 1; s <= steps; s++) {
+          const frac = s / steps;
+          const tx = castStartX + dirX * skill.dashDistance * frac;
+          const tz = castStartZ + dirZ * skill.dashDistance * frac;
+          if (!isPointBlockedBySolidObstacle(tx, tz, PLAYER_BODY_RADIUS)) {
+            endX = tx;
+            endZ = tz;
+          } else {
+            break;
+          }
+        }
+        if (Math.hypot(endX - castStartX, endZ - castStartZ) > 0.08) {
+          skillDashRef.current = {
+            active: true,
+            startX: castStartX,
+            startZ: castStartZ,
+            endX,
+            endZ,
+            startedAt: now,
+            durationMs: Math.min(240, Math.max(110, Math.round(Math.abs(skill.dashDistance) * 32))),
+          };
+        }
+      }
+
+      const skillEffects = Array.isArray(skill.effects) && skill.effects.length > 0 ? skill.effects : [];
+      const hasEffectHealOrBuff = skillEffects.some(
+        (e) => e.effectType === 'HEAL_ZONE' || e.effectType === 'BUFF_ZONE'
+      );
+
+      // Apply legacy self status effect ONLY when skill.effects doesn't already handle Heal/Buff
+      if (skill.statusEffect && !hasEffectHealOrBuff) {
+        if (skill.statusEffect.healPct > 0) {
+          storeNow.applyLocalAllyHeal(skill.statusEffect.healPct, [castStartX, 1.9, castStartZ]);
+        }
+        if (skill.statusEffect.speedMult > 1.01 || skill.statusEffect.atkMult > 1.01) {
+          const legacyStats: string[] = [];
+          if (skill.statusEffect.speedMult > 1.01) legacyStats.push('SPEED');
+          if (skill.statusEffect.atkMult > 1.01) legacyStats.push('ATK');
+          storeNow.applyLocalAllyBuff({
+            durationMs: Math.max(500, Math.round((skill.statusEffect.durationSec || 3.5) * 1000)),
+            buffStats: legacyStats,
+            speedMult: Math.max(1, skill.statusEffect.speedMult || 1),
+            atkMult: Math.max(1, skill.statusEffect.atkMult || 1),
+          });
+        }
+      }
+
+      const vfxPreset = resolveSkillVfxPreset(skill);
+      const primaryZone = skill.damageZones[0];
+      const isMultiplayer = storeNow.mode === 'COOP' || storeNow.mode === 'PVP';
+
+      // Set cooldown + trigger smooth animation clip + concrete 3D Skill VFX
+      charStore.setSkillCooldown(slotIndex, wallNow + Math.round(skill.cooldownSec * 1000));
+      charStore.setActiveSkillCast({
+        slot: skill.slot,
+        clip: skill.clip || `Skill_${skill.slot}`,
+        startedAt: wallNow,
+        durationMs: durMs,
+        vfxColorHex: skill.vfxColorHex,
+      });
+
+      if (vfxPreset) {
+        const vfxAnchorX = vfxPreset === 'BLINK_SURGE' ? endX : castStartX;
+        const vfxAnchorZ = vfxPreset === 'BLINK_SURGE' ? endZ : castStartZ;
+        charStore.pushWorldSkillVfx({
+          id: `csvfx_${wallNow}_${slotIndex}`,
+          preset: vfxPreset,
+          casterX: vfxAnchorX,
+          casterZ: vfxAnchorZ,
+          casterYaw: castYaw,
+          vfxColorHex: skill.vfxColorHex,
+          radius: primaryZone?.radius ?? 3.2,
+          length: primaryZone?.length ?? 5.5,
+          angleDeg: primaryZone?.angleDeg ?? 50,
+          offsetZ: primaryZone?.offsetZ ?? 0,
+          projectileCount: primaryZone?.projectileCount ?? 3,
+          createdAt: wallNow,
+          expiresAt: wallNow + Math.max(520, durMs),
+        });
+      }
+
+      storeNow.breakLocalStealth();
+
+      // Archetype-appropriate sound feedback (supports GLB-only skills where vfxPreset is null)
+      if (vfxPreset === 'SHURIKEN_FAN' || vfxPreset === 'ARCANE_BOLT' || (!vfxPreset && primaryZone?.shape === 'PROJECTILE')) {
+        soundEngine.playBowRelease();
+      } else if (
+        vfxPreset === 'HOLY_SLAM' ||
+        vfxPreset === 'ARCANE_NOVA' ||
+        vfxPreset === 'FROST_TEMPEST' ||
+        (!vfxPreset && (primaryZone?.shape === 'RING' || primaryZone?.shape === 'CIRCLE'))
+      ) {
+        soundEngine.playBossSlam();
+      } else {
+        soundEngine.playSwordSwing((slotIndex % 3) + 1);
+      }
+
+      const atkBuff = Math.max(
+        now < skillBuffRef.current.untilMs ? skillBuffRef.current.atkMult : 1.0,
+        now < gameRefs.playerSkillBuff.untilMs ? gameRefs.playerSkillBuff.atkMult : 1.0
+      );
+
+      // Execute ALL dynamic skill effects (1..6 per skill): Instant Bursts, Projectiles, Persistent Fields, Ally Heals & Dynamic Buffs
+      const executeEffects = skillEffects.length > 0 ? skillEffects : [];
+      for (let ei = 0; ei < executeEffects.length; ei++) {
+        const eff = executeEffects[ei];
+        const delayMs = Math.min(2000, Math.max(20, Math.round((eff.delaySec ?? 0.22) * 1000)));
+        const effColor = eff.vfxColorHex || skill.vfxColorHex || '#38bdf8';
+
+        // 1) PERSISTENT GROUND / AURA FIELD (durationSec > 0)
+        if (eff.durationSec > 0.05 && eff.shape !== 'PROJECTILE') {
+          window.setTimeout(() => {
+            const curStore = useGameStore.getState();
+            if (curStore.gameOver || curStore.pvpMatchEnded) return;
+            const spawnWall = Date.now();
+            const fieldAnchorX = eff.followCaster
+              ? posRef.current.x
+              : vfxPreset === 'BLINK_SURGE'
+                ? endX
+                : castStartX;
+            const fieldAnchorZ = eff.followCaster
+              ? posRef.current.z
+              : vfxPreset === 'BLINK_SURGE'
+                ? endZ
+                : castStartZ;
+            const fieldId = `sfield_${spawnWall}_${slotIndex}_${ei}`;
+            const fieldDurMs = Math.max(400, Math.round(eff.durationSec * 1000));
+            const vfxStyle = resolveFieldVfxStyle(eff);
+
+            if (gameRefs.activeSkillFields.length >= 24) {
+              gameRefs.activeSkillFields.shift();
+            }
+            gameRefs.activeSkillFields.push({
+              id: fieldId,
+              casterId: 'LOCAL',
+              isLocalCaster: true,
+              isFromAlly: true,
+              casterX: fieldAnchorX,
+              casterZ: fieldAnchorZ,
+              casterYaw: castYaw,
+              vfxColorHex: effColor,
+              vfxStyle,
+              effect: eff,
+              createdAt: spawnWall,
+              expiresAt: spawnWall + fieldDurMs,
+              lastTickAt: 0,
+              atkBuffAtCast: atkBuff,
+            });
+            useCharacterStore.getState().bumpSkillFieldVersion();
+
+            if (isMultiplayer) {
+              multiplayerClient.sendGameEvent(
+                'CHAR_SKILL_FIELD',
+                {
+                  id: fieldId,
+                  casterX: fieldAnchorX,
+                  casterZ: fieldAnchorZ,
+                  casterYaw: castYaw,
+                  vfxColorHex: effColor,
+                  effect: eff,
+                },
+                'OTHERS'
+              );
+            }
+          }, delayMs);
+          continue;
+        }
+
+        // 2) PROJECTILE FAN / CRESCENT WAVE
+        if (eff.shape === 'PROJECTILE' || (vfxPreset === 'CRESCENT_WAVE' && eff.shape === 'CONE' && eff.effectType === 'INSTANT_DAMAGE')) {
+          const hideProjVisual = !vfxPreset || eff.vfxEnabled === false;
+          const launchDelayMs = Math.min(350, Math.max(40, Math.round(delayMs * 0.65)));
+          window.setTimeout(() => {
+            const curStore = useGameStore.getState();
+            if (curStore.gameOver || curStore.pvpMatchEnded) return;
+            const weapon = curStore.player.equippedMelee;
+            const originX = posRef.current.x;
+            const originZ = posRef.current.z;
+
+            if (vfxPreset === 'CRESCENT_WAVE' && eff.shape !== 'PROJECTILE') {
+              const mult = Math.max(0.1, eff.damageMult || 1.75) * atkBuff;
+              const speed = 18;
+              const { damage, isCrit } = curStore.calculatePlayerDamage(weapon, mult, 0);
+              const waveProj = {
+                owner: 'PLAYER' as const,
+                kind: 'RADIANT_WAVE' as const,
+                position: [originX + dirX * 0.9, 1.0, originZ + dirZ * 0.9] as [number, number, number],
+                velocity: [dirX * speed, 0, dirZ * speed] as [number, number, number],
+                damage,
+                isCrit,
+                radius: Math.max(1.1, Math.min(1.8, (eff.width ?? 2.6) * 0.5)),
+                color: effColor,
+                maxLifeMs: Math.round(((Math.max(6, eff.length ?? 8.5)) / speed) * 1000),
+                pierceObstacles: true,
+                pierceTargets: true,
+                damageMultiplier: mult,
+                hideVisual: hideProjVisual,
+              };
+              curStore.spawnProjectile(waveProj);
+              if (isMultiplayer && !hideProjVisual) {
+                multiplayerClient.sendGameEvent('SPAWN_PROJECTILE', { projectile: { ...waveProj, cosmeticOnly: true } }, 'OTHERS');
+              }
+              return;
+            }
+
+            const count = Math.max(1, Math.min(9, eff.projectileCount || 3));
+            const spreadRad = ((eff.angleDeg || 36) * Math.PI) / 180;
+            const speed = Math.max(10, Math.min(34, eff.projectileSpeed || 20));
+            const range = Math.max(5, eff.length || 12);
+            const mult = Math.max(0.1, eff.damageMult || 1.0) * atkBuff;
+            const projKind = vfxPreset === 'SHURIKEN_FAN' ? ('SHURIKEN' as const) : ('ARCANE_BOLT' as const);
+            const { damage, isCrit } = curStore.calculatePlayerDamage(weapon, mult, 0);
+            for (let pi = 0; pi < count; pi++) {
+              const frac = count === 1 ? 0 : pi / (count - 1) - 0.5;
+              const shotYaw = castYaw + frac * spreadRad;
+              const sx = Math.sin(shotYaw);
+              const sz = Math.cos(shotYaw);
+              const proj = {
+                owner: 'PLAYER' as const,
+                kind: projKind,
+                position: [originX + sx * 0.8, Math.max(0.85, eff.offsetY || 1.05), originZ + sz * 0.8] as [number, number, number],
+                velocity: [sx * speed, 0, sz * speed] as [number, number, number],
+                damage,
+                isCrit,
+                radius: Math.max(0.38, Math.min(0.85, eff.radius || 0.55)),
+                color: effColor,
+                maxLifeMs: Math.round((range / speed) * 1000),
+                pierceObstacles: false,
+                pierceTargets: false,
+                damageMultiplier: mult,
+                hideVisual: hideProjVisual,
+              };
+              curStore.spawnProjectile(proj);
+              if (isMultiplayer && !hideProjVisual) {
+                multiplayerClient.sendGameEvent('SPAWN_PROJECTILE', { projectile: { ...proj, cosmeticOnly: true } }, 'OTHERS');
+              }
+            }
+          }, launchDelayMs);
+          continue;
+        }
+
+        // 3) INSTANT EFFECT PULSE (Ally Heal/Buff or Enemy Burst/Slow/Root/Vulnerable/Pull)
+        window.setTimeout(() => {
+          const curStore = useGameStore.getState();
+          if (curStore.gameOver || curStore.pvpMatchEnded) return;
+          const weapon = curStore.player.equippedMelee;
+          const anchorX = vfxPreset === 'BLINK_SURGE' ? endX : castStartX;
+          const anchorZ = vfxPreset === 'BLINK_SURGE' ? endZ : castStartZ;
+          const statusMs = Math.max(400, Math.round((eff.statusDurationSec || 2.5) * 1000));
+
+          // Instant Ally / Self Heal & Buff
+          if (eff.targetTeam === 'ALLY' || eff.targetTeam === 'SELF' || eff.targetTeam === 'ALL') {
+            if (eff.effectType === 'HEAL_ZONE' && eff.healPct > 0) {
+              curStore.applyLocalAllyHeal(eff.healPct, [posRef.current.x, 1.9, posRef.current.z]);
+            }
+            if (eff.effectType === 'BUFF_ZONE') {
+              curStore.applyLocalAllyBuff({
+                durationMs: statusMs,
+                buffStats: eff.buffStats,
+                speedMult: eff.speedMult,
+                atkMult: eff.atkMult,
+                damageReductionPct: eff.damageReductionPct,
+                staminaRegenMult: eff.staminaRegenMult,
+              });
+            }
+            if (isMultiplayer && curStore.mode === 'COOP' && eff.targetTeam !== 'SELF') {
+              multiplayerClient.sendGameEvent(
+                'CHAR_SKILL_FIELD',
+                {
+                  instantPulse: true,
+                  casterX: anchorX,
+                  casterZ: anchorZ,
+                  casterYaw: castYaw,
+                  vfxColorHex: effColor,
+                  effect: eff,
+                },
+                'OTHERS'
+              );
+            }
+          }
+
+          if (eff.targetTeam !== 'ENEMY' && eff.targetTeam !== 'ALL') return;
+
+          const getDomain = (x: number, z: number): string | null => {
+            const a = getBossArenaAtPoint(x, z);
+            if (!a) return null;
+            const b = curStore.bosses.find((entry) => entry.id === a.arenaId);
+            return b && b.active && !b.defeated ? a.arenaId : null;
+          };
+          const localDomain = getDomain(anchorX, anchorZ);
+
+          const pointToDashSeg = (qx: number, qz: number) => {
+            const vx = endX - castStartX;
+            const vz = endZ - castStartZ;
+            const l2 = vx * vx + vz * vz;
+            const t = l2 > 0.0001 ? Math.max(0, Math.min(1, ((qx - castStartX) * vx + (qz - castStartZ) * vz) / l2)) : 0;
+            return Math.hypot(qx - (castStartX + t * vx), qz - (castStartZ + t * vz));
+          };
+
+          const isDashBox = eff.shape === 'BOX' && Math.hypot(endX - castStartX, endZ - castStartZ) > 0.8;
+          const effectiveMult = Math.max(0, eff.damageMult || 0) * atkBuff;
+
+          const hitsTarget = (tx: number, tz: number, targetR: number) => {
+            if (isDashBox && pointToDashSeg(tx, tz) <= Math.max(1.2, eff.width * 0.65) + targetR) {
+              return true;
+            }
+            return testTargetInDamageZone(anchorX, anchorZ, castYaw, eff, tx, tz, targetR);
+          };
+
+          // Explosive pods
+          if (effectiveMult > 0.01) {
+            for (const pod of curStore.explosivePods) {
+              if (!pod.exploded && pod.detonatingAt === null && hitsTarget(pod.x, pod.z, 0.7)) {
+                curStore.triggerExplosivePod(pod.id);
+              }
+            }
+          }
+
+          // Living enemies
+          for (const enemy of curStore.enemies) {
+            if (enemy.state === 'DEAD' || enemy.hp <= 0) continue;
+            const ePos = gameRefs.enemyPositions.get(enemy.id);
+            const ex = ePos ? ePos.x : enemy.position[0];
+            const ez = ePos ? ePos.z : enemy.position[2];
+            if (getDomain(ex, ez) !== localDomain) continue;
+            if (!hitsTarget(ex, ez, 0.85)) continue;
+
+            const kbDirX = ex - anchorX;
+            const kbDirZ = ez - anchorZ;
+            const kbLen = Math.hypot(kbDirX, kbDirZ) || 1;
+            const kbSign = eff.knockback >= 0 ? 1 : -1;
+            const kbScale = Math.min(2.2, Math.abs(eff.knockback || 0) * 0.55);
+            const kbVec: [number, number] | undefined =
+              kbScale > 0.05 ? [(kbDirX / kbLen) * kbSign * kbScale, (kbDirZ / kbLen) * kbSign * kbScale] : undefined;
+
+            if (effectiveMult > 0.01) {
+              curStore.damageEnemy(enemy.id, weapon, effectiveMult, kbVec);
+            } else if (kbVec) {
+              const kb = gameRefs.enemyKnockbacks.get(enemy.id);
+              if (kb) {
+                kb.x += kbVec[0] * 5.0;
+                kb.z += kbVec[1] * 5.0;
+              }
+            }
+
+            if (eff.effectType === 'SLOW_ZONE' && eff.slowPct > 0) {
+              curStore.applyEnemySlow(enemy.id, statusMs, eff.slowPct);
+            }
+            if (eff.effectType === 'STUN_ROOT') {
+              curStore.applyEnemyRoot(enemy.id, Math.min(3000, statusMs));
+            }
+            if (eff.effectType === 'DEBUFF_VULNERABLE' && eff.vulnerablePct > 0) {
+              curStore.applyEnemyVulnerable(enemy.id, statusMs, eff.vulnerablePct);
+            }
+            if (eff.effectType === 'PERSISTENT_DOT' && effectiveMult > 0.01) {
+              const dotBase = Math.max(8, curStore.player.baseAttack + (weapon.damageBonus || 0));
+              curStore.applyEnemyBurn(enemy.id, statusMs, Math.max(4, Math.round(dotBase * effectiveMult * 0.35)));
+            }
+          }
+
+          // PvP rival players
+          if (curStore.mode === 'PVP' && effectiveMult > 0.01) {
+            for (const rp of gameRefs.remotePlayers.values()) {
+              if (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD') continue;
+              if (hitsTarget(rp.currentPos.x, rp.currentPos.z, 0.85)) {
+                const kbDirX = rp.currentPos.x - anchorX;
+                const kbDirZ = rp.currentPos.z - anchorZ;
+                const kbLen = Math.hypot(kbDirX, kbDirZ) || 1;
+                curStore.damageRemotePlayer(rp.id, weapon, effectiveMult, [kbDirX / kbLen, kbDirZ / kbLen]);
+              }
+            }
+          }
+
+          // All active Bosses
+          for (const b of curStore.bosses) {
+            if (!b.active || b.defeated || localDomain !== b.id) continue;
+            const bp = gameRefs.bossPositions.get(b.id);
+            const bx = bp ? bp.x : b.position[0];
+            const bz = bp ? bp.z : b.position[2];
+            if (!hitsTarget(bx, bz, 1.9)) continue;
+
+            if (effectiveMult > 0.01) {
+              const kbDirX = bx - anchorX;
+              const kbDirZ = bz - anchorZ;
+              const kbLen = Math.hypot(kbDirX, kbDirZ) || 1;
+              curStore.damageBoss(weapon, effectiveMult, [kbDirX / kbLen, kbDirZ / kbLen], b.id);
+            }
+            if (eff.effectType === 'SLOW_ZONE' && eff.slowPct > 0) {
+              curStore.applyBossSlow(statusMs, eff.slowPct, b.id);
+            }
+            if (eff.effectType === 'DEBUFF_VULNERABLE' && eff.vulnerablePct > 0) {
+              curStore.applyBossVulnerable(statusMs, eff.vulnerablePct, b.id);
+            }
+          }
+        }, delayMs);
+      }
+    };
+
+    gameRefs.triggerCharacterSkill = performCharacterSkill;
+    gameRefs.isCharacterSkillReady = canCastCharacterSkill;
+    mobileInput.triggerCharacterSkill = performCharacterSkill;
+    return () => {
+      if (gameRefs.triggerCharacterSkill === performCharacterSkill) {
+        gameRefs.triggerCharacterSkill = null;
+      }
+      if (gameRefs.isCharacterSkillReady === canCastCharacterSkill) {
+        gameRefs.isCharacterSkillReady = null;
+      }
+      if (mobileInput.triggerCharacterSkill === performCharacterSkill) {
+        mobileInput.triggerCharacterSkill = null;
+      }
+    };
+  }, []);
 
   return (
     <>
+      {/* Concrete 3D World-Space Character Skill VFX (zero flat colored debug shapes) */}
+      {worldSkillVfx.map((vfx) => (
+        <group
+          key={vfx.id}
+          position={[vfx.casterX, 0.05, vfx.casterZ]}
+          rotation={[0, vfx.casterYaw, 0]}
+        >
+          <CharacterSkillVfx3D
+            preset={vfx.preset}
+            colorHex={vfx.vfxColorHex}
+            createdAt={vfx.createdAt}
+            expiresAt={vfx.expiresAt}
+            radius={vfx.radius}
+            length={vfx.length}
+            angleDeg={vfx.angleDeg}
+            offsetZ={vfx.offsetZ}
+            projectileCount={vfx.projectileCount}
+            renderProjectiles={false}
+          />
+        </group>
+      ))}
+
       {/* Decoupled Visual Mesh smoothly damped onto pure-JS 2D physics position + Articulated Procedural Joint Animation */}
       <group
         ref={visualGroupRef}
@@ -2229,6 +3059,8 @@ export function Player() {
           bowScale={bowDef?.transform?.defaultScale ?? 1.0}
           bowAmbientVfx={bowDef?.ambientVfx ?? null}
           animInputRef={animInputRef}
+          characterSkinUrl={activeSkinUrl}
+          activeSkillClip={activeCharSkillCast}
         />
 
         {/* Local Player Overhead Level, HP & Stamina Micro-Bar (anchored strictly ABOVE head; no inline style resets on re-render!) */}
@@ -2240,22 +3072,19 @@ export function Player() {
         >
           <div
             ref={overheadWrapRef}
-            className={`flex flex-col items-center gap-0.5 select-none -translate-y-1/2 ${
-              IS_MOBILE_TOUCH ? 'pb-2.5' : 'pb-1.5'
-            }`}
+            className={`flex flex-col items-center gap-0.5 select-none -translate-y-1/2 ${IS_MOBILE_TOUCH ? 'pb-2.5' : 'pb-1.5'
+              }`}
           >
             <div
               ref={overheadLowHpWarnRef}
-              className={`hidden items-center gap-0.5 rounded-full bg-red-600/95 border border-rose-200 font-extrabold text-white whitespace-nowrap animate-hp-critical shadow-[0_0_8px_rgba(239,68,68,0.9)] ${
-                IS_MOBILE_TOUCH ? 'px-1 py-0 text-[7px] leading-tight' : 'px-1.5 py-0.5 text-[8px] leading-none'
-              }`}
+              className={`hidden items-center gap-0.5 rounded-full bg-red-600/95 border border-rose-200 font-extrabold text-white whitespace-nowrap animate-hp-critical shadow-[0_0_8px_rgba(239,68,68,0.9)] ${IS_MOBILE_TOUCH ? 'px-1 py-0 text-[7px] leading-tight' : 'px-1.5 py-0.5 text-[8px] leading-none'
+                }`}
             >
               ⚠ MÁU THẤP
             </div>
             <div
-              className={`flex items-center rounded bg-stone-950/82 border border-amber-400/45 leading-none whitespace-nowrap shadow ${
-                IS_MOBILE_TOUCH ? 'gap-1 px-1 py-0.5 text-[7.5px]' : 'gap-1.5 px-1.5 py-0.5 text-[9px]'
-              }`}
+              className={`flex items-center rounded bg-stone-950/82 border border-amber-400/45 leading-none whitespace-nowrap shadow ${IS_MOBILE_TOUCH ? 'gap-1 px-1 py-0.5 text-[7.5px]' : 'gap-1.5 px-1.5 py-0.5 text-[9px]'
+                }`}
             >
               <span ref={overheadLvRef} className="font-mono font-extrabold text-amber-300">
                 LV.1
@@ -2266,9 +3095,8 @@ export function Player() {
             </div>
             <div
               ref={overheadHpTrackRef}
-              className={`rounded-full bg-stone-950/90 border border-stone-700/90 overflow-hidden shadow ${
-                IS_MOBILE_TOUCH ? 'w-14 h-1.5' : 'w-20 h-2'
-              }`}
+              className={`rounded-full bg-stone-950/90 border border-stone-700/90 overflow-hidden shadow ${IS_MOBILE_TOUCH ? 'w-14 h-1.5' : 'w-20 h-2'
+                }`}
             >
               <div
                 ref={overheadHpBarRef}
@@ -2277,9 +3105,8 @@ export function Player() {
             </div>
             <div
               ref={overheadStaminaTrackRef}
-              className={`rounded-full bg-stone-950/90 border border-stone-700/85 overflow-hidden shadow ${
-                IS_MOBILE_TOUCH ? 'w-14 h-[3px]' : 'w-20 h-[4px]'
-              }`}
+              className={`rounded-full bg-stone-950/90 border border-stone-700/85 overflow-hidden shadow ${IS_MOBILE_TOUCH ? 'w-14 h-[3px]' : 'w-20 h-[4px]'
+                }`}
             >
               <div
                 ref={overheadStaminaBarRef}
