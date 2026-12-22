@@ -1,6 +1,7 @@
-import { ChangeEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, lazy, PointerEvent as ReactPointerEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  CloudSnow,
   Compass,
   Crown,
   Download,
@@ -10,6 +11,7 @@ import {
   Grid,
   Layers,
   MapPin,
+  Maximize2,
   Plus,
   Redo2,
   RotateCcw,
@@ -24,6 +26,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  applyBiomeThemePresetsToWorld,
   cloneDefaultWorldRegionsConfig,
   computeWorldBridges,
   DEFAULT_PROP_WEIGHTS,
@@ -37,12 +40,24 @@ import {
   WorldRiverConfig,
 } from '../../../shared/worldRegions.mjs';
 import {
+  NPC_MOVEMENT_MODE_META,
+  NPC_MOVEMENT_MODES,
+  NPC_ROLE_META,
+  type RegionNpcSpawnRule,
+} from '../../../shared/npcTypes.mjs';
+import { fetchAndApplyLiveNpcs, useNpcStore } from '../../store/useNpcStore';
+import {
   fetchAdminCreatureAssets,
   fetchAdminMapAssets,
+  fetchAdminWeatherPresets,
   fetchAdminWorldRegions,
   resetAdminWorldRegions,
   saveAdminWorldRegions,
 } from '../../net/adminClient';
+import {
+  buildDefaultRegionWeatherConfig,
+  WeatherPresetDefinition,
+} from '../../../shared/weatherTypes.mjs';
 import {
   CREATURE_ARCHETYPE_META,
   CreatureAssetDefinition,
@@ -81,6 +96,10 @@ type DragMode =
 
 const CANVAS_SIZE = 560;
 
+const AdminWorldMapPreview3D = lazy(() =>
+  import('./AdminWorldMapPreview3D').then((m) => ({ default: m.AdminWorldMapPreview3D }))
+);
+
 export function AdminWorldMapTab({
   onToast,
 }: {
@@ -105,6 +124,8 @@ export function AdminWorldMapTab({
 
   // Dynamic Creature (Monster & Boss) Library integration
   const [creatureAssets, setCreatureAssets] = useState<CreatureAssetDefinition[]>([]);
+  const [weatherPresets, setWeatherPresets] = useState<WeatherPresetDefinition[]>([]);
+  const [preview3DOpen, setPreview3DOpen] = useState(false);
   const [mobPickerOpen, setMobPickerOpen] = useState(false);
   const [bossPickerOpen, setBossPickerOpen] = useState(false);
   const [placingMobRuleId, setPlacingMobRuleId] = useState<string | null>(null);
@@ -128,10 +149,11 @@ export function AdminWorldMapTab({
     let active = true;
     (async () => {
       setLoading(true);
-      const [res, assetsRes, creaturesRes] = await Promise.all([
+      const [res, assetsRes, creaturesRes, weatherRes] = await Promise.all([
         fetchAdminWorldRegions(),
         fetchAdminMapAssets(),
         fetchAdminCreatureAssets(),
+        fetchAdminWeatherPresets(),
       ]);
       if (!active) return;
       if (assetsRes?.ok && Array.isArray(assetsRes.assets)) {
@@ -139,6 +161,9 @@ export function AdminWorldMapTab({
       }
       if (creaturesRes?.ok && Array.isArray(creaturesRes.creatures)) {
         setCreatureAssets(creaturesRes.creatures);
+      }
+      if (weatherRes?.ok && Array.isArray(weatherRes.presets)) {
+        setWeatherPresets(weatherRes.presets);
       }
       if (res?.ok && res.config) {
         const clean = sanitizeWorldRegionsConfig(res.config);
@@ -256,6 +281,12 @@ export function AdminWorldMapTab({
     () => draft.regions.find((r) => r.id === selectedRegionId) ?? draft.regions[0] ?? null,
     [draft.regions, selectedRegionId]
   );
+
+  const npcCatalog = useNpcStore((s) => s.npcs);
+  const [npcPickerOpen, setNpcPickerOpen] = useState(false);
+  useEffect(() => {
+    if (npcCatalog.length === 0) void fetchAndApplyLiveNpcs();
+  }, [npcCatalog.length]);
 
   // Coordinate conversions between world meters and canvas pixels
   const viewHalf = halfSize / zoom;
@@ -723,8 +754,8 @@ export function AdminWorldMapTab({
       if (mode.kind === 'REGION_MOVE') {
         const reg = next.regions.find((r) => r.id === mode.regionId);
         if (reg) {
-          const newCx = Math.round(Math.max(-600, Math.min(600, wx + mode.offsetX)));
-          const newCz = Math.round(Math.max(-600, Math.min(600, wz + mode.offsetZ)));
+          const newCx = Math.round(Math.max(-1000, Math.min(1000, wx + mode.offsetX)));
+          const newCz = Math.round(Math.max(-1000, Math.min(1000, wz + mode.offsetZ)));
           const dx = newCx - reg.centerX;
           const dz = newCz - reg.centerZ;
           reg.centerX = newCx;
@@ -735,35 +766,35 @@ export function AdminWorldMapTab({
       } else if (mode.kind === 'REGION_WIDTH') {
         const reg = next.regions.find((r) => r.id === mode.regionId);
         if (reg) {
-          const w = Math.round(Math.max(30, Math.min(1000, Math.abs(wx - reg.centerX) * 2)));
+          const w = Math.round(Math.max(30, Math.min(1800, Math.abs(wx - reg.centerX) * 2)));
           reg.width = w;
           if (reg.shape === 'CIRCLE') reg.height = w;
         }
       } else if (mode.kind === 'REGION_HEIGHT') {
         const reg = next.regions.find((r) => r.id === mode.regionId);
         if (reg) {
-          const h = Math.round(Math.max(30, Math.min(1000, Math.abs(wz - reg.centerZ) * 2)));
+          const h = Math.round(Math.max(30, Math.min(1800, Math.abs(wz - reg.centerZ) * 2)));
           reg.height = h;
           if (reg.shape === 'CIRCLE') reg.width = h;
         }
       } else if (mode.kind === 'WAYPOINT_MOVE') {
         const reg = next.regions.find((r) => r.id === mode.regionId);
         if (reg) {
-          reg.waypoint.x = Math.round(Math.max(-600, Math.min(600, wx)));
-          reg.waypoint.z = Math.round(Math.max(-600, Math.min(600, wz)));
+          reg.waypoint.x = Math.round(Math.max(-1000, Math.min(1000, wx)));
+          reg.waypoint.z = Math.round(Math.max(-1000, Math.min(1000, wz)));
         }
       } else if (mode.kind === 'LAKE_MOVE') {
         const lk = next.waterways.lakes.find((l) => l.id === mode.lakeId);
         if (lk) {
-          lk.x = Math.round(Math.max(-600, Math.min(600, wx + mode.offsetX)));
-          lk.z = Math.round(Math.max(-600, Math.min(600, wz + mode.offsetZ)));
+          lk.x = Math.round(Math.max(-1000, Math.min(1000, wx + mode.offsetX)));
+          lk.z = Math.round(Math.max(-1000, Math.min(1000, wz + mode.offsetZ)));
         }
       } else if (mode.kind === 'RIVER_POINT') {
         const rv = next.waterways.rivers.find((r) => r.id === mode.riverId);
         if (rv && rv.points[mode.pointIndex]) {
           rv.points[mode.pointIndex] = [
-            Math.round(Math.max(-600, Math.min(600, wx))),
-            Math.round(Math.max(-600, Math.min(600, wz))),
+            Math.round(Math.max(-1000, Math.min(1000, wx))),
+            Math.round(Math.max(-1000, Math.min(1000, wz))),
           ];
         }
       }
@@ -856,6 +887,7 @@ export function AdminWorldMapTab({
         },
         propWeights: { ...DEFAULT_PROP_WEIGHTS },
         assetSpawns: buildDefaultAssetSpawnsFromWeights(DEFAULT_PROP_WEIGHTS, { width: 170, height: 150 }),
+        weather: buildDefaultRegionWeatherConfig(),
       });
       return prev;
     });
@@ -1027,6 +1059,25 @@ export function AdminWorldMapTab({
               setDirty(true);
             }}
           />
+          <button
+            type="button"
+            onClick={() => setPreview3DOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/30 shadow"
+            title="Xem trước toàn bộ bản đồ 3D (Assets, Mobs, Boss, Thời tiết) ở chế độ toàn màn hình"
+          >
+            <Maximize2 className="h-3.5 w-3.5" /> Xem Trước 3D Toàn Map
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              commitDraft((prev) => applyBiomeThemePresetsToWorld(prev));
+              onToast('ok', 'Đã áp dụng phân bố Asset & Thời tiết mẫu theo 10 chủ đề Biome (nhấn Lưu để áp dụng Live).');
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-500/15 px-2.5 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-500/25"
+            title="Cập nhật danh sách assetSpawns & thời tiết chuẩn cho 10 vùng mà giữ nguyên sông/hồ/tọa độ vùng"
+          >
+            <Sparkles className="h-3.5 w-3.5" /> Phân Bố 10 Biome
+          </button>
           <button
             type="button"
             onClick={handleReset}
@@ -2011,6 +2062,170 @@ export function AdminWorldMapTab({
                   )}
                 </div>
 
+                {/* Dynamic Region NPC Spawns (mirrors Mob Spawns + supports 4 movement modes) */}
+                <div className="rounded-lg border border-amber-500/35 bg-slate-950/70 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-amber-300 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        NPC trong Vùng ({selectedRegion.npcSpawns?.length || 0} quy tắc)
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Phân bố NPC theo vùng (hỗ trợ vùng an toàn), chọn đặt cố định hoặc ngẫu nhiên và chế độ di chuyển (đứng yên / quanh điểm / trong vùng / toàn bản đồ).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setNpcPickerOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Thêm NPC từ Kho
+                    </button>
+                  </div>
+
+                  {npcPickerOpen && (
+                    <div className="rounded-lg border border-slate-700 bg-slate-900/95 p-2 space-y-1.5 max-h-44 overflow-y-auto">
+                      {npcCatalog.map((npc) => (
+                        <button
+                          key={npc.id}
+                          type="button"
+                          onClick={() => {
+                            const newRule: RegionNpcSpawnRule = {
+                              id: `npc_rule_${npc.id}_${Date.now().toString(36).slice(-4)}`,
+                              npcId: npc.id,
+                              enabled: true,
+                              placementMode: 'FIXED_PLACEMENTS',
+                              fixedPoints: [{ x: selectedRegion.waypoint.x, z: selectedRegion.waypoint.z, rotationYDeg: 0, scale: 1.0 }],
+                              count: 1,
+                              minSpacing: 18,
+                              movementMode: npc.interaction.defaultMovementMode || 'ROAM_RADIUS',
+                              roamRadius: npc.interaction.defaultRoamRadius || 8,
+                              moveSpeed: npc.interaction.defaultMoveSpeed || 2.0,
+                              pauseMinSec: 2.5,
+                              pauseMaxSec: 6.5,
+                              activeTime: 'ALWAYS',
+                              avoidWater: true,
+                              preferNearWaypoint: true,
+                            };
+                            updateSelectedRegion((r) => {
+                              if (!Array.isArray(r.npcSpawns)) r.npcSpawns = [];
+                              r.npcSpawns.unshift(newRule);
+                            });
+                            setNpcPickerOpen(false);
+                            onToast('ok', `Đã thêm NPC "${npc.name.vi}" vào vùng.`);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 hover:border-amber-400/60 px-2.5 py-1.5 text-left"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-stone-100 truncate">
+                              {NPC_ROLE_META[npc.role]?.badge} {npc.name.vi}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">{npc.title.vi}</div>
+                          </div>
+                          <Plus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(selectedRegion.npcSpawns || []).length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-2 text-center">
+                      Chưa có NPC nào được phân bố trong vùng này.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(selectedRegion.npcSpawns || []).map((rule) => {
+                        const npcDef = npcCatalog.find((n) => n.id === rule.npcId);
+                        return (
+                          <div
+                            key={rule.id}
+                            className="rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 space-y-2 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="font-bold text-amber-200 truncate">
+                                {npcDef ? `${NPC_ROLE_META[npcDef.role]?.badge || ''} ${npcDef.name.vi}` : rule.npcId}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedRegion((r) => {
+                                    r.npcSpawns = (r.npcSpawns || []).filter((s) => s.id !== rule.id);
+                                  })
+                                }
+                                className="text-rose-400 hover:text-rose-200 text-[10px] font-bold"
+                              >
+                                Xóa
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              <label className="space-y-0.5">
+                                <span className="text-[10px] text-slate-400">Phân bố</span>
+                                <select
+                                  className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-[11px]"
+                                  value={rule.placementMode}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.npcSpawns?.find((s) => s.id === rule.id);
+                                      if (item) {
+                                        item.placementMode =
+                                          e.target.value === 'PROCEDURAL' ? 'PROCEDURAL' : 'FIXED_PLACEMENTS';
+                                      }
+                                    })
+                                  }
+                                >
+                                  <option value="FIXED_PLACEMENTS">Tọa độ cố định</option>
+                                  <option value="PROCEDURAL">Ngẫu nhiên theo vùng</option>
+                                </select>
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-[10px] text-slate-400">Di chuyển</span>
+                                <select
+                                  className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-[11px]"
+                                  value={rule.movementMode}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.npcSpawns?.find((s) => s.id === rule.id);
+                                      if (item) {
+                                        item.movementMode = e.target.value as RegionNpcSpawnRule['movementMode'];
+                                      }
+                                    })
+                                  }
+                                >
+                                  {NPC_MOVEMENT_MODES.map((m) => (
+                                    <option key={m} value={m}>
+                                      {NPC_MOVEMENT_MODE_META[m].label.vi}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-[10px] text-slate-400">Khung giờ</span>
+                                <select
+                                  className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-[11px]"
+                                  value={rule.activeTime}
+                                  onChange={(e) =>
+                                    updateSelectedRegion((r) => {
+                                      const item = r.npcSpawns?.find((s) => s.id === rule.id);
+                                      if (item) {
+                                        item.activeTime = e.target.value as RegionNpcSpawnRule['activeTime'];
+                                      }
+                                    })
+                                  }
+                                >
+                                  <option value="ALWAYS">Cả ngày & đêm</option>
+                                  <option value="DAY_ONLY">Chỉ ban ngày</option>
+                                  <option value="NIGHT_ONLY">Chỉ ban đêm</option>
+                                </select>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {/* Dynamic Region Boss Spawns from Creature Library */}
                 <div className="rounded-lg border border-rose-500/35 bg-slate-950/70 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2299,6 +2514,183 @@ export function AdminWorldMapTab({
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Dynamic Region Weather Settings */}
+                <div className="rounded-lg border border-sky-500/30 bg-sky-950/20 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sky-300 flex items-center gap-1.5">
+                      <CloudSnow className="w-3.5 h-3.5" />
+                      Thời Tiết Vùng (Dynamic Weather)
+                    </div>
+                    <select
+                      value={selectedRegion.weather?.mode === 'FIXED' ? 'FIXED' : 'SCHEDULED_EVENTS'}
+                      onChange={(e) => {
+                        const mode = e.target.value === 'FIXED' ? 'FIXED' : 'SCHEDULED_EVENTS';
+                        updateSelectedRegion((r) => {
+                          r.weather = {
+                            ...buildDefaultRegionWeatherConfig(r.weather),
+                            mode,
+                          };
+                        });
+                      }}
+                      className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] font-bold text-sky-100"
+                    >
+                      <option value="SCHEDULED_EVENTS">Theo chu kỳ Nghỉ ↔ Rơi động</option>
+                      <option value="FIXED">Cố định 1 loại thời tiết</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] text-slate-400 font-semibold">
+                        {selectedRegion.weather?.mode === 'FIXED' ? 'Thời tiết cố định' : 'Thời tiết nền lúc nghỉ'}
+                      </label>
+                      <select
+                        value={
+                          selectedRegion.weather?.mode === 'FIXED'
+                            ? selectedRegion.weather?.defaultWeatherId || 'weather_clear'
+                            : selectedRegion.weather?.baseWeatherId || 'weather_clear'
+                        }
+                        onChange={(e) => {
+                          const wid = e.target.value;
+                          updateSelectedRegion((r) => {
+                            const cur = buildDefaultRegionWeatherConfig(r.weather);
+                            r.weather =
+                              cur.mode === 'FIXED'
+                                ? { ...cur, defaultWeatherId: wid }
+                                : { ...cur, baseWeatherId: wid };
+                          });
+                        }}
+                        className="mt-1 w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                      >
+                        {weatherPresets.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name.vi} ({w.playerEffects.statusLabel.vi})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400 font-semibold">Hệ số cường độ hạt (0.2–2.0)</label>
+                      <AdminNumericInput
+                        value={selectedRegion.weather?.intensityMult ?? 1.0}
+                        step={0.1}
+                        min={0.2}
+                        max={2.0}
+                        onChange={(v) =>
+                          updateSelectedRegion((r) => {
+                            r.weather = { ...buildDefaultRegionWeatherConfig(r.weather), intensityMult: v };
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {selectedRegion.weather?.mode !== 'FIXED' && (
+                    <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                      <div className="text-[10px] text-slate-400 font-semibold">
+                        Chọn các loại thời tiết được phép xảy ra trong vùng này:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {weatherPresets
+                          .filter((w) => w.id !== (selectedRegion.weather?.baseWeatherId || 'weather_clear'))
+                          .map((w) => {
+                            const list = selectedRegion.weather?.allowedWeatherIds || [];
+                            const checked = list.includes(w.id);
+                            return (
+                              <button
+                                key={w.id}
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedRegion((r) => {
+                                    const cur = buildDefaultRegionWeatherConfig(r.weather);
+                                    let next = checked
+                                      ? cur.allowedWeatherIds.filter((id) => id !== w.id)
+                                      : [...cur.allowedWeatherIds, w.id];
+                                    if (next.length === 0) next = [cur.baseWeatherId];
+                                    r.weather = { ...cur, allowedWeatherIds: next };
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors ${
+                                  checked
+                                    ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {w.name.vi}
+                              </button>
+                            );
+                          })}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div>
+                          <label className="text-[10px] text-slate-400">Nghỉ Min (phút)</label>
+                          <AdminNumericInput
+                            value={Math.round(((selectedRegion.weather?.intervalMinSec ?? 300) / 60) * 10) / 10}
+                            step={0.5}
+                            min={0.25}
+                            max={60}
+                            onChange={(v) =>
+                              updateSelectedRegion((r) => {
+                                const cur = buildDefaultRegionWeatherConfig(r.weather);
+                                const sec = Math.max(15, Math.round(v * 60));
+                                r.weather = { ...cur, intervalMinSec: sec, intervalMaxSec: Math.max(sec, cur.intervalMaxSec) };
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-slate-400">Nghỉ Max (phút)</label>
+                          <AdminNumericInput
+                            value={Math.round(((selectedRegion.weather?.intervalMaxSec ?? 600) / 60) * 10) / 10}
+                            step={0.5}
+                            min={0.25}
+                            max={60}
+                            onChange={(v) =>
+                              updateSelectedRegion((r) => {
+                                const cur = buildDefaultRegionWeatherConfig(r.weather);
+                                const sec = Math.max(cur.intervalMinSec, Math.round(v * 60));
+                                r.weather = { ...cur, intervalMaxSec: sec };
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-sky-300">Rơi Min (phút)</label>
+                          <AdminNumericInput
+                            value={Math.round(((selectedRegion.weather?.durationMinSec ?? 420) / 60) * 10) / 10}
+                            step={0.5}
+                            min={0.25}
+                            max={60}
+                            onChange={(v) =>
+                              updateSelectedRegion((r) => {
+                                const cur = buildDefaultRegionWeatherConfig(r.weather);
+                                const sec = Math.max(15, Math.round(v * 60));
+                                r.weather = { ...cur, durationMinSec: sec, durationMaxSec: Math.max(sec, cur.durationMaxSec) };
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-sky-300">Rơi Max (phút)</label>
+                          <AdminNumericInput
+                            value={Math.round(((selectedRegion.weather?.durationMaxSec ?? 600) / 60) * 10) / 10}
+                            step={0.5}
+                            min={0.25}
+                            max={60}
+                            onChange={(v) =>
+                              updateSelectedRegion((r) => {
+                                const cur = buildDefaultRegionWeatherConfig(r.weather);
+                                const sec = Math.max(cur.durationMinSec, Math.round(v * 60));
+                                r.weather = { ...cur, durationMaxSec: sec };
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2814,12 +3206,12 @@ export function AdminWorldMapTab({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <FieldHelpLabel
-                      label={`Bán kính Solo (100–600m → ${draft.worldBounds.soloHalfSize * 2}×${draft.worldBounds.soloHalfSize * 2}m)`}
+                      label={`Bán kính Solo (100–1000m → ${draft.worldBounds.soloHalfSize * 2}×${draft.worldBounds.soloHalfSize * 2}m)`}
                       helpKey="worldBoundsSolo"
                     />
                     <AdminNumericInput
                       min={100}
-                      max={600}
+                      max={1000}
                       value={draft.worldBounds.soloHalfSize}
                       onChange={(v) =>
                         commitDraft((prev) => {
@@ -2831,10 +3223,10 @@ export function AdminWorldMapTab({
                     />
                   </div>
                   <div className="space-y-1">
-                    <FieldHelpLabel label="Bán kính Co-op Cơ Bản (100–600m)" helpKey="worldBoundsCoopBase" />
+                    <FieldHelpLabel label="Bán kính Co-op Cơ Bản (100–1000m)" helpKey="worldBoundsCoopBase" />
                     <AdminNumericInput
                       min={100}
-                      max={600}
+                      max={1000}
                       value={draft.worldBounds.coopBaseHalfSize}
                       onChange={(v) =>
                         commitDraft((prev) => {
@@ -2849,7 +3241,7 @@ export function AdminWorldMapTab({
                     <FieldHelpLabel label="Mở rộng mỗi người chơi Co-op (+m)" helpKey="worldBoundsCoopPerPlayer" />
                     <AdminNumericInput
                       min={0}
-                      max={60}
+                      max={80}
                       value={draft.worldBounds.coopHalfSizePerPlayer}
                       onChange={(v) =>
                         commitDraft((prev) => {
@@ -3410,6 +3802,25 @@ export function AdminWorldMapTab({
           </div>
         </div>
       </div>
+
+      {preview3DOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[95] bg-stone-950/95 flex items-center justify-center text-sm font-bold text-emerald-300">
+              Đang khởi tạo Chế Độ Preview 3D Toàn Bản Đồ...
+            </div>
+          }
+        >
+          <AdminWorldMapPreview3D
+            draft={draft}
+            mapAssets={mapAssets}
+            creatureAssets={creatureAssets}
+            weatherPresets={weatherPresets}
+            initialRegionId={selectedRegionId}
+            onClose={() => setPreview3DOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

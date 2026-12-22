@@ -34,6 +34,16 @@ import { inspectGlbBuffer } from './glbInspector.mjs';
 import { applyContentSnapshot } from './contentSnapshot.mjs';
 import { seedDefaultItemsAndCurrencies } from './itemAssets.mjs';
 import { seedDefaultCharactersAndSkins } from './characterAssets.mjs';
+import { DEFAULT_SEED_WEATHER_PRESETS } from './weatherPresets.mjs';
+import { sanitizeWeatherPreset } from '../shared/weatherTypes.mjs';
+import {
+  buildBuiltinNpcDefinitions,
+  deleteNpcDefinition as dbDeleteNpcDefinition,
+  listNpcDefinitions as dbListNpcDefinitions,
+  seedBuiltinNpcDefinitions,
+  upsertNpcDefinition as dbUpsertNpcDefinition,
+} from './npcAssets.mjs';
+import { sanitizeNpcDefinition } from '../shared/npcTypes.mjs';
 
 const { Pool, Client } = pg;
 
@@ -546,21 +556,24 @@ export async function initDatabase() {
 
     await pool.query('SELECT 1');
     await pool.query(SCHEMA_SQL);
-    // Run idempotent 0009 Characters, 4-Skill Kits & Skins migration
+    // Run idempotent 0009, 0010 & 0011 Characters, Weapons, 4-Skill Kits, Skin VFX & Gender migrations
     try {
       const fsMod = await import('node:fs');
       const pathMod = await import('node:path');
       const urlMod = await import('node:url');
-      const migPath = pathMod.join(
-        pathMod.dirname(urlMod.fileURLToPath(import.meta.url)),
-        'migrations',
-        '0009_characters_skins_skills.sql'
-      );
-      if (fsMod.existsSync(migPath)) {
-        await pool.query(fsMod.readFileSync(migPath, 'utf8'));
+      const migDir = pathMod.join(pathMod.dirname(urlMod.fileURLToPath(import.meta.url)), 'migrations');
+      for (const migFile of [
+        '0009_characters_skins_skills.sql',
+        '0010_character_weapons_and_skin_vfx.sql',
+        '0011_character_gender_selection.sql',
+      ]) {
+        const migPath = pathMod.join(migDir, migFile);
+        if (fsMod.existsSync(migPath)) {
+          await pool.query(fsMod.readFileSync(migPath, 'utf8'));
+        }
       }
     } catch (migErr) {
-      console.warn('[Lumina DB] Migration 0009 warning:', migErr instanceof Error ? migErr.message : migErr);
+      console.warn('[Lumina DB] Migration 0009/0010 warning:', migErr instanceof Error ? migErr.message : migErr);
     }
     // Clear any stale active_rooms left over from a previous server crash/restart
     await pool.query('DELETE FROM active_rooms').catch(() => {});
@@ -604,8 +617,10 @@ export async function initDatabase() {
     await loadPersistedGameConfig();
     await loadPersistedWorldRegions();
     await seedAndLoadMapAssets();
+    await seedAndLoadWeatherPresets();
     await seedAndLoadCreatureAssets();
     await seedAndLoadSkillDefinitions();
+    await seedAndLoadNpcDefinitions();
     await seedDefaultItemsAndCurrencies(pool);
     await seedDefaultCharactersAndSkins(pool);
     await loadActiveAssetManifest();
@@ -2997,6 +3012,270 @@ export async function deleteMapAsset(assetId) {
   return { ok: true, assets: activeMapAssetsList, version: activeMapAssetsVersion };
 }
 
+// ---------------------------------------------------------------------------
+// Data-Driven Weather Presets Library (`weather_presets`)
+// ---------------------------------------------------------------------------
+let activeWeatherPresetsList = DEFAULT_SEED_WEATHER_PRESETS.map((w) => formatWeatherPresetUrls(structuredClone(w)));
+let activeWeatherPresetsVersion = 1;
+
+function formatWeatherPresetUrls(preset) {
+  const particleModelUrl = preset.particleBlobSha256
+    ? `/api/blobs/${preset.particleBlobSha256}`
+    : preset.defaultParticleModelPath || null;
+  const footprintModelUrl = preset.footprints?.blobSha256
+    ? `/api/blobs/${preset.footprints.blobSha256}`
+    : preset.footprints?.defaultModelPath || null;
+  return {
+    ...preset,
+    particleModelUrl,
+    footprints: {
+      ...preset.footprints,
+      modelUrl: footprintModelUrl,
+    },
+  };
+}
+
+function mapWeatherPresetRow(row) {
+  const clean = sanitizeWeatherPreset({
+    id: row.id,
+    slug: row.slug,
+    name: row.name_i18n,
+    description: row.description_i18n,
+    category: row.category,
+    iconKey: row.icon_key,
+    defaultParticleModelPath: row.default_particle_model_path,
+    particleBlobSha256: row.particle_blob_sha256,
+    particleModelMeta: row.particle_model_meta_json,
+    particles: row.particles_json,
+    footprints: row.footprints_json,
+    atmosphere: row.atmosphere_json,
+    playerEffects: row.player_effects_json,
+    isBuiltin: Boolean(row.is_builtin),
+  });
+  return {
+    ...formatWeatherPresetUrls(clean),
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
+  };
+}
+
+export function getActiveWeatherPresets() {
+  return activeWeatherPresetsList;
+}
+
+export function getActiveWeatherPresetsVersion() {
+  return activeWeatherPresetsVersion;
+}
+
+export async function seedAndLoadWeatherPresets() {
+  if (!dbReady || !pool) return activeWeatherPresetsList;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS weather_presets (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name_i18n JSONB NOT NULL,
+        description_i18n JSONB NOT NULL,
+        category TEXT NOT NULL DEFAULT 'PRECIPITATION',
+        icon_key TEXT NOT NULL DEFAULT 'clear',
+        default_particle_model_path TEXT,
+        particle_blob_sha256 TEXT REFERENCES asset_blobs(sha256) ON DELETE SET NULL,
+        particle_model_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        particles_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        footprints_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        atmosphere_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        player_effects_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        is_builtin BOOLEAN NOT NULL DEFAULT false,
+        updated_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    for (const seed of DEFAULT_SEED_WEATHER_PRESETS) {
+      await pool.query(
+        `INSERT INTO weather_presets (
+          id, slug, name_i18n, description_i18n, category, icon_key,
+          default_particle_model_path, particle_blob_sha256, particle_model_meta_json,
+          particles_json, footprints_json, atmosphere_json, player_effects_json,
+          is_builtin, updated_by
+        ) VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14,'system')
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          seed.id,
+          seed.slug,
+          JSON.stringify(seed.name),
+          JSON.stringify(seed.description),
+          seed.category,
+          seed.iconKey,
+          seed.defaultParticleModelPath,
+          seed.particleBlobSha256,
+          JSON.stringify(seed.particleModelMeta || {}),
+          JSON.stringify(seed.particles || {}),
+          JSON.stringify(seed.footprints || {}),
+          JSON.stringify(seed.atmosphere || {}),
+          JSON.stringify(seed.playerEffects || {}),
+          true,
+        ]
+      );
+    }
+
+    const res = await pool.query(
+      `SELECT id, slug, name_i18n, description_i18n, category, icon_key,
+              default_particle_model_path, particle_blob_sha256, particle_model_meta_json,
+              particles_json, footprints_json, atmosphere_json, player_effects_json,
+              is_builtin, updated_at
+       FROM weather_presets
+       ORDER BY is_builtin DESC, created_at ASC, id ASC`
+    );
+    activeWeatherPresetsList = res.rows.map(mapWeatherPresetRow);
+    activeWeatherPresetsVersion += 1;
+  } catch (err) {
+    console.warn('[Lumina DB] seedAndLoadWeatherPresets failed:', err.message);
+  }
+  return activeWeatherPresetsList;
+}
+
+export async function upsertWeatherPreset(rawInput, updatedBy = 'admin') {
+  const existing = activeWeatherPresetsList.find((w) => w.id === String(rawInput?.id || '').trim().toLowerCase()) || null;
+  const clean = sanitizeWeatherPreset(rawInput, existing);
+  const formatted = formatWeatherPresetUrls(clean);
+
+  if (dbReady && pool) {
+    try {
+      await pool.query(
+        `INSERT INTO weather_presets (
+          id, slug, name_i18n, description_i18n, category, icon_key,
+          default_particle_model_path, particle_blob_sha256, particle_model_meta_json,
+          particles_json, footprints_json, atmosphere_json, player_effects_json,
+          is_builtin, updated_by, updated_at
+        ) VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15,NOW())
+        ON CONFLICT (id) DO UPDATE SET
+          slug = EXCLUDED.slug,
+          name_i18n = EXCLUDED.name_i18n,
+          description_i18n = EXCLUDED.description_i18n,
+          category = EXCLUDED.category,
+          icon_key = EXCLUDED.icon_key,
+          default_particle_model_path = EXCLUDED.default_particle_model_path,
+          particle_blob_sha256 = EXCLUDED.particle_blob_sha256,
+          particle_model_meta_json = EXCLUDED.particle_model_meta_json,
+          particles_json = EXCLUDED.particles_json,
+          footprints_json = EXCLUDED.footprints_json,
+          atmosphere_json = EXCLUDED.atmosphere_json,
+          player_effects_json = EXCLUDED.player_effects_json,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()`,
+        [
+          clean.id,
+          clean.slug,
+          JSON.stringify(clean.name),
+          JSON.stringify(clean.description),
+          clean.category,
+          clean.iconKey,
+          clean.defaultParticleModelPath,
+          clean.particleBlobSha256,
+          JSON.stringify(clean.particleModelMeta || {}),
+          JSON.stringify(clean.particles || {}),
+          JSON.stringify(clean.footprints || {}),
+          JSON.stringify(clean.atmosphere || {}),
+          JSON.stringify(clean.playerEffects || {}),
+          clean.isBuiltin,
+          updatedBy,
+        ]
+      );
+      await seedAndLoadWeatherPresets();
+      const saved = activeWeatherPresetsList.find((w) => w.id === clean.id) || formatted;
+      return { ok: true, preset: saved, presets: activeWeatherPresetsList, version: activeWeatherPresetsVersion };
+    } catch (err) {
+      console.warn('[Lumina DB] upsertWeatherPreset failed:', err.message);
+      return { ok: false, error: 'Không thể lưu cấu hình thời tiết vào database.' };
+    }
+  }
+
+  const idx = activeWeatherPresetsList.findIndex((w) => w.id === formatted.id);
+  if (idx >= 0) activeWeatherPresetsList[idx] = formatted;
+  else activeWeatherPresetsList.push(formatted);
+  activeWeatherPresetsVersion += 1;
+  return { ok: true, preset: formatted, presets: activeWeatherPresetsList, version: activeWeatherPresetsVersion };
+}
+
+export async function deleteWeatherPreset(weatherId) {
+  const id = String(weatherId || '').trim().toLowerCase();
+  if (!id) return { ok: false, error: 'Thiếu ID thời tiết.' };
+  const target = activeWeatherPresetsList.find((w) => w.id === id);
+  if (target?.isBuiltin) {
+    return { ok: false, error: 'Không thể xóa thời tiết mặc định (bạn có thể chỉnh sửa thông số).' };
+  }
+  if (dbReady && pool) {
+    try {
+      const res = await pool.query('DELETE FROM weather_presets WHERE id = $1 AND is_builtin = FALSE RETURNING id', [id]);
+      if (res.rowCount === 0) return { ok: false, error: 'Không tìm thấy thời tiết hoặc đây là mẫu gốc.' };
+      await seedAndLoadWeatherPresets();
+      return { ok: true, presets: activeWeatherPresetsList, version: activeWeatherPresetsVersion };
+    } catch (err) {
+      console.warn('[Lumina DB] deleteWeatherPreset failed:', err.message);
+      return { ok: false, error: 'Không thể xóa thời tiết.' };
+    }
+  }
+  activeWeatherPresetsList = activeWeatherPresetsList.filter((w) => w.id !== id);
+  activeWeatherPresetsVersion += 1;
+  return { ok: true, presets: activeWeatherPresetsList, version: activeWeatherPresetsVersion };
+}
+
+export async function resetWeatherPresetsToDefault(updatedBy = 'admin') {
+  if (dbReady && pool) {
+    try {
+      for (const seed of DEFAULT_SEED_WEATHER_PRESETS) {
+        await pool.query(
+          `INSERT INTO weather_presets (
+            id, slug, name_i18n, description_i18n, category, icon_key,
+            default_particle_model_path, particle_blob_sha256, particle_model_meta_json,
+            particles_json, footprints_json, atmosphere_json, player_effects_json,
+            is_builtin, updated_by, updated_at
+          ) VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,TRUE,$14,NOW())
+          ON CONFLICT (id) DO UPDATE SET
+            name_i18n = EXCLUDED.name_i18n,
+            description_i18n = EXCLUDED.description_i18n,
+            category = EXCLUDED.category,
+            icon_key = EXCLUDED.icon_key,
+            default_particle_model_path = EXCLUDED.default_particle_model_path,
+            particle_blob_sha256 = NULL,
+            particle_model_meta_json = EXCLUDED.particle_model_meta_json,
+            particles_json = EXCLUDED.particles_json,
+            footprints_json = EXCLUDED.footprints_json,
+            atmosphere_json = EXCLUDED.atmosphere_json,
+            player_effects_json = EXCLUDED.player_effects_json,
+            updated_by = EXCLUDED.updated_by,
+            updated_at = NOW()`,
+          [
+            seed.id,
+            seed.slug,
+            JSON.stringify(seed.name),
+            JSON.stringify(seed.description),
+            seed.category,
+            seed.iconKey,
+            seed.defaultParticleModelPath,
+            null,
+            JSON.stringify(seed.particleModelMeta || {}),
+            JSON.stringify(seed.particles || {}),
+            JSON.stringify(seed.footprints || {}),
+            JSON.stringify(seed.atmosphere || {}),
+            JSON.stringify(seed.playerEffects || {}),
+            updatedBy,
+          ]
+        );
+      }
+      await seedAndLoadWeatherPresets();
+      return { ok: true, presets: activeWeatherPresetsList, version: activeWeatherPresetsVersion };
+    } catch (err) {
+      console.warn('[Lumina DB] resetWeatherPresetsToDefault failed:', err.message);
+      return { ok: false, error: 'Không thể khôi phục thời tiết mặc định.' };
+    }
+  }
+  activeWeatherPresetsList = DEFAULT_SEED_WEATHER_PRESETS.map((w) => formatWeatherPresetUrls(structuredClone(w)));
+  activeWeatherPresetsVersion += 1;
+  return { ok: true, presets: activeWeatherPresetsList, version: activeWeatherPresetsVersion };
+}
+
 function collectTerrainBlobUsageMap() {
   const map = new Map();
   const mats = activeWorldRegionsConfig?.terrainMaterials || [];
@@ -3741,6 +4020,90 @@ export async function deleteSkillDefinition(id) {
     ok: true,
     skills: activeSkillDefinitionsList,
     version: activeSkillDefinitionsVersion,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Data-Driven NPC Library (`npc_definitions`)
+// ---------------------------------------------------------------------------
+let activeNpcDefinitionsList = buildBuiltinNpcDefinitions();
+let activeNpcDefinitionsVersion = 1;
+
+export function getActiveNpcDefinitions() {
+  return activeNpcDefinitionsList;
+}
+
+export function getActiveNpcDefinitionsVersion() {
+  return activeNpcDefinitionsVersion;
+}
+
+export async function seedAndLoadNpcDefinitions() {
+  if (!dbReady || !pool) return activeNpcDefinitionsList;
+  try {
+    await seedBuiltinNpcDefinitions(pool);
+    activeNpcDefinitionsList = await dbListNpcDefinitions(pool, { onlyEnabled: false });
+    activeNpcDefinitionsVersion += 1;
+  } catch (err) {
+    console.warn('[Lumina DB] seedAndLoadNpcDefinitions failed:', err.message);
+  }
+  return activeNpcDefinitionsList;
+}
+
+export async function upsertNpcAsset(rawNpc, updatedBy = 'admin') {
+  const clean = sanitizeNpcDefinition(rawNpc);
+  if (dbReady && pool) {
+    try {
+      const saved = await dbUpsertNpcDefinition(pool, clean, updatedBy);
+      activeNpcDefinitionsList = await dbListNpcDefinitions(pool, { onlyEnabled: false });
+      activeNpcDefinitionsVersion += 1;
+      return {
+        ok: true,
+        npc: saved,
+        npcs: activeNpcDefinitionsList,
+        version: activeNpcDefinitionsVersion,
+      };
+    } catch (err) {
+      console.warn('[Lumina DB] upsertNpcAsset failed:', err.message);
+      return { ok: false, error: `Lỗi lưu NPC vào PostgreSQL: ${err.message}` };
+    }
+  }
+  const idx = activeNpcDefinitionsList.findIndex((n) => n.id === clean.id);
+  if (idx >= 0) activeNpcDefinitionsList[idx] = clean;
+  else activeNpcDefinitionsList.push(clean);
+  activeNpcDefinitionsVersion += 1;
+  return {
+    ok: true,
+    npc: clean,
+    npcs: activeNpcDefinitionsList,
+    version: activeNpcDefinitionsVersion,
+  };
+}
+
+export async function deleteNpcAsset(id) {
+  if (dbReady && pool) {
+    try {
+      const deleted = await dbDeleteNpcDefinition(pool, id);
+      if (!deleted) {
+        return { ok: false, error: 'Không tìm thấy NPC hoặc không thể xóa NPC mặc định.' };
+      }
+      activeNpcDefinitionsList = await dbListNpcDefinitions(pool, { onlyEnabled: false });
+      activeNpcDefinitionsVersion += 1;
+      return {
+        ok: true,
+        npcs: activeNpcDefinitionsList,
+        version: activeNpcDefinitionsVersion,
+      };
+    } catch (err) {
+      console.warn('[Lumina DB] deleteNpcAsset failed:', err.message);
+      return { ok: false, error: `Lỗi xóa NPC: ${err.message}` };
+    }
+  }
+  activeNpcDefinitionsList = activeNpcDefinitionsList.filter((n) => n.id !== id || n.isBuiltin);
+  activeNpcDefinitionsVersion += 1;
+  return {
+    ok: true,
+    npcs: activeNpcDefinitionsList,
+    version: activeNpcDefinitionsVersion,
   };
 }
 

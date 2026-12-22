@@ -11,6 +11,7 @@ import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
 import { slerpYaw } from '../../utils/animationMixer';
 import { detectTouchDevice } from '../../utils/mobile';
 import { getStreamConfig } from '../../utils/mapStreamer';
+import { resolveSkinModelUrlForGender } from '../../../shared/characterTypes.mjs';
 import { useCharacterStore } from '../../store/useCharacterStore';
 import { WardenAnimInput, WardenModel } from './WardenModel';
 
@@ -457,9 +458,15 @@ const RemoteWarden = memo(function RemoteWarden({
         cloakColor={meta.cloakColor}
         characterSkinUrl={(() => {
           const st = useCharacterStore.getState();
+          const metaExt = meta as unknown as { skinId?: string; gender?: string };
+          const sk = metaExt.skinId ? st.skins.find((s) => s.id === metaExt.skinId) : null;
+          return resolveSkinModelUrlForGender(sk, metaExt.gender || 'MALE') || null;
+        })()}
+        skinVfx={(() => {
+          const st = useCharacterStore.getState();
           const skinId = (meta as unknown as { skinId?: string }).skinId;
           const sk = skinId ? st.skins.find((s) => s.id === skinId) : null;
-          return sk?.modelUrl || sk?.defaultModelPath || null;
+          return sk?.skinVfx ?? null;
         })()}
         meleeColor={weaponVisual.meleeColor}
         meleeType={weaponVisual.meleeType}
@@ -468,6 +475,8 @@ const RemoteWarden = memo(function RemoteWarden({
         meleeScale={remoteMeleeDef?.transform?.defaultScale ?? 1.0}
         meleeAmbientVfx={remoteMeleeDef?.ambientVfx ?? null}
         bowColor={weaponVisual.bowColor}
+        bowType={remoteBowDef?.weaponClass ?? 'BOW'}
+        bowRarity={remoteBowDef?.rarity ?? 'COMMON'}
         bowModelUrl={weaponVisual.bowModelUrl || remoteBowDef?.modelUrl || remoteBowDef?.defaultModelPath || null}
         bowScale={remoteBowDef?.transform?.defaultScale ?? 1.0}
         bowAmbientVfx={remoteBowDef?.ambientVfx ?? null}

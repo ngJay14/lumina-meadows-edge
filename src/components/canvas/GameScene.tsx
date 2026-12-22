@@ -6,10 +6,12 @@ import { WorldEnvironment } from './WorldEnvironment';
 import { VfxLayer } from './VfxLayer';
 import { NetworkSync } from './NetworkSync';
 import { ToxicFogZone } from './ToxicFogZone';
+import { WeatherSystem3D } from './WeatherSystem3D';
 import { Player } from '../entities/Player';
 import { SkillFieldManager } from './SkillFieldManager';
 import { RemotePlayers } from '../entities/RemotePlayers';
 import { EnemyManager } from '../entities/Enemy';
+import { NpcManager } from '../entities/NpcManager';
 import { Boss } from '../entities/Boss';
 import { ProjectileManager } from '../entities/ProjectileManager';
 import { LootManager } from '../entities/LootManager';
@@ -121,12 +123,14 @@ export function GameScene() {
 
           <RemotePlayers />
           <EnemyManager />
+          <NpcManager />
           <Boss />
           <ProjectileManager />
           <BossMudManager />
           <InteractiveWorldEntities />
           <LootManager />
           <ToxicFogZone />
+          <WeatherSystem3D />
           <VfxLayer />
           <AimTelegraph />
           <TutorialBeacon />

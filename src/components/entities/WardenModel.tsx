@@ -4,6 +4,8 @@ import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Rarity, WeaponType } from '../../types/game';
+import type { CharacterSkinVfxConfig } from '../../../shared/characterTypes.mjs';
+import { CharacterSkinVfxRig } from '../shared/CharacterSkinVfxRig';
 import { useResolvedAssetScene } from '../../store/useAssetStore';
 import { useGameStore } from '../../store/useGameStore';
 import type {
@@ -282,6 +284,8 @@ export interface WardenAnimInput {
   attackProgress: number;
   comboStep: number;
   usingBow: boolean;
+  /** True when actively firing/using the Secondary (RMB) weapon slot */
+  usingSecondary?: boolean;
   /** 0..1 smooth bow-draw tension while aiming/holding bow */
   bowDrawProgress?: number;
   /** 0..1 post-release bow recoil progress */
@@ -292,6 +296,7 @@ export interface WardenAnimInput {
   isStealthed: boolean;
   isSprinting?: boolean;
   isSwimming?: boolean;
+  isDrowning?: boolean;
   isSpawnProtected?: boolean;
   isDowned?: boolean;
   torchActive?: boolean;
@@ -315,6 +320,7 @@ export interface WardenModelProps {
   meleeScale?: number;
   meleeAmbientVfx?: AssetAmbientVfxConfig | null;
   bowColor: string;
+  bowType?: WeaponType;
   bowRarity?: Rarity;
   bowUnarmed?: boolean;
   bowModelUrl?: string | null;
@@ -324,6 +330,8 @@ export interface WardenModelProps {
   animInputRef: React.MutableRefObject<WardenAnimInput>;
   /** Optional dynamic character skin .glb URL */
   characterSkinUrl?: string | null;
+  /** Optional multi-layer Character Skin VFX config */
+  skinVfx?: CharacterSkinVfxConfig | null;
   /** Optional active character skill clip to play via AnimationMixer */
   activeSkillClip?: { clip: string; startedAt: number; durationMs: number } | null;
 }
@@ -375,14 +383,16 @@ export function WardenModel({
   meleeScale = 1.0,
   meleeAmbientVfx = null,
   bowColor,
+  bowType = 'BOW',
   bowRarity = 'COMMON',
-  bowUnarmed: _bowUnarmed = false,
+  bowUnarmed = false,
   bowModelUrl = null,
   bowScale = 1.0,
   bowAmbientVfx = null,
   castShadows = true,
   animInputRef,
   characterSkinUrl = null,
+  skinVfx = null,
   activeSkillClip = null,
 }: WardenModelProps) {
   const defaultPlayerScene = useResolvedAssetScene('player');
@@ -531,36 +541,53 @@ export function WardenModel({
     // Attach custom melee weapon holder at Weapon's palm grip position (supports both 14-joint Forearm_R and legacy Arm_R)
     const customMeleeHolder = new THREE.Group();
     customMeleeHolder.name = 'CustomMeleeHolder';
-    if (weapon) {
-      customMeleeHolder.position.copy(weapon.position);
-    } else if (forearmR) {
-      customMeleeHolder.position.set(-0.02, -0.30, 0.04);
-    } else {
-      customMeleeHolder.position.set(-0.04, -0.46, 0.02);
-    }
-    customMeleeHolder.rotation.set(Math.PI / 2, 0, 0);
+    const weaponRestPos = weapon
+      ? weapon.position.clone()
+      : forearmR
+        ? new THREE.Vector3(-0.02, -0.30, 0.04)
+        : new THREE.Vector3(-0.04, -0.46, 0.02);
+    const weaponRestRot = weapon ? weapon.rotation.clone() : new THREE.Euler(0, 0, 0);
+    customMeleeHolder.position.copy(weaponRestPos);
+    customMeleeHolder.rotation.set(0, 0, 0);
     customMeleeHolder.visible = false;
+
+    const customMeleeGripOffset = new THREE.Group();
+    customMeleeGripOffset.name = 'CustomMeleeGripOffset';
+    customMeleeGripOffset.rotation.set(Math.PI / 2, 0, 0);
+    customMeleeHolder.add(customMeleeGripOffset);
 
     const customMeleeModelRoot = new THREE.Group();
     customMeleeModelRoot.name = 'CustomMeleeModelRoot';
-    customMeleeHolder.add(customMeleeModelRoot);
+    customMeleeGripOffset.add(customMeleeModelRoot);
+
+    // Secondary right-hand weapon holder (for 1-handed offhands like CROSSBOW when Primary is BOW!)
+    const secondaryRightHolder = new THREE.Group();
+    secondaryRightHolder.name = 'SecondaryRightHolder';
+    secondaryRightHolder.position.copy(weaponRestPos);
+    secondaryRightHolder.visible = false;
+    const secondaryRightModelRoot = new THREE.Group();
+    secondaryRightModelRoot.name = 'SecondaryRightModelRoot';
+    secondaryRightHolder.add(secondaryRightModelRoot);
 
     const meleeVfxRig = createPooledWeaponVfxRig('MeleeAmbientVfxRig');
-    customMeleeHolder.add(meleeVfxRig.group);
+    customMeleeGripOffset.add(meleeVfxRig.group);
 
     const meleeParent = (weapon && weapon.parent) || forearmR || armR;
     if (meleeParent) {
       meleeParent.add(customMeleeHolder);
+      meleeParent.add(secondaryRightHolder);
     }
 
-    // Attach bow holder to left hand (Forearm_L on 14-joint rig, Arm_L on legacy rig) for right-handed archer stance
+    // Attach bow / offhand holder to left hand (prefers explicit 'Offhand' socket on 14-joint rig)
+    const offhandSocket = p.clone.getObjectByName('Offhand') ?? null;
+    const offhandRestPos = offhandSocket
+      ? offhandSocket.position.clone()
+      : forearmL
+        ? new THREE.Vector3(0.02, -0.30, 0.05)
+        : new THREE.Vector3(0.04, -0.46, 0.04);
     const bowHolder = new THREE.Group();
     bowHolder.name = 'BowHolder';
-    if (forearmL) {
-      bowHolder.position.set(0.02, -0.30, 0.05);
-    } else {
-      bowHolder.position.set(0.04, -0.46, 0.04);
-    }
+    bowHolder.position.copy(offhandRestPos);
     bowHolder.rotation.set(Math.PI / 2, 0, 0);
     bowHolder.visible = false;
     bowHolder.add(b.clone);
@@ -569,6 +596,12 @@ export function WardenModel({
     customBowModelRoot.name = 'CustomBowModelRoot';
     customBowModelRoot.visible = false;
     bowHolder.add(customBowModelRoot);
+
+    // Primary-slot Bow holder (when Ranger equips a BOW as primary weapon, mount it in Left Hand!)
+    const primaryBowModelRoot = new THREE.Group();
+    primaryBowModelRoot.name = 'PrimaryBowModelRoot';
+    primaryBowModelRoot.visible = false;
+    bowHolder.add(primaryBowModelRoot);
 
     // Pooled nocked arrow visible during bow draw (zero per-frame allocations!)
     const nockedArrowGroup = new THREE.Group();
@@ -643,8 +676,15 @@ export function WardenModel({
       armR,
       forearmR,
       weapon,
+      weaponRestPos,
+      weaponRestRot,
+      offhandRestPos,
       customMeleeHolder,
+      customMeleeGripOffset,
       customMeleeModelRoot,
+      secondaryRightHolder,
+      secondaryRightModelRoot,
+      primaryBowModelRoot,
       meleeVfxRig,
       legL,
       shinL,
@@ -702,15 +742,21 @@ export function WardenModel({
     }
   }, [meleeColor, meleeType, meleeRarity, rig.swordBladeMats, rig.weapon]);
 
-  // Load & mount data-driven 3D melee weapon GLB (replaces legacy embedded player.glb sword while preserving fallback)
+  // Load & mount data-driven 3D primary weapon GLB
+  // (When primary weapon is BOW, mounts into Left Hand's primaryBowModelRoot for authentic archer grip!)
   useEffect(() => {
-    const root = rig.customMeleeModelRoot;
+    const isPrimaryBow = meleeType === 'BOW';
+    const root = isPrimaryBow ? rig.primaryBowModelRoot : rig.customMeleeModelRoot;
+    const otherRoot = isPrimaryBow ? rig.customMeleeModelRoot : rig.primaryBowModelRoot;
     let alive = true;
     let ownedMats: THREE.Material[] = [];
 
     const clearCurrent = () => {
       while (root.children.length > 0) {
         root.remove(root.children[0]);
+      }
+      while (otherRoot.children.length > 0) {
+        otherRoot.remove(otherRoot.children[0]);
       }
       disposeClonedWeaponMaterials(ownedMats);
       ownedMats = [];
@@ -738,6 +784,10 @@ export function WardenModel({
           transparent: true,
         });
         cloned.clone.scale.setScalar(safeScale);
+        // Normalize weapon_windrunner_bow.glb axis (limbs along Z_gltf -> upright Y_gltf matching weapon_bow.glb)
+        if (isPrimaryBow && trimmedUrl.includes('windrunner_bow')) {
+          cloned.clone.rotation.set(-Math.PI / 2, 0, 0);
+        }
         ownedMats = cloned.materials;
         customMeleeStdMatsRef.current = cloned.stdMaterials;
         customMeleeMeshesRef.current = cloned.meshes;
@@ -753,11 +803,13 @@ export function WardenModel({
       alive = false;
       clearCurrent();
     };
-  }, [meleeModelUrl, meleeScale, castShadows, rig.customMeleeModelRoot]);
+  }, [meleeModelUrl, meleeScale, meleeType, castShadows, rig.customMeleeModelRoot, rig.primaryBowModelRoot]);
 
-  // Load & mount data-driven 3D bow GLB inside BowHolder (falls back to weapon_bow.glb)
+  // Load & mount data-driven 3D secondary weapon GLB (Crossbow mounts in Right Hand; Bow/Shield/Orb/Grimoire/Dagger/Throwing in Left Hand)
   useEffect(() => {
-    const root = rig.customBowModelRoot;
+    const mountSecondaryInRightHand = bowType === 'CROSSBOW' || (meleeType === 'BOW' && bowType === 'DAGGER');
+    const root = mountSecondaryInRightHand ? rig.secondaryRightModelRoot : rig.customBowModelRoot;
+    const otherRoot = mountSecondaryInRightHand ? rig.customBowModelRoot : rig.secondaryRightModelRoot;
     let alive = true;
     let ownedMats: THREE.Material[] = [];
 
@@ -765,12 +817,16 @@ export function WardenModel({
       while (root.children.length > 0) {
         root.remove(root.children[0]);
       }
+      while (otherRoot.children.length > 0) {
+        otherRoot.remove(otherRoot.children[0]);
+      }
       disposeClonedWeaponMaterials(ownedMats);
       ownedMats = [];
       hasCustomBowRef.current = false;
       customBowStdMatsRef.current = [];
       customBowMeshesRef.current = [];
       root.visible = false;
+      otherRoot.visible = false;
       rig.defaultBowMesh.visible = true;
     };
 
@@ -793,6 +849,9 @@ export function WardenModel({
           transparent: true,
         });
         cloned.clone.scale.setScalar(safeScale);
+        if (bowType === 'BOW' && trimmedUrl.includes('windrunner_bow')) {
+          cloned.clone.rotation.set(-Math.PI / 2, 0, 0);
+        }
         ownedMats = cloned.materials;
         customBowStdMatsRef.current = cloned.stdMaterials;
         customBowMeshesRef.current = cloned.meshes;
@@ -812,7 +871,7 @@ export function WardenModel({
       alive = false;
       clearCurrent();
     };
-  }, [bowModelUrl, bowScale, castShadows, rig.customBowModelRoot, rig.defaultBowMesh]);
+  }, [bowModelUrl, bowScale, bowType, meleeType, castShadows, rig.customBowModelRoot, rig.secondaryRightModelRoot, rig.defaultBowMesh]);
 
   // Sync innate weapon ambient VFX colors whenever equipped weapon VFX config changes
   useEffect(() => {
@@ -872,17 +931,147 @@ export function WardenModel({
     const t = state.clock.elapsedTime;
     const input = animInputRef.current;
 
-    const { body, chest, head, armL, forearmL, armR, forearmR, weapon, customMeleeHolder, legL, shinL, legR, shinR, cloak, bowHolder, bodyBaseY } = rig;
+    const {
+      body,
+      chest,
+      head,
+      armL,
+      forearmL,
+      armR,
+      forearmR,
+      weapon,
+      weaponRestPos,
+      weaponRestRot,
+      offhandRestPos,
+      customMeleeHolder,
+      customMeleeGripOffset,
+      secondaryRightHolder,
+      secondaryRightModelRoot,
+      primaryBowModelRoot,
+      legL,
+      shinL,
+      legR,
+      shinR,
+      cloak,
+      bowHolder,
+      bodyBaseY,
+    } = rig;
 
     const isSwimming = Boolean(input.isSwimming) && input.state !== 'DEAD';
+    const isDrowning = isSwimming && Boolean(input.isDrowning);
+    const usingSecondary = Boolean(input.usingSecondary);
+    const isSkillPlayingNow =
+      Boolean(skillMixerRef.current) &&
+      Boolean(activeSkillClip) &&
+      Date.now() < (activeSkillClip?.startedAt ?? 0) + (activeSkillClip?.durationMs ?? 0);
 
-    // Toggle sword (custom GLB or legacy fallback) vs bow visibility on Arm_R (completely hidden while swimming!)
-    const showMelee = !meleeUnarmed && !input.usingBow && !isSwimming;
+    // Toggle primary weapon vs secondary/offhand visibility cleanly without hand overlap (hidden while swimming!)
+    const primaryIsBow = !meleeUnarmed && meleeType === 'BOW';
+    const secondaryInRightHand = !bowUnarmed && (bowType === 'CROSSBOW' || (primaryIsBow && bowType === 'DAGGER'));
+    const showSecondaryRightHand =
+      secondaryInRightHand &&
+      !isSwimming &&
+      !isSkillPlayingNow &&
+      (usingSecondary || (!primaryIsBow && input.usingBow));
+
+    const showPrimaryRightHand = !meleeUnarmed && !primaryIsBow && !showSecondaryRightHand && !isSwimming;
     const useCustomMelee = hasCustomMeleeRef.current;
-    if (weapon) weapon.visible = showMelee && !useCustomMelee;
-    customMeleeHolder.visible = showMelee;
-    rig.customMeleeModelRoot.visible = showMelee && useCustomMelee;
-    bowHolder.visible = input.usingBow && !isSwimming;
+    // Never show legacy embedded sword mesh when equipped primary weapon is not a sword/greatsword
+    const allowFallbackEmbeddedWeapon = meleeType === 'SWORD' || meleeType === 'GREATSWORD';
+    if (weapon) weapon.visible = showPrimaryRightHand && !useCustomMelee && allowFallbackEmbeddedWeapon;
+    customMeleeHolder.visible = showPrimaryRightHand;
+    rig.customMeleeModelRoot.visible = showPrimaryRightHand && useCustomMelee;
+
+    secondaryRightHolder.visible = showSecondaryRightHand && hasCustomBowRef.current;
+    secondaryRightModelRoot.visible = showSecondaryRightHand && hasCustomBowRef.current;
+
+    // Offhand / Left-Hand holder displays Primary BOW (Ranger) OR Left-Hand Secondary (Shield/Orb/Grimoire/Dagger/Throwing/Bow)
+    const showPrimaryBowInLeftHand = primaryIsBow && !showSecondaryRightHand && !isSwimming;
+    const isPersistentLeftOffhand =
+      !bowUnarmed &&
+      !primaryIsBow &&
+      !secondaryInRightHand &&
+      (bowType === 'SHIELD' ||
+        bowType === 'ORB' ||
+        bowType === 'GRIMOIRE' ||
+        bowType === 'DAGGER' ||
+        bowType === 'THROWING');
+    const showSecondaryInLeftHand =
+      !bowUnarmed &&
+      !secondaryInRightHand &&
+      !showPrimaryBowInLeftHand &&
+      !isSwimming &&
+      (isPersistentLeftOffhand || usingSecondary || input.usingBow);
+
+    bowHolder.visible = showPrimaryBowInLeftHand || showSecondaryInLeftHand;
+    primaryBowModelRoot.visible = showPrimaryBowInLeftHand && useCustomMelee;
+    rig.customBowModelRoot.visible = !showPrimaryBowInLeftHand && showSecondaryInLeftHand && hasCustomBowRef.current;
+    rig.defaultBowMesh.visible =
+      (showPrimaryBowInLeftHand && !useCustomMelee) ||
+      (!showPrimaryBowInLeftHand && showSecondaryInLeftHand && !hasCustomBowRef.current && bowType === 'BOW');
+
+    // Apply per-WeaponType ergonomic grip orientation in Right Hand (Zero allocations!)
+    if (meleeType === 'STAFF') {
+      // Wizard Staff held upright ~14 deg forward so crystal floats cleanly above shoulder
+      customMeleeGripOffset.position.set(0.01, -0.05, 0.04);
+      customMeleeGripOffset.rotation.set(0.24, 0, -0.06);
+    } else if (meleeType === 'DAGGER') {
+      customMeleeGripOffset.position.set(0, -0.01, 0.02);
+      customMeleeGripOffset.rotation.set(Math.PI / 2 - 0.12, 0, 0.08);
+    } else if (meleeType === 'GREATSWORD') {
+      customMeleeGripOffset.position.set(0, 0.02, 0.02);
+      customMeleeGripOffset.rotation.set(Math.PI / 2 - 0.14, 0, -0.06);
+    } else if (meleeType === 'SPEAR') {
+      customMeleeGripOffset.position.set(0, -0.04, 0.03);
+      customMeleeGripOffset.rotation.set(Math.PI / 2 - 0.25, 0, 0);
+    } else {
+      customMeleeGripOffset.position.set(0, 0, 0.01);
+      customMeleeGripOffset.rotation.set(Math.PI / 2 - 0.06, 0, 0);
+    }
+
+    // Apply Secondary Right-Hand ergonomic grip (Crossbow barrel aligned straight forward along -Y_arm when aiming!)
+    if (showSecondaryRightHand) {
+      if (bowType === 'CROSSBOW') {
+        secondaryRightHolder.position.set(weaponRestPos.x, weaponRestPos.y + 0.02, weaponRestPos.z + 0.04);
+        secondaryRightHolder.rotation.set(Math.PI - 0.08, 0, 0);
+      } else {
+        secondaryRightHolder.position.copy(weaponRestPos);
+        secondaryRightHolder.rotation.set(Math.PI / 2 - 0.12, 0, 0.08);
+      }
+    }
+
+    // Apply per-Offhand ergonomic mount in Left Hand
+    const activeLeftType = showPrimaryBowInLeftHand ? 'BOW' : bowType;
+    if (activeLeftType === 'SHIELD') {
+      bowHolder.position.set(offhandRestPos.x + 0.1, offhandRestPos.y + 0.07, offhandRestPos.z + 0.04);
+      bowHolder.rotation.set(0.26, Math.PI * 0.45, 0.12);
+    } else if (activeLeftType === 'ORB') {
+      bowHolder.position.set(
+        offhandRestPos.x + 0.05,
+        offhandRestPos.y + 0.08 + Math.sin(t * 2.8) * 0.04,
+        offhandRestPos.z + 0.14
+      );
+      bowHolder.rotation.set(t * 0.7, t * 1.4, 0.25);
+    } else if (activeLeftType === 'GRIMOIRE') {
+      bowHolder.position.set(
+        offhandRestPos.x + 0.07,
+        offhandRestPos.y + 0.07 + Math.sin(t * 2.3) * 0.035,
+        offhandRestPos.z + 0.15
+      );
+      bowHolder.rotation.set(0.68, -0.35 + Math.sin(t * 1.3) * 0.08, 0.12);
+    } else if (activeLeftType === 'DAGGER') {
+      // Sleek reverse-grip offhand assassin dagger
+      bowHolder.position.set(offhandRestPos.x + 0.01, offhandRestPos.y - 0.02, offhandRestPos.z + 0.01);
+      bowHolder.rotation.set(-Math.PI / 2 + 0.18, 0, -0.14);
+    } else if (activeLeftType === 'THROWING') {
+      bowHolder.position.set(offhandRestPos.x, offhandRestPos.y - 0.01, offhandRestPos.z + 0.03);
+      bowHolder.rotation.set(Math.PI / 2 - 0.1, 0, 0);
+    } else {
+      // BOW upright in left palm
+      bowHolder.position.copy(offhandRestPos);
+      bowHolder.rotation.set(Math.PI / 2, 0, 0);
+    }
+
     if (shadowDiscRef.current) {
       shadowDiscRef.current.visible = !isSwimming;
     }
@@ -892,9 +1081,9 @@ export function WardenModel({
     animateHeldWeaponVfx(
       rig.meleeVfxRig,
       meleeVfxRef.current,
-      showMelee && canShowWeaponVfx,
+      showPrimaryRightHand && canShowWeaponVfx,
       t,
-      meleeType === 'GREATSWORD' ? 1.2 : 0.95
+      meleeType === 'GREATSWORD' ? 1.2 : meleeType === 'STAFF' ? 1.35 : 0.95
     );
     animateHeldWeaponVfx(
       rig.bowVfxRig,
@@ -939,6 +1128,20 @@ export function WardenModel({
           }
         }
         mixer.update(dt);
+        // Sync custom equipped 3D weapon holder with Blender's live animated Weapon node during Skill_1..4!
+        if (weapon) {
+          customMeleeHolder.position.copy(weapon.position);
+          customMeleeHolder.rotation.copy(weapon.rotation);
+        }
+        // Show nocked arrow pulling back during Ranger Bow skills
+        const skillProg = Math.max(0, Math.min(1, (nowWall - activeSkillClip.startedAt) / Math.max(1, activeSkillClip.durationMs)));
+        if (primaryIsBow && bowHolder.visible && skillProg < 0.65) {
+          rig.nockedArrowGroup.visible = true;
+          const drawE = Math.min(1, skillProg / 0.42);
+          rig.nockedArrowGroup.position.set(0, 0.02, THREE.MathUtils.lerp(0.06, -0.28, drawE));
+        } else {
+          rig.nockedArrowGroup.visible = false;
+        }
         return;
       }
     } else if (mixer && lastPlayedSkillKeyRef.current !== '') {
@@ -946,6 +1149,12 @@ export function WardenModel({
       lastPlayedSkillKeyRef.current = '';
       skillFadeOutTriggeredRef.current = false;
     }
+
+    // Smoothly reset customMeleeHolder back to neutral palm grip after skill clips finish
+    customMeleeHolder.position.lerp(weaponRestPos, Math.min(1, dt * 16));
+    customMeleeHolder.rotation.x = THREE.MathUtils.damp(customMeleeHolder.rotation.x, weaponRestRot.x, 16, dt);
+    customMeleeHolder.rotation.y = THREE.MathUtils.damp(customMeleeHolder.rotation.y, weaponRestRot.y, 16, dt);
+    customMeleeHolder.rotation.z = THREE.MathUtils.damp(customMeleeHolder.rotation.z, weaponRestRot.z, 16, dt);
 
     // Normalize Body.rotation.x right when exiting Dodge Roll so it settles cleanly back to 0 without unwinding
     if (wasDodgingRef.current && input.state !== 'DODGE' && body) {
@@ -1026,9 +1235,33 @@ export function WardenModel({
         armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.35, 10, dt);
       }
     } else if (isSwimming) {
-      // Swimming procedural animation: forward strokes when moving, gentle water-treading when idle
+      // Swimming & Drowning procedural animation
       const isMovingInWater = input.speedRatio > 0.12;
-      if (isMovingInWater) {
+      if (isDrowning) {
+        // Urgent drowning struggle: frantic arm flailing, head tilted upward gasping for air
+        swimPhaseRef.current += dt * 13.5;
+        const st = swimPhaseRef.current;
+        if (body) {
+          body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY + Math.sin(st * 1.4) * 0.08, 14, dt);
+          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, -0.14 + Math.sin(st) * 0.1, 14, dt);
+          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, Math.sin(st * 0.9) * 0.18, 14, dt);
+          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, Math.cos(st) * 0.16, 14, dt);
+        }
+        if (head) {
+          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.45 + Math.sin(st * 1.2) * 0.12, 14, dt);
+          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, Math.sin(st * 0.8) * 0.18, 12, dt);
+        }
+        if (armL) {
+          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.9 + Math.sin(st) * 0.65, 18, dt);
+          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.72 + Math.cos(st) * 0.35, 18, dt);
+        }
+        if (armR) {
+          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -1.9 - Math.sin(st) * 0.65, 18, dt);
+          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.72 - Math.cos(st) * 0.35, 18, dt);
+        }
+        if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(st * 1.5) * 0.55, 16, dt);
+        if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -Math.sin(st * 1.5) * 0.55, 16, dt);
+      } else if (isMovingInWater) {
         swimPhaseRef.current += dt * (6.5 + Math.min(1.2, input.speedRatio) * 5.0);
         const st = swimPhaseRef.current;
         if (body) {
@@ -1120,7 +1353,7 @@ export function WardenModel({
         head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0, 18, dt);
       }
     } else if (input.state === 'ATTACK') {
-      // 3. Attack: authentic archer bow-draw/release OR 3-phase weighted melee combo choreography
+      // 3. Attack: weapon-class-accurate secondary/bow pose OR 3-phase weighted melee combo choreography
       if (input.usingBow) {
         const draw = Math.max(0, Math.min(1, input.bowDrawProgress ?? 0));
         const rel = Math.max(0, Math.min(1, input.bowReleaseProgress ?? 0));
@@ -1128,38 +1361,107 @@ export function WardenModel({
         const drawEase = 1 - Math.pow(1 - draw, 2.2);
         const relEnv = isReleasing ? Math.sin(Math.min(1, rel * 1.4) * Math.PI) : 0;
         const tensionJitter = draw > 0.85 ? Math.sin(t * 28) * 0.012 : 0;
+        const activeRangedType = usingSecondary ? bowType : primaryIsBow ? 'BOW' : bowType;
 
-        // Sideways archer torso twist + head locked forward on target
-        if (body) {
-          body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.62 - relEnv * 0.14, 18, dt);
-          body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.05 - drawEase * 0.04, 16, dt);
-          body.rotation.z = THREE.MathUtils.damp(body.rotation.z, -0.04 * drawEase, 16, dt);
-          body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY - 0.03 * drawEase, 16, dt);
-        }
-        if (head) {
-          head.rotation.y = THREE.MathUtils.damp(head.rotation.y, -0.58 + relEnv * 0.1, 22, dt);
-          head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.04, 16, dt);
-        }
-        // Arm_L: extended straight forward holding bow upright
-        if (armL) {
-          armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.52 + tensionJitter - relEnv * 0.16, 24, dt);
-          armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, -0.54, 22, dt);
-          armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, -0.1 + relEnv * 0.08, 20, dt);
-        }
-        // Arm_R: starts near bow riser -> draws smoothly back to cheek -> recoils cleanly on release
-        if (armR) {
-          const targetRX = isReleasing
-            ? -0.95 + relEnv * 0.42
-            : THREE.MathUtils.lerp(-1.46, -1.16, drawEase) + tensionJitter;
-          const targetRY = isReleasing
-            ? -0.68 - relEnv * 0.28
-            : THREE.MathUtils.lerp(0.32, -0.56, drawEase);
-          const targetRZ = isReleasing
-            ? -1.08 - relEnv * 0.25
-            : THREE.MathUtils.lerp(-0.42, -1.12, drawEase);
-          armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetRX, 24, dt);
-          armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, targetRY, 22, dt);
-          armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, targetRZ, 22, dt);
+        if (activeRangedType === 'CROSSBOW') {
+          // One-handed pistol crossbow aim in Right Hand + clean recoil kick
+          if (body) {
+            body.rotation.y = THREE.MathUtils.damp(body.rotation.y, -0.34 + relEnv * 0.12, 18, dt);
+            body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.06 - relEnv * 0.05, 16, dt);
+            body.rotation.z = THREE.MathUtils.damp(body.rotation.z, 0, 16, dt);
+            body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY - 0.02, 16, dt);
+          }
+          if (head) {
+            head.rotation.y = THREE.MathUtils.damp(head.rotation.y, 0.30, 22, dt);
+            head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.02, 16, dt);
+          }
+          if (armR) {
+            armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -1.48 - relEnv * 0.24, 26, dt);
+            armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, 0.28, 22, dt);
+            armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.06, 20, dt);
+          }
+          if (armL) {
+            armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -0.25, 18, dt);
+            armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0.12, 18, dt);
+            armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.26, 18, dt);
+          }
+        } else if (activeRangedType === 'SHIELD') {
+          // Braced Shield Bash / Guard stance in Left Hand
+          if (body) {
+            body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.42 - relEnv * 0.55, 22, dt);
+            body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.14 + relEnv * 0.12, 18, dt);
+            body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY - 0.04, 16, dt);
+          }
+          if (armL) {
+            armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.08 - relEnv * 0.35, 26, dt);
+            armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0.62 - relEnv * 0.35, 22, dt);
+            armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.18, 20, dt);
+          }
+          if (armR) {
+            armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, 0.22, 18, dt);
+            armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.32, 18, dt);
+          }
+        } else if (activeRangedType === 'ORB' || activeRangedType === 'GRIMOIRE') {
+          // Arcane Offhand Channeling in Left Hand
+          if (body) {
+            body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.28 - relEnv * 0.25, 18, dt);
+            body.rotation.x = THREE.MathUtils.damp(body.rotation.x, -0.04 + relEnv * 0.14, 16, dt);
+          }
+          if (armL) {
+            armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.35 - relEnv * 0.22, 24, dt);
+            armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, -0.22, 20, dt);
+            armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.24, 20, dt);
+          }
+          if (armR) {
+            armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, -0.45, 18, dt);
+            armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.18, 18, dt);
+          }
+        } else if (activeRangedType === 'THROWING') {
+          // Crisp Kunai/Shuriken flick throw with Left Hand
+          if (body) {
+            body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.45 - relEnv * 0.85, 26, dt);
+            body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.14, 18, dt);
+          }
+          if (armL) {
+            armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, isReleasing ? -0.35 : -1.42, 28, dt);
+            armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, isReleasing ? 0.55 : -0.45, 26, dt);
+            armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, isReleasing ? -0.4 : 0.65, 24, dt);
+          }
+          if (armR) {
+            armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, 0.25, 20, dt);
+            armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, -0.35, 20, dt);
+          }
+        } else {
+          // Authentic 2-handed archer bow-draw & release (BOW)
+          if (body) {
+            body.rotation.y = THREE.MathUtils.damp(body.rotation.y, 0.62 - relEnv * 0.14, 18, dt);
+            body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.05 - drawEase * 0.04, 16, dt);
+            body.rotation.z = THREE.MathUtils.damp(body.rotation.z, -0.04 * drawEase, 16, dt);
+            body.position.y = THREE.MathUtils.damp(body.position.y, bodyBaseY - 0.03 * drawEase, 16, dt);
+          }
+          if (head) {
+            head.rotation.y = THREE.MathUtils.damp(head.rotation.y, -0.58 + relEnv * 0.1, 22, dt);
+            head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.04, 16, dt);
+          }
+          if (armL) {
+            armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, -1.52 + tensionJitter - relEnv * 0.16, 24, dt);
+            armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, -0.54, 22, dt);
+            armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, -0.1 + relEnv * 0.08, 20, dt);
+          }
+          if (armR) {
+            const targetRX = isReleasing
+              ? -0.95 + relEnv * 0.42
+              : THREE.MathUtils.lerp(-1.46, -1.16, drawEase) + tensionJitter;
+            const targetRY = isReleasing
+              ? -0.68 - relEnv * 0.28
+              : THREE.MathUtils.lerp(0.32, -0.56, drawEase);
+            const targetRZ = isReleasing
+              ? -1.08 - relEnv * 0.25
+              : THREE.MathUtils.lerp(-0.42, -1.12, drawEase);
+            armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, targetRX, 24, dt);
+            armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, targetRY, 22, dt);
+            armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, targetRZ, 22, dt);
+          }
         }
       } else {
         const p = Math.max(0, Math.min(1, input.attackProgress));
@@ -1207,6 +1509,44 @@ export function WardenModel({
             targetBodyY = THREE.MathUtils.lerp(0.5, -0.52, strikeT);
             targetBodyX = THREE.MathUtils.lerp(0.22, -0.06, strikeT);
             targetBodyPosY = bodyBaseY + Math.sin(strikeT * Math.PI) * 0.08;
+          }
+        } else if (meleeType === 'STAFF') {
+          // Mage Staff Cast: raise staff to channel -> decisive forward arcane thrust & offhand flare
+          targetArmRX =
+            p < 0.28
+              ? THREE.MathUtils.lerp(-0.35, -1.72, Math.min(1, p / 0.28))
+              : THREE.MathUtils.lerp(-1.72, -1.18, strikeT) + recoverEase * 0.45;
+          targetArmRY = THREE.MathUtils.lerp(0.22, -0.18, strikeT);
+          targetArmRZ = THREE.MathUtils.lerp(-0.22, 0.08, strikeT);
+          targetArmLX = THREE.MathUtils.lerp(-0.48, -1.05, strikeT) + recoverEase * 0.35;
+          targetArmLZ = THREE.MathUtils.lerp(0.18, 0.52, strikeT);
+          targetBodyY = THREE.MathUtils.lerp(0.28, -0.26, strikeT) * (1 - recoverEase * 0.4);
+          targetBodyX = THREE.MathUtils.lerp(-0.08, 0.16, strikeT);
+        } else if (meleeType === 'DAGGER') {
+          // Rogue Rapid Twin-Dagger Stabs & X-Slash Finisher
+          if (step === 1) {
+            targetArmRX = THREE.MathUtils.lerp(-0.2, -1.42, strikeT) + recoverEase * 0.42;
+            targetArmRY = THREE.MathUtils.lerp(0.35, -0.62, strikeT);
+            targetArmRZ = THREE.MathUtils.lerp(-0.45, 0.48, strikeT);
+            targetArmLX = -0.35;
+            targetArmLZ = 0.38;
+            targetBodyY = THREE.MathUtils.lerp(0.45, -0.55, strikeT);
+            targetBodyX = 0.22;
+          } else if (step === 2) {
+            targetArmLX = THREE.MathUtils.lerp(-0.2, -1.48, strikeT) + recoverEase * 0.42;
+            targetArmLY = THREE.MathUtils.lerp(-0.35, 0.62, strikeT);
+            targetArmLZ = THREE.MathUtils.lerp(0.45, -0.48, strikeT);
+            targetArmRX = -0.35;
+            targetArmRZ = -0.38;
+            targetBodyY = THREE.MathUtils.lerp(-0.45, 0.55, strikeT);
+            targetBodyX = 0.22;
+          } else {
+            targetArmRX = THREE.MathUtils.lerp(-1.25, -0.25, strikeT);
+            targetArmRZ = THREE.MathUtils.lerp(-0.88, 0.65, strikeT);
+            targetArmLX = THREE.MathUtils.lerp(-1.25, -0.25, strikeT);
+            targetArmLZ = THREE.MathUtils.lerp(0.88, -0.65, strikeT);
+            targetBodyX = THREE.MathUtils.lerp(0.08, 0.32, strikeT);
+            targetBodyPosY = bodyBaseY - 0.05 * strikeT;
           }
         } else if (step === 1) {
           // Combo 1: Right-to-Left Diagonal Forehand Slash
@@ -1342,33 +1682,61 @@ export function WardenModel({
       runPhaseRef.current += dt * (12 * speedMult);
       const rt = runPhaseRef.current;
       const strideAmp = (sprinting ? 0.94 : 0.72) * (1 - 0.16 * sb);
-      const hasSword = !meleeUnarmed;
+      const hasSword = !meleeUnarmed && !primaryIsBow;
       const isHeavy = hasSword && meleeType === 'GREATSWORD';
+      const isStaff = hasSword && meleeType === 'STAFF';
+      const isDagger = hasSword && meleeType === 'DAGGER';
+      const hasShield = !bowUnarmed && bowType === 'SHIELD';
+      const hasFloatingFocus = !bowUnarmed && (bowType === 'ORB' || bowType === 'GRIMOIRE');
 
       if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, Math.sin(rt) * strideAmp + effLegLX, 18, dt);
       if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, -Math.sin(rt) * strideAmp + effLegRX, 18, dt);
       if (armL) {
-        const torchLift = input.torchActive ? -0.58 : -0.16 * sb;
-        const leftSwing = input.torchActive ? 0.22 : (isHeavy ? 0.42 : 0.62) * (1 - 0.2 * sb);
+        const leftCarryBase = input.torchActive
+          ? -0.58
+          : primaryIsBow
+            ? -0.45
+            : hasShield
+              ? -0.54
+              : hasFloatingFocus
+                ? -0.42
+                : isDagger
+                  ? 0.22
+                  : -0.16 * sb;
+        const leftSwing =
+          input.torchActive || primaryIsBow || hasShield || hasFloatingFocus
+            ? 0.18
+            : (isHeavy ? 0.42 : 0.62) * (1 - 0.2 * sb);
         armL.rotation.x = THREE.MathUtils.damp(
           armL.rotation.x,
-          torchLift - Math.sin(rt) * leftSwing + effArmLX,
+          leftCarryBase - Math.sin(rt) * leftSwing + effArmLX,
           18,
           dt
         );
-        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, 0, 14, dt);
-        armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.08 - 0.06 * sb + effArmLZ, 14, dt);
+        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, hasShield ? 0.32 : primaryIsBow ? -0.18 : 0, 14, dt);
+        armL.rotation.z = THREE.MathUtils.damp(
+          armL.rotation.z,
+          (hasShield ? 0.24 : isDagger ? 0.22 : 0.08) - 0.06 * sb + effArmLZ,
+          14,
+          dt
+        );
       }
       if (armR) {
-        // When carrying a blade, trail it naturally back-and-outward instead of poking into the ground!
-        const carryBaseX = hasSword
-          ? (isHeavy ? 0.46 : sprinting ? 0.44 : 0.26)
-          : -0.16 * sb;
-        const carrySwing = hasSword
-          ? (isHeavy ? 0.16 : 0.24) * (1 - 0.2 * sb)
-          : 0.6 * (1 - 0.2 * sb);
-        const carryZ = hasSword ? (isHeavy ? -0.34 : -0.24) : -0.04 + 0.06 * sb;
-        const carryY = hasSword ? (isHeavy ? -0.22 : -0.16) : 0;
+        // Weapon-aware natural run carry posture (upright staff, angled dagger, trailing blade, free archer draw hand)
+        const carryBaseX = isStaff
+          ? -0.32
+          : isDagger
+            ? 0.34
+            : hasSword
+              ? (isHeavy ? 0.46 : sprinting ? 0.44 : 0.26)
+              : -0.16 * sb;
+        const carrySwing = isStaff
+          ? 0.14
+          : hasSword
+            ? (isHeavy ? 0.16 : 0.24) * (1 - 0.2 * sb)
+            : 0.6 * (1 - 0.2 * sb);
+        const carryZ = isStaff ? -0.12 : hasSword ? (isHeavy ? -0.34 : -0.24) : -0.04 + 0.06 * sb;
+        const carryY = isStaff ? -0.08 : hasSword ? (isHeavy ? -0.22 : -0.16) : 0;
         armR.rotation.x = THREE.MathUtils.damp(
           armR.rotation.x,
           carryBaseX + Math.sin(rt) * carrySwing + effArmRX,
@@ -1394,43 +1762,85 @@ export function WardenModel({
         head.rotation.y = THREE.MathUtils.damp(head.rotation.y, hasSword ? -0.06 : 0, 12, dt);
       }
     } else {
-      // 1. Idle: gentle breathing + weapon-aware combat-ready stance
-      const hasSword = !meleeUnarmed;
+      // 1. Idle: gentle breathing + weapon-class-specific combat-ready stance
+      const hasSword = !meleeUnarmed && !primaryIsBow;
       const isHeavy = hasSword && meleeType === 'GREATSWORD';
+      const isStaff = hasSword && meleeType === 'STAFF';
+      const isDagger = hasSword && meleeType === 'DAGGER';
+      const hasShield = !bowUnarmed && bowType === 'SHIELD';
+      const hasFloatingFocus = !bowUnarmed && (bowType === 'ORB' || bowType === 'GRIMOIRE');
+
       if (body) {
         body.position.y = THREE.MathUtils.damp(
           body.position.y,
-          bodyBaseY - 0.08 * sb + Math.sin(t * 2.8) * 0.026 + effBodyY,
+          bodyBaseY - (isDagger ? 0.05 : 0) - 0.08 * sb + Math.sin(t * 2.8) * 0.026 + effBodyY,
           10,
           dt
         );
-        body.rotation.x = THREE.MathUtils.damp(body.rotation.x, 0.16 * sb + effBodyRotX, 12, dt);
-        body.rotation.y = THREE.MathUtils.damp(body.rotation.y, (hasSword ? 0.12 : 0) + effBodyRotY, 10, dt);
+        body.rotation.x = THREE.MathUtils.damp(body.rotation.x, (isDagger ? 0.1 : 0) + 0.16 * sb + effBodyRotX, 12, dt);
+        body.rotation.y = THREE.MathUtils.damp(
+          body.rotation.y,
+          (primaryIsBow ? 0.24 : hasSword ? 0.14 : 0) + effBodyRotY,
+          10,
+          dt
+        );
         body.rotation.z = THREE.MathUtils.damp(body.rotation.z, effBodyRotZ, 12, dt);
       }
       const idleSway = Math.sin(t * 2.4) * 0.04;
       if (armL) {
-        armL.rotation.x = THREE.MathUtils.damp(
-          armL.rotation.x,
-          (input.torchActive ? -0.62 : isHeavy ? -0.28 : -0.18 * sb) + effArmLX,
-          12,
+        const idleLeftX = input.torchActive
+          ? -0.62
+          : primaryIsBow
+            ? -0.58
+            : hasShield
+              ? -0.52
+              : hasFloatingFocus
+                ? -0.44
+                : isDagger
+                  ? -0.32
+                  : isHeavy
+                    ? -0.28
+                    : -0.18 * sb;
+        armL.rotation.x = THREE.MathUtils.damp(armL.rotation.x, idleLeftX + effArmLX, 12, dt);
+        armL.rotation.y = THREE.MathUtils.damp(
+          armL.rotation.y,
+          hasShield ? 0.36 : primaryIsBow ? -0.22 : isHeavy && !input.torchActive ? -0.18 : 0,
+          10,
           dt
         );
-        armL.rotation.y = THREE.MathUtils.damp(armL.rotation.y, isHeavy && !input.torchActive ? -0.18 : 0, 10, dt);
-        armL.rotation.z = THREE.MathUtils.damp(armL.rotation.z, 0.08 - 0.06 * sb + idleSway + effArmLZ, 10, dt);
+        armL.rotation.z = THREE.MathUtils.damp(
+          armL.rotation.z,
+          (hasShield ? 0.22 : isDagger ? 0.26 : 0.08) - 0.06 * sb + idleSway + effArmLZ,
+          10,
+          dt
+        );
       }
       if (armR) {
-        const idleSwordX = hasSword ? (isHeavy ? 0.14 : -0.24) : -0.18 * sb;
-        const idleSwordZ = hasSword ? (isHeavy ? -0.28 : -0.16) : -0.05 + 0.06 * sb;
-        armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, idleSwordX + Math.sin(t * 2.8) * 0.03 + effArmRX, 12, dt);
+        const idleRightX = isStaff
+          ? -0.34
+          : primaryIsBow
+            ? -0.28
+            : isDagger
+              ? -0.22
+              : hasSword
+                ? (isHeavy ? 0.14 : -0.24)
+                : -0.18 * sb;
+        const idleRightZ = isStaff
+          ? -0.14
+          : isDagger
+            ? -0.26
+            : hasSword
+              ? (isHeavy ? -0.28 : -0.16)
+              : -0.05 + 0.06 * sb;
+        armR.rotation.x = THREE.MathUtils.damp(armR.rotation.x, idleRightX + Math.sin(t * 2.8) * 0.03 + effArmRX, 12, dt);
         armR.rotation.y = THREE.MathUtils.damp(armR.rotation.y, hasSword ? -0.12 : 0, 10, dt);
-        armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, idleSwordZ - idleSway + effArmRZ, 10, dt);
+        armR.rotation.z = THREE.MathUtils.damp(armR.rotation.z, idleRightZ - idleSway + effArmRZ, 10, dt);
       }
-      if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, (hasSword ? -0.12 : 0) - 0.22 * sb + effLegLX, 12, dt);
-      if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, (hasSword ? 0.1 : 0) + 0.16 * sb + effLegRX, 12, dt);
+      if (legL) legL.rotation.x = THREE.MathUtils.damp(legL.rotation.x, (hasSword || primaryIsBow ? -0.12 : 0) - 0.22 * sb + effLegLX, 12, dt);
+      if (legR) legR.rotation.x = THREE.MathUtils.damp(legR.rotation.x, (hasSword || primaryIsBow ? 0.1 : 0) + 0.16 * sb + effLegRX, 12, dt);
       if (head) {
         head.rotation.x = THREE.MathUtils.damp(head.rotation.x, -0.1 * sb + Math.sin(t * 1.5) * 0.025, 10, dt);
-        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, hasSword ? -0.1 : 0, 12, dt);
+        head.rotation.y = THREE.MathUtils.damp(head.rotation.y, primaryIsBow ? -0.22 : hasSword ? -0.1 : 0, 12, dt);
       }
     }
 
@@ -1474,12 +1884,17 @@ export function WardenModel({
       forearmL.rotation.z = THREE.MathUtils.damp(forearmL.rotation.z, 0.06, 14, dt);
     }
     if (forearmR) {
+      const activeRangedType = usingSecondary ? bowType : primaryIsBow ? 'BOW' : bowType;
       const targetFR =
         input.state === 'DEAD'
           ? -0.25
           : input.state === 'ATTACK'
             ? input.usingBow
-              ? -1.25
+              ? activeRangedType === 'CROSSBOW'
+                ? -0.10
+                : activeRangedType === 'BOW'
+                  ? -1.25
+                  : -0.35
               : -0.35
             : isSprintingNow
               ? -0.92 - Math.max(0, Math.sin(rtSec)) * 0.35
@@ -1539,11 +1954,14 @@ export function WardenModel({
       cloak.rotation.z = THREE.MathUtils.damp(cloak.rotation.z, targetCloakZ, 10, dt);
     }
 
-    // Nocked arrow pull-back & bow tension flex during bow draw (zero allocations!)
+    // Nocked arrow pull-back & bow tension flex ONLY when drawing an actual BOW (zero allocations!)
     const drawProg = Math.max(0, Math.min(1, input.bowDrawProgress ?? 0));
-    const showNockedArrow = bowHolder.visible && drawProg > 0.01;
-    rig.nockedArrowGroup.visible = showNockedArrow;
-    if (showNockedArrow) {
+    const isDrawingActualBow =
+      bowHolder.visible &&
+      drawProg > 0.01 &&
+      (showPrimaryBowInLeftHand || (!usingSecondary && primaryIsBow) || (usingSecondary && bowType === 'BOW'));
+    rig.nockedArrowGroup.visible = isDrawingActualBow;
+    if (isDrawingActualBow) {
       const drawEase = 1 - Math.pow(1 - drawProg, 2.0);
       rig.nockedArrowGroup.position.set(0, 0.02, THREE.MathUtils.lerp(0.06, -0.28, drawEase));
       bowHolder.scale.set(1 + drawEase * 0.03, 1 - drawEase * 0.04, 1 + drawEase * 0.08);
@@ -1667,26 +2085,28 @@ export function WardenModel({
       mat.emissiveIntensity = targetEmissiveIntensity;
     }
 
-    // Animate concentric water-surface ripple rings ONLY while swimming (zero cost otherwise)
+    // Animate concentric water-surface ripple rings ONLY while swimming (urgent rapid red-cyan splash while drowning!)
     if (swimRippleGroupRef.current) {
       swimRippleGroupRef.current.visible = isSwimming;
       if (isSwimming) {
-        const rate = input.speedRatio > 0.12 ? 1.15 : 0.62;
+        const rate = isDrowning ? 2.2 : input.speedRatio > 0.12 ? 1.15 : 0.62;
         const p1 = (t * rate) % 1;
         const p2 = (t * rate + 0.5) % 1;
         if (swimRipple1Ref.current) {
-          const s1 = 0.85 + p1 * 1.45;
+          const s1 = 0.85 + p1 * (isDrowning ? 1.9 : 1.45);
           swimRipple1Ref.current.scale.set(s1, s1, 1);
         }
         if (swimRipple1MatRef.current) {
-          swimRipple1MatRef.current.opacity = (1 - p1) * 0.68;
+          swimRipple1MatRef.current.color.set(isDrowning ? '#fb7185' : '#e0f2fe');
+          swimRipple1MatRef.current.opacity = (1 - p1) * (isDrowning ? 0.88 : 0.68);
         }
         if (swimRipple2Ref.current) {
-          const s2 = 0.85 + p2 * 1.45;
+          const s2 = 0.85 + p2 * (isDrowning ? 1.9 : 1.45);
           swimRipple2Ref.current.scale.set(s2, s2, 1);
         }
         if (swimRipple2MatRef.current) {
-          swimRipple2MatRef.current.opacity = (1 - p2) * 0.68;
+          swimRipple2MatRef.current.color.set(isDrowning ? '#fda4af' : '#bae6fd');
+          swimRipple2MatRef.current.opacity = (1 - p2) * (isDrowning ? 0.85 : 0.68);
         }
       }
     }
@@ -2091,6 +2511,17 @@ export function WardenModel({
           depthWrite={false}
         />
       </mesh>
+
+      {/* Multi-Layer Data-Driven Character Skin VFX Aura + Movement Trail */}
+      {skinVfx && skinVfx.auraPreset !== 'NONE' && (
+        <CharacterSkinVfxRig
+          skinVfx={skinVfx}
+          getMotionState={() => ({
+            isMoving: animInputRef.current.speedRatio > 0.2,
+            isDodging: animInputRef.current.state === 'DODGE',
+          })}
+        />
+      )}
 
       {/* Articulated Joint-Separated player.glb (PlayerRoot -> Body, Head, Arm_L, Arm_R -> Weapon, Leg_L, Leg_R) */}
       <primitive object={rig.scene} />

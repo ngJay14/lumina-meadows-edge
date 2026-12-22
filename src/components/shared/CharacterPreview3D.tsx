@@ -11,9 +11,11 @@ import {
   resolveSkillVfxPreset,
   SKILL_EFFECT_TYPE_META,
   type CharacterSkillDefinition,
+  type CharacterSkinVfxConfig,
   type SkinTransformConfig,
 } from '../../../shared/characterTypes.mjs';
 import { CharacterSkillVfx3D, SkillFieldVfx3D } from './CharacterSkillVfx3D';
+import { CharacterSkinVfxRig } from './CharacterSkinVfxRig';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -171,6 +173,7 @@ export interface CharacterPreview3DProps {
   compact?: boolean;
   highlightSkillSlot?: number | null;
   topRightSlot?: ReactNode;
+  skinVfx?: CharacterSkinVfxConfig | null;
 }
 
 export function CharacterPreview3D({
@@ -182,6 +185,7 @@ export function CharacterPreview3D({
   compact = false,
   highlightSkillSlot = null,
   topRightSlot,
+  skinVfx = null,
 }: CharacterPreview3DProps) {
   const [clipNames, setClipNames] = useState<string[]>([]);
   const [activeClip, setActiveClip] = useState<string>('idle');
@@ -245,10 +249,13 @@ export function CharacterPreview3D({
                 onProgress={(t, d) => setProgress(d > 0 ? t / d : 0)}
               />
             </Suspense>
+            {skinVfx && skinVfx.auraPreset !== 'NONE' && (
+              <CharacterSkinVfxRig skinVfx={skinVfx} />
+            )}
             {activeSkill && activeVfxPreset && (
               <CharacterSkillVfx3D
                 preset={activeVfxPreset}
-                colorHex={activeSkill.vfxColorHex}
+                colorHex={skinVfx?.skillTintHex || activeSkill.vfxColorHex}
                 progress={progress}
                 radius={primaryZone?.radius}
                 length={primaryZone?.length}

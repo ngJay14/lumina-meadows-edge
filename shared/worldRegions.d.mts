@@ -1,5 +1,7 @@
 import { RegionAssetSpawnRule } from './mapAssetTypes.mjs';
+import { RegionWeatherConfig } from './weatherTypes.mjs';
 import { RegionBossSpawnRule, RegionMobSpawnRule } from './creatureAssetTypes.mjs';
+import { RegionNpcSpawnRule } from './npcTypes.mjs';
 import { TerrainMaterial, TerrainSurfaces } from './terrainMaterials.mjs';
 
 export interface LocalizedText {
@@ -75,8 +77,10 @@ export interface WorldRegionConfig {
   theme: RegionThemeConfig;
   propWeights: RegionPropWeights;
   assetSpawns: RegionAssetSpawnRule[];
+  weather: RegionWeatherConfig;
   mobSpawns?: RegionMobSpawnRule[];
   bossSpawns?: RegionBossSpawnRule[];
+  npcSpawns?: RegionNpcSpawnRule[];
 }
 
 export interface WorldRiverConfig {
@@ -193,6 +197,8 @@ export function mulberry32(seed: number): () => number;
 export function valueNoise2D(x: number, z: number): number;
 export function fbm2D(x: number, z: number, octaves?: number): number;
 export function cloneDefaultWorldRegionsConfig(): WorldRegionsConfig;
+export function applyBiomeThemePresetsToWorld(config: WorldRegionsConfig): WorldRegionsConfig;
+export function buildThemedAssetSpawnsForRegion(region: Pick<WorldRegionConfig, 'id' | 'propWeights' | 'width' | 'height'>): RegionAssetSpawnRule[];
 export function sanitizeWorldRegionsConfig(raw: unknown): WorldRegionsConfig;
 export function signedDistanceToRegion(x: number, z: number, region: WorldRegionConfig): number;
 export function sampleBiomeAt(x: number, z: number, config?: WorldRegionsConfig): BiomeSampleResult;

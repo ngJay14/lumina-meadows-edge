@@ -350,6 +350,59 @@ export function AdminBgmTab({ audioConfig, saving, onChange, onSave }: AdminBgmT
             </div>
           </div>
 
+          {/* Shuffle Auto-Switch Interval Controls (only shown when playMode === 'SHUFFLE') */}
+          {ctxPlaylist.playMode === 'SHUFFLE' && (
+            <div className="p-2.5 rounded-xl bg-purple-950/30 border border-purple-500/40 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-purple-100 font-semibold flex items-center gap-1.5">
+                <Shuffle className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                <span>Tự động chuyển bài ngẫu nhiên:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { sec: 0, label: 'Không tự chuyển (đổi khi vào lại game)' },
+                  { sec: 60, label: '1 phút' },
+                  { sec: 120, label: '2 phút' },
+                  { sec: 180, label: '3 phút' },
+                  { sec: 300, label: '5 phút' },
+                  { sec: 600, label: '10 phút' },
+                ].map((opt) => {
+                  const active = (ctxPlaylist.shuffleIntervalSec ?? 0) === opt.sec;
+                  return (
+                    <button
+                      key={opt.sec}
+                      type="button"
+                      onClick={() => updateContext(selectedCtx, { shuffleIntervalSec: opt.sec })}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                        active
+                          ? 'bg-purple-500/35 border-purple-300 text-purple-100'
+                          : 'bg-[#0f0b08] border-stone-700 text-stone-300 hover:border-purple-400/60'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#0f0b08] border border-stone-700">
+                  <input
+                    type="number"
+                    min={0}
+                    max={3600}
+                    step={10}
+                    value={ctxPlaylist.shuffleIntervalSec ?? 0}
+                    onChange={(e) =>
+                      updateContext(selectedCtx, {
+                        shuffleIntervalSec: Math.max(0, Math.min(3600, Math.round(Number(e.target.value) || 0))),
+                      })
+                    }
+                    className="w-14 bg-transparent text-[11px] font-mono text-purple-200 text-right outline-none"
+                    title="Số giây tự động chuyển bài (0 = không tự chuyển)"
+                  />
+                  <span className="text-[10px] text-stone-400">giây</span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Compact Track List */}
           <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
             {ctxPlaylist.tracks.map((track) => {

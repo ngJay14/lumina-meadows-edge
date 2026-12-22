@@ -18,6 +18,7 @@ export interface WorldSurfaceEvaluation {
   moveSpeedMult: number;
   elevationY: number;
   isSwimming: boolean;
+  waterDepth?: 'NONE' | 'SHALLOW' | 'DEEP';
   pushOutX: number;
   pushOutZ: number;
   canGrowGrass: boolean;

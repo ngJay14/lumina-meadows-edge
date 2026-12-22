@@ -8,6 +8,12 @@ export interface StaminaBalanceConfig {
   dodgeCost: number;
   skillCostDefault: number;
   minStaminaToSprint: number;
+  shallowSwimCostPerSec?: number;
+  deepSwimCostPerSec?: number;
+  swimIdleDrainRatio?: number;
+  drownDamagePerSec?: number;
+  swimSpeedMult?: number;
+  drownSpeedMult?: number;
 }
 
 export interface StaminaRuntimeState {
@@ -17,6 +23,7 @@ export interface StaminaRuntimeState {
   exhaustedUntil: number;
   lastDrainAt: number;
   isSprinting: boolean;
+  isDrowning: boolean;
   regenBuffUntil: number;
   regenBuffMult: number;
 }
@@ -24,6 +31,8 @@ export interface StaminaRuntimeState {
 export interface StaminaStepInput {
   wantsSprint: boolean;
   isMoving: boolean;
+  isSwimming?: boolean;
+  waterDepth?: 'NONE' | 'SHALLOW' | 'DEEP';
   isStunned?: boolean;
   isDead?: boolean;
   isDowned?: boolean;
@@ -40,7 +49,8 @@ export declare function stepStaminaState(
   cfg: Partial<StaminaBalanceConfig> | null | undefined,
   rawDt: number,
   nowMs: number,
-  maxStaminaOverride?: number
+  maxStaminaOverride?: number,
+  regenPerSecOverride?: number
 ): boolean;
 export declare function tryConsumeInstantStamina(
   state: StaminaRuntimeState,

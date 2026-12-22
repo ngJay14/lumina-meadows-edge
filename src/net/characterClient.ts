@@ -1,5 +1,6 @@
 import type {
   CharacterDefinition,
+  CharacterGender,
   CharacterSkinDefinition,
   CharacterSkinModelMeta,
   SkinExchangeLocation,
@@ -8,6 +9,7 @@ import type {
 export interface PlayerCharacterProfile {
   selectedCharacterId: string;
   selectedSkins: Record<string, string>;
+  selectedGenders?: Record<string, CharacterGender>;
   unlockedCharacterIds: string[];
   unlockedSkinIds: string[];
 }
@@ -94,6 +96,28 @@ export async function apiSelectSkin(characterId: string, skinId: string, profile
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ characterId, skinId, profileId }),
+    });
+    return await res.json();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function apiSelectGender(
+  characterId: string,
+  gender: CharacterGender,
+  profileId?: string
+): Promise<{
+  ok: boolean;
+  characterId?: string;
+  gender?: CharacterGender;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/player/select-gender', {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ characterId, gender, profileId }),
     });
     return await res.json();
   } catch (err) {

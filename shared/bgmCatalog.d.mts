@@ -62,6 +62,8 @@ export interface BgmTrackEntry {
 export interface BgmContextPlaylist {
   enabled: boolean;
   playMode: BgmPlayMode;
+  /** Seconds between automatic random track switches when playMode === 'SHUFFLE'. 0 = never auto-switch (only changes on game re-entry). */
+  shuffleIntervalSec: number;
   volume: number;
   activeTrackId: string;
   tracks: BgmTrackEntry[];

@@ -21,10 +21,13 @@ import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemA
 import { getWeaponDisplayName } from '../../data/perks';
 import {
   computeSingleLevelEnhanceDelta,
+  computeWeaponSellPrice,
   getForgeStoneCost,
   getForgeSuccessRate,
   getForgeUpgradeCost,
   getWeaponBaseDamage,
+  getWeaponCompatibilityInfo,
+  getWeaponSlotBadgeText,
   RARITY_COLORS,
 } from '../../data/weapons';
 import { getLiveGameConfig } from '../../data/gameConfig';
@@ -86,6 +89,7 @@ export function ForgeModal() {
   const toggleForge = useGameStore((s) => s.toggleForge);
   const upgradeWeaponById = useGameStore((s) => s.upgradeWeaponById);
   const buyStoreItem = useGameStore((s) => s.buyStoreItem);
+  const sellWeaponFromInventory = useGameStore((s) => s.sellWeaponFromInventory);
   const exchangeManaStone = useGameStore((s) => s.exchangeManaStone);
   const exchangeAllManaStones = useGameStore((s) => s.exchangeAllManaStones);
   const repairWeaponWithItem = useGameStore((s) => s.repairWeaponWithItem);
@@ -93,6 +97,7 @@ export function ForgeModal() {
   const primaryCurrency = useItemAssetStore((s) => s.primaryCurrency);
   const shopItems = useItemAssetStore((s) => s.shopItems);
   const manaStones = useItemAssetStore((s) => s.manaStones);
+  const characters = useCharacterStore((s) => s.characters);
   const selectedCharacterId = useCharacterStore((s) => s.selectedCharacterId);
   const allCharacterSkins = useCharacterStore((s) => s.skins);
   const unlockedSkinIds = useCharacterStore((s) => s.unlockedSkinIds);
@@ -105,6 +110,8 @@ export function ForgeModal() {
   const allowedServices: StationServiceKind[] =
     stationServices && stationServices.length > 0 ? stationServices : ['SHOP', 'EXCHANGE', 'FORGE'];
   const [activeTab, setActiveTab] = useState<StationServiceKind>(allowedServices[0]);
+  const [shopSubTab, setShopSubTab] = useState<'BUY' | 'SELL'>('BUY');
+  const [confirmSellWeaponId, setConfirmSellWeaponId] = useState<string | null>(null);
   const [selectedStoneId, setSelectedStoneId] = useState<string>('');
   const [selectedShopItemId, setSelectedShopItemId] = useState<string | null>(null);
   const [selectedForgeWeaponId, setSelectedForgeWeaponId] = useState<string | null>(null);
@@ -114,7 +121,11 @@ export function ForgeModal() {
     if (forgeOpen && !allowedServices.includes(activeTab)) {
       setActiveTab(allowedServices[0]);
     }
-    if (!forgeOpen) setForgeFeedback(null);
+    if (!forgeOpen) {
+      setForgeFeedback(null);
+      setShopSubTab('BUY');
+      setConfirmSellWeaponId(null);
+    }
   }, [forgeOpen, allowedServices, activeTab]);
 
   const itemBag = player.itemBag ?? {};
@@ -150,19 +161,25 @@ export function ForgeModal() {
       : stationTitle.vi
     : tr(language, 'CỬA HÀNG & BÀN RÈN', 'STORE & FORGE');
 
-  const forgeCfg = getLiveGameConfig().forge;
+  const liveCfg = getLiveGameConfig();
+  const forgeCfg = liveCfg.forge;
+  const sellCfg = liveCfg.weaponSell;
   const meleeW = player.equippedMelee;
   const bowW = player.equippedBow;
   const activeStone = enhanceStones.find((st) => st.id === selectedStoneId) ?? enhanceStones[0] ?? null;
   const ownedActiveStoneQty = activeStone ? itemBag[activeStone.id] ?? 0 : 0;
 
   const forgeWeapons = [
-    ...(!meleeW.isUnarmed ? [{ weapon: meleeW, badge: tr(language, 'Đang cầm • Cận chiến', 'Equipped • Melee') }] : []),
-    ...(!bowW.isUnarmed ? [{ weapon: bowW, badge: tr(language, 'Đang cầm • Cung', 'Equipped • Bow') }] : []),
+    ...(!meleeW.isUnarmed ? [{ weapon: meleeW, badge: tr(language, 'Đang cầm • Chính [LMB]', 'Equipped • Primary [LMB]') }] : []),
+    ...(!bowW.isUnarmed ? [{ weapon: bowW, badge: tr(language, 'Đang cầm • Phụ [RMB]', 'Equipped • Secondary [RMB]') }] : []),
     ...player.inventory
       .filter((w) => !w.isUnarmed && w.id !== meleeW.id && w.id !== bowW.id)
       .map((weapon) => ({ weapon, badge: tr(language, 'Trong túi', 'In Bag') })),
   ];
+
+  const sellableWeapons = player.inventory.filter(
+    (w) => !w.isUnarmed && w.id !== meleeW.id && w.id !== bowW.id
+  );
 
   const ownedRepairItems = repairItems.filter((r) => (itemBag[r.id] ?? 0) > 0);
   const bagDamagedWeapons = player.inventory.filter((w) => {
@@ -303,6 +320,197 @@ export function ForgeModal() {
           <div className="flex-1 overflow-y-auto pr-1 space-y-2 min-h-[200px]">
             {activeTab === 'SHOP' && (
               <div className="space-y-3">
+                {/* Shop Buy / Sell Weapons Sub-Tabs */}
+                {sellCfg.enabled && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShopSubTab('BUY');
+                        setConfirmSellWeaponId(null);
+                      }}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        shopSubTab === 'BUY'
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-stone-950/80 border-stone-700 text-stone-400 hover:text-amber-200'
+                      }`}
+                    >
+                      {tr(language, '🛒 Mua Vật Phẩm', '🛒 Buy Items')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShopSubTab('SELL');
+                        setConfirmSellWeaponId(null);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        shopSubTab === 'SELL'
+                          ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                          : 'bg-stone-950/80 border-stone-700 text-stone-400 hover:text-emerald-200'
+                      }`}
+                    >
+                      <span>{tr(language, '💰 Bán Vũ Khí', '💰 Sell Weapons')}</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-stone-900 text-[9px] font-mono text-emerald-300">
+                        {sellableWeapons.length}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {shopSubTab === 'SELL' && sellCfg.enabled ? (
+                  <div className="space-y-2">
+                    <div className="rounded-xl bg-stone-950/85 border border-emerald-500/35 px-3 py-2 text-[11px] text-stone-300 flex items-center justify-between gap-2 flex-wrap">
+                      <span>
+                        {tr(
+                          language,
+                          'Giá bán vũ khí phụ thuộc vào độ bền hiện tại & cấp cường hóa. Vũ khí đang cầm không thể bán.',
+                          'Sell price scales with current durability & upgrade level. Equipped weapons cannot be sold.'
+                        )}
+                      </span>
+                      <span className="text-[10px] font-mono text-emerald-300">
+                        {tr(language, 'Sàn hỏng:', 'Min floor:')} {Math.round(sellCfg.minDurabilityPriceRatio * 100)}%
+                      </span>
+                    </div>
+
+                    {forgeWeapons.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-stone-400 rounded-xl bg-stone-950/70 border border-stone-800">
+                        {tr(language, 'Không có vũ khí nào trong kho đồ.', 'No weapons in inventory.')}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {forgeWeapons.map(({ weapon, badge }) => {
+                          const isEquippedNow = weapon.id === meleeW.id || weapon.id === bowW.id;
+                          const def = resolveItemDefForWeapon(weapon, itemById);
+                          const breakdown = computeWeaponSellPrice(weapon, def, sellCfg);
+                          const compat = getWeaponCompatibilityInfo(weapon.type, characters, selectedCharacterId);
+                          const rarityColor = RARITY_COLORS[weapon.rarity];
+                          const needsConfirm =
+                            weapon.rarity === 'EPIC' ||
+                            weapon.rarity === 'LEGENDARY' ||
+                            (weapon.upgradeLevel ?? 0) > 0;
+                          const isConfirming = confirmSellWeaponId === weapon.id;
+
+                          return (
+                            <div
+                              key={weapon.id}
+                              className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 ${
+                                isEquippedNow
+                                  ? 'bg-stone-950/60 border-stone-800 opacity-70'
+                                  : 'bg-stone-950/90 border-stone-700/80 hover:border-emerald-500/55'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                <div
+                                  className="w-10 h-10 rounded-lg bg-stone-900 border-2 flex items-center justify-center shrink-0"
+                                  style={{ borderColor: rarityColor }}
+                                >
+                                  {def?.iconUrl ? (
+                                    <img src={def.iconUrl} alt="" className="w-7 h-7 object-contain" />
+                                  ) : (
+                                    <Sword className="w-5 h-5" style={{ color: rarityColor }} />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-xs font-bold truncate" style={{ color: rarityColor }}>
+                                      {getWeaponDisplayName(weapon, language)}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold border ${
+                                        compat.slotRole === 'PRIMARY'
+                                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                                          : compat.slotRole === 'SECONDARY'
+                                            ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                                            : 'bg-purple-500/15 border-purple-400/40 text-purple-200'
+                                      }`}
+                                    >
+                                      {getWeaponSlotBadgeText(compat.slotRole, language)}
+                                    </span>
+                                    {isEquippedNow && (
+                                      <span className="px-1.5 py-0.2 rounded bg-stone-800 border border-stone-600 text-[9px] font-bold text-stone-300">
+                                        {badge}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 mt-1">
+                                    <div className="w-20 h-1.5 rounded-full bg-stone-900 border border-stone-700 overflow-hidden">
+                                      <div
+                                        className={`h-full ${
+                                          breakdown.durabilityPct <= 25
+                                            ? 'bg-rose-500'
+                                            : breakdown.durabilityPct <= 50
+                                              ? 'bg-amber-400'
+                                              : 'bg-emerald-400'
+                                        }`}
+                                        style={{ width: `${breakdown.durabilityPct}%` }}
+                                      />
+                                    </div>
+                                    <span className="text-[10px] font-mono text-stone-300">
+                                      {tr(language, 'Bền', 'DUR')} {weapon.currentDurability ?? weapon.maxDurability ?? 60}/
+                                      {weapon.maxDurability ?? 60} ({breakdown.durabilityPct}%)
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openInspectItem(def?.id ?? weapon.itemDefId ?? weapon.id, weapon)}
+                                  className="p-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-amber-200"
+                                  title={tr(language, 'Xem chi tiết', 'Inspect')}
+                                >
+                                  <Info className="w-3.5 h-3.5" />
+                                </button>
+                                {isEquippedNow ? (
+                                  <span className="px-2.5 py-1.5 rounded-lg bg-stone-900 border border-stone-700 text-[10px] font-bold text-stone-400">
+                                    {tr(language, 'Đang cầm', 'Equipped')}
+                                  </span>
+                                ) : isConfirming ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        sellWeaponFromInventory(weapon.id);
+                                        setConfirmSellWeaponId(null);
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 border border-rose-300 text-white text-[10px] font-extrabold active:scale-95"
+                                    >
+                                      {tr(language, 'Xác nhận', 'Confirm')} +<CurrencyBadge amount={breakdown.price} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmSellWeaponId(null)}
+                                      className="px-2 py-1.5 rounded-lg bg-stone-800 border border-stone-600 text-stone-300 text-[10px] font-bold"
+                                    >
+                                      {tr(language, 'Hủy', 'No')}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (needsConfirm) {
+                                        setConfirmSellWeaponId(weapon.id);
+                                      } else {
+                                        sellWeaponFromInventory(weapon.id);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-500/35 border border-emerald-400/75 text-emerald-100 text-[11px] font-bold inline-flex items-center gap-1.5 active:scale-95 transition"
+                                  >
+                                    <span>{tr(language, 'Bán', 'Sell')}</span>
+                                    <CurrencyBadge amount={breakdown.price} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                <>
                 {/* Compact Icon-First Grid (zero inline paragraphs; click to select or inspect details) */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                   {shopItems.map((item) => {
@@ -393,8 +601,31 @@ export function ForgeModal() {
                           <div className="text-xs font-bold text-amber-100 truncate">
                             {language === 'en' ? selItem.name.en : selItem.name.vi}
                           </div>
-                          <div className="flex items-center gap-1.5 text-[10px] font-mono text-stone-400">
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono text-stone-400 flex-wrap">
                             <span className="uppercase">{selItem.rarity}</span>
+                            {selItem.itemType === 'WEAPON' && selItem.weaponClass && (() => {
+                              const compat = getWeaponCompatibilityInfo(selItem.weaponClass, characters, selectedCharacterId);
+                              return (
+                                <>
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded font-sans font-extrabold border ${
+                                      compat.slotRole === 'PRIMARY'
+                                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                        : compat.slotRole === 'SECONDARY'
+                                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                                          : 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                                    }`}
+                                  >
+                                    {getWeaponSlotBadgeText(compat.slotRole, language)}
+                                  </span>
+                                  {compat.compatibleClasses.length > 0 && (
+                                    <span className="font-sans text-[9px] text-stone-300">
+                                      ({compat.compatibleClasses.map((c) => (language === 'en' ? c.name.en : c.name.vi)).join(', ')})
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                             {selItem.stats.damageBonus ? <span className="text-amber-300">+{selItem.stats.damageBonus} ATK</span> : null}
                             {selItem.stats.healFlat ? <span className="text-emerald-300">+{selItem.stats.healFlat} HP</span> : selItem.stats.healPct ? <span className="text-emerald-300">+{Math.round(selItem.stats.healPct * 100)}% HP</span> : null}
                           </div>
@@ -503,6 +734,8 @@ export function ForgeModal() {
                     </div>
                   );
                 })()}
+                </>
+                )}
               </div>
             )}
 

@@ -1,6 +1,7 @@
 import { GameMode, PerkId, TacticalItemKind, WeaponArtKind, WeaponData } from '../types/game';
 import { getLiveGameConfig } from './gameConfig';
 import { getLocalizedWeaponBaseName, Language } from '../i18n/translations';
+import { resolveItemDefForWeapon } from '../store/useItemAssetStore';
 
 export interface PerkDefinition {
   id: PerkId;
@@ -196,8 +197,39 @@ export const TACTICAL_ITEM_META: Record<
   },
 };
 
+function humanizeWeaponSlug(raw: string): string {
+  const cleaned = raw
+    .replace(/-\d{8,}(?:-\d+)?$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  if (!cleaned) return raw;
+  return cleaned.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 export function getWeaponDisplayName(w: WeaponData, lang: Language = 'vi'): string {
-  const base = getLocalizedWeaponBaseName(w.id || w.name, lang);
   const lv = w.upgradeLevel ?? 0;
+  if (w.isUnarmed) {
+    return lang === 'en' ? 'Bare Hands' : 'Tay Không';
+  }
+  // 1. Live data-driven item_assets catalog (supports strict bilingual vi/en for all weapons)
+  const itemDef = resolveItemDefForWeapon(w);
+  let base = '';
+  if (itemDef) {
+    base = (lang === 'en' ? itemDef.name.en : itemDef.name.vi) || itemDef.name.vi || itemDef.name.en;
+  }
+  // 2. Legacy static weapon dictionary
+  if (!base) {
+    const lookupKey = w.itemDefId || w.id || w.name || '';
+    const legacy = getLocalizedWeaponBaseName(lookupKey, lang);
+    if (legacy && legacy !== lookupKey) {
+      base = legacy;
+    }
+  }
+  // 3. Clean display name fallback (never expose raw timestamped instance IDs like iron-fang-dagger-179786...)
+  if (!base) {
+    const rawName = (w.name || '').trim();
+    const looksLikeInstanceId = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d{8,}/i.test(rawName) || rawName === w.id;
+    base = rawName && !looksLikeInstanceId ? rawName : humanizeWeaponSlug(w.itemDefId || w.id || rawName);
+  }
   return lv > 0 ? `${base} +${lv}` : base;
 }

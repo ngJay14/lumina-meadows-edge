@@ -123,10 +123,10 @@ export function computeScaledEnemyStats(
   const level = Math.max(1, Math.round(totalPlayerLevel || 1));
   const lvDelta = Math.max(0, level - 1);
 
-  const hpLevelMult = 1 + lvDelta * 0.14;
+  const hpLevelMult = 1 + lvDelta * 0.18;
   const atkLevelMult =
-    1 + Math.min(lvDelta, 15) * 0.08 + Math.max(0, lvDelta - 15) * 0.035;
-  const defBonus = Math.min(8, Math.floor(lvDelta / 4));
+    1 + Math.min(lvDelta, 15) * 0.11 + Math.max(0, lvDelta - 15) * 0.05;
+  const defBonus = Math.min(14, Math.floor(lvDelta / 3));
   const expLevelMult = 1 + lvDelta * 0.1;
 
   return {

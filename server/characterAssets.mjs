@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   sanitizeCharacterDefinition,
+  sanitizeCharacterGender,
   sanitizeCharacterSkin,
 } from '../shared/characterTypes.mjs';
 import { inspectGlbBuffer } from './glbInspector.mjs';
@@ -824,6 +825,260 @@ export const BUILTIN_CHARACTERS = [
     unlockConfig: { mode: 'FREE', currencyId: 'currency_lumina_shard', priceAmount: 0, exchangeCosts: [], exchangeLocations: ['LOCKER'] },
     isBuiltin: true,
   },
+  {
+    id: 'char_ranger',
+    slug: 'ranger',
+    archetype: 'RANGER',
+    isEnabled: true,
+    sortOrder: 4,
+    name: { vi: 'Cung Thủ Thảo Nguyên', en: 'Meadow Ranger' },
+    title: { vi: 'Xạ Thủ Truy Phong', en: 'Windrunner Marksman' },
+    description: {
+      vi: 'Xạ thủ tầm xa cơ động, sử dụng Cung làm vũ khí chính [LMB] và Nỏ Tay / Dao Găm làm vũ khí phụ [RMB], áp đảo bằng mưa tên và liên xạ tinh quang.',
+      en: 'Agile ranged marksman wielding Bows [LMB] and Hand Crossbows or Daggers [RMB], dominating with arrow rains and starlight volleys.',
+    },
+    lore: {
+      vi: 'Những người canh gác đỉnh đồi gió phía bắc Thảo Nguyên, đôi mắt họ có thể phát hiện dấu chân ma thú từ cách hàng trăm bước và bắn hạ mục tiêu giữa cơn gió lớn.',
+      en: 'Watchers of the northern windy ridges, capable of reading monster tracks from afar and threading arrows through howling gales.',
+    },
+    defaultSkinId: 'skin_ranger_default',
+    defaultGender: 'FEMALE',
+    weaponConfig: {
+      allowedPrimaryWeapons: ['BOW'],
+      allowedSecondaryWeapons: ['CROSSBOW', 'DAGGER'],
+      defaultPrimaryWeaponId: 'hunters-shortbow',
+      defaultSecondaryWeaponId: 'scout-hand-crossbow',
+    },
+    baseStats: {
+      maxHp: 100,
+      baseAtk: 18,
+      baseDef: 5,
+      moveSpeed: 7.6,
+      critRate: 0.2,
+      critMult: 1.65,
+      maxStamina: 110,
+      staminaRegenPerSec: 25,
+      dodgeCost: 22,
+      baseInventorySlots: 16,
+    },
+    skills: [
+      {
+        slot: 1,
+        id: 'csk_ranger_1',
+        slug: 'piercing_arrow',
+        name: { vi: 'Mũi Tên Xuyên Phá', en: 'Piercing Arrow' },
+        description: {
+          vi: 'Kéo căng dây cung phóng 3 mũi tên xuyên phá tầm xa với sát thương chí mạng cao.',
+          en: 'Draw deep and fire 3 high-velocity piercing arrows downrange.',
+        },
+        clip: 'Skill_1',
+        staminaCost: 20,
+        cooldownSec: 3.8,
+        castTimeSec: 0.58,
+        dashDistance: 0,
+        vfxColorHex: '#4ade80',
+        vfxPreset: 'PIERCING_ARROW',
+        statusEffect: null,
+        damageZones: [
+          {
+            nodeName: 'DMG_ZONE_Skill1',
+            shape: 'PROJECTILE',
+            radius: 0.6,
+            innerRadius: 0,
+            width: 1.0,
+            length: 16.0,
+            angleDeg: 18,
+            projectileCount: 3,
+            projectileSpeed: 24.0,
+            offsetX: 0,
+            offsetY: 0.95,
+            offsetZ: 0.75,
+            hitTimeSec: 0.26,
+            damageMult: 1.35,
+            knockback: 2.2,
+          },
+        ],
+      },
+      {
+        slot: 2,
+        id: 'csk_ranger_2',
+        slug: 'arrow_rain',
+        name: { vi: 'Mưa Tên Thảo Nguyên', en: 'Arrow Rain' },
+        description: {
+          vi: 'Bắn vồng lên trời tạo cơn mưa tên diện rộng gây sát thương và để lại vùng làm chậm 45% trong 4 giây.',
+          en: 'Loose a skyward volley raining arrows onto the ground, dealing burst damage and leaving a 4s 45% Slow Field.',
+        },
+        clip: 'Skill_2',
+        staminaCost: 28,
+        cooldownSec: 6.5,
+        castTimeSec: 0.72,
+        dashDistance: 0,
+        vfxColorHex: '#22c55e',
+        vfxPreset: 'ARROW_RAIN',
+        statusEffect: null,
+        effects: [
+          {
+            id: 'eff_ranger_2_burst',
+            effectType: 'INSTANT_DAMAGE',
+            targetTeam: 'ENEMY',
+            shape: 'CIRCLE',
+            radius: 4.2,
+            offsetZ: 5.0,
+            delaySec: 0.42,
+            durationSec: 0,
+            damageMult: 1.75,
+            knockback: 2.0,
+            vfxColorHex: '#22c55e',
+            vfxStyle: 'SHOCKWAVE',
+          },
+          {
+            id: 'eff_ranger_2_slow',
+            effectType: 'SLOW_ZONE',
+            targetTeam: 'ENEMY',
+            shape: 'CIRCLE',
+            radius: 4.4,
+            offsetZ: 5.0,
+            delaySec: 0.45,
+            durationSec: 4.0,
+            tickIntervalSec: 0.8,
+            slowPct: 0.45,
+            damageMult: 0.35,
+            statusDurationSec: 1.5,
+            vfxColorHex: '#4ade80',
+            vfxStyle: 'POISON_CLOUD',
+          },
+        ],
+        damageZones: [
+          {
+            nodeName: 'DMG_ZONE_Skill2',
+            shape: 'CIRCLE',
+            radius: 4.2,
+            innerRadius: 0,
+            width: 4.2,
+            length: 4.2,
+            angleDeg: 360,
+            offsetX: 0,
+            offsetY: 0.35,
+            offsetZ: 5.0,
+            hitTimeSec: 0.42,
+            damageMult: 1.75,
+            knockback: 2.0,
+            projectileCount: 1,
+            projectileSpeed: 20,
+          },
+        ],
+      },
+      {
+        slot: 3,
+        id: 'csk_ranger_3',
+        slug: 'evasive_leap',
+        name: { vi: 'Bước Nhảy Rút Lui', en: 'Evasive Leap' },
+        description: {
+          vi: 'Nhảy lùi linh hoạt né đòn, đẩy lùi kẻ địch phía trước và tăng tốc chạy + tốc hồi thể lực trong 4 giây.',
+          en: 'Vault backward to escape danger, pushing back nearby foes and boosting speed & stamina regen for 4s.',
+        },
+        clip: 'Skill_3',
+        staminaCost: 22,
+        cooldownSec: 5.5,
+        castTimeSec: 0.52,
+        dashDistance: -4.0,
+        vfxColorHex: '#38bdf8',
+        vfxPreset: 'WIND_VAULT',
+        statusEffect: { type: 'SPEED_STEALTH', healPct: 0, speedMult: 1.3, atkMult: 1.1, durationSec: 4.0 },
+        effects: [
+          {
+            id: 'eff_ranger_3_push',
+            effectType: 'INSTANT_DAMAGE',
+            targetTeam: 'ENEMY',
+            shape: 'CONE',
+            radius: 4.5,
+            angleDeg: 70,
+            offsetZ: 0.8,
+            delaySec: 0.22,
+            durationSec: 0,
+            damageMult: 1.25,
+            knockback: 4.2,
+            vfxColorHex: '#38bdf8',
+            vfxStyle: 'SHOCKWAVE',
+          },
+          {
+            id: 'eff_ranger_3_buff',
+            effectType: 'BUFF_ZONE',
+            targetTeam: 'SELF',
+            shape: 'SELF_BUFF',
+            radius: 2.5,
+            delaySec: 0.1,
+            durationSec: 0,
+            followCaster: true,
+            buffStats: ['SPEED', 'STAMINA_REGEN'],
+            speedMult: 1.3,
+            staminaRegenMult: 1.6,
+            statusDurationSec: 4.0,
+            vfxColorHex: '#4ade80',
+            vfxStyle: 'BUFF_BANNER',
+          },
+        ],
+        damageZones: [
+          {
+            nodeName: 'DMG_ZONE_Skill3',
+            shape: 'CONE',
+            radius: 4.5,
+            innerRadius: 0,
+            angleDeg: 70,
+            width: 2.8,
+            length: 4.5,
+            offsetX: 0,
+            offsetY: 0.8,
+            offsetZ: 0.8,
+            hitTimeSec: 0.22,
+            damageMult: 1.25,
+            knockback: 4.2,
+            projectileCount: 1,
+            projectileSpeed: 20,
+          },
+        ],
+      },
+      {
+        slot: 4,
+        id: 'csk_ranger_4',
+        slug: 'starlight_barrage',
+        name: { vi: 'Liên Xạ Ánh Sao', en: 'Starlight Barrage' },
+        description: {
+          vi: 'Phóng loạt 7 mũi tên ánh sao hình quạt rộng xuyên phá toàn bộ kẻ địch phía trước.',
+          en: 'Unleash a sweeping 7-arrow starlight fan tearing through every enemy ahead.',
+        },
+        clip: 'Skill_4',
+        staminaCost: 34,
+        cooldownSec: 9.0,
+        castTimeSec: 0.8,
+        dashDistance: 0,
+        vfxColorHex: '#c084fc',
+        vfxPreset: 'STARLIGHT_BARRAGE',
+        statusEffect: null,
+        damageZones: [
+          {
+            nodeName: 'DMG_ZONE_Skill4',
+            shape: 'PROJECTILE',
+            radius: 0.7,
+            innerRadius: 0,
+            width: 1.2,
+            length: 18.0,
+            angleDeg: 48,
+            projectileCount: 7,
+            projectileSpeed: 25.0,
+            offsetX: 0,
+            offsetY: 0.95,
+            offsetZ: 0.75,
+            hitTimeSec: 0.34,
+            damageMult: 1.55,
+            knockback: 2.6,
+          },
+        ],
+      },
+    ],
+    unlockConfig: { mode: 'FREE', currencyId: 'currency_lumina_shard', priceAmount: 0, exchangeCosts: [], exchangeLocations: ['LOCKER'] },
+    isBuiltin: true,
+  },
 ];
 
 export const BUILTIN_CHARACTER_SKINS = [
@@ -850,7 +1105,20 @@ export const BUILTIN_CHARACTER_SKINS = [
     },
     origin: { vi: 'Trang phục khởi đầu của Kiếm Sĩ Rừng.', en: 'Starter outfit of the Forest Warden.' },
     defaultModelPath: '/models/characters/char_swordsman_default.glb',
+    femaleDefaultModelPath: '/models/characters/char_swordsman_default_female.glb',
     ambientVfx: { preset: 'NONE', color: '#38bdf8', intensity: 1.0, speed: 1.0, radius: 1.0 },
+    skinVfx: {
+      auraPreset: 'EMERALD_BLOOM',
+      primaryColor: '#34d399',
+      secondaryColor: '#fef08a',
+      intensity: 0.85,
+      speed: 1.0,
+      radius: 0.95,
+      trailEnabled: true,
+      trailColor: '#34d399',
+      weaponGlowHex: '',
+      skillTintHex: '',
+    },
     acquisition: {
       mode: 'FREE',
       currencyId: 'currency_lumina_shard',
@@ -882,7 +1150,20 @@ export const BUILTIN_CHARACTER_SKINS = [
     },
     origin: { vi: 'Bán tại Cửa Hàng hoặc đổi bằng Ma Thạch tại Bàn Rèn.', en: 'Available in Shop or via Mana Stone Exchange at the Forge.' },
     defaultModelPath: '/models/characters/char_swordsman_obsidian.glb',
+    femaleDefaultModelPath: '/models/characters/char_swordsman_obsidian_female.glb',
     ambientVfx: { preset: 'EMBER_RISE', color: '#f97316', intensity: 1.15, speed: 1.1, radius: 0.9 },
+    skinVfx: {
+      auraPreset: 'OBSIDIAN_FLAME',
+      primaryColor: '#f97316',
+      secondaryColor: '#ef4444',
+      intensity: 1.25,
+      speed: 1.15,
+      radius: 1.05,
+      trailEnabled: true,
+      trailColor: '#f97316',
+      weaponGlowHex: '#f97316',
+      skillTintHex: '#f97316',
+    },
     acquisition: {
       mode: 'SHOP_AND_EXCHANGE',
       currencyId: 'currency_lumina_shard',
@@ -915,7 +1196,20 @@ export const BUILTIN_CHARACTER_SKINS = [
     },
     origin: { vi: 'Trang phục khởi đầu của Đạo Chích Bóng Đêm.', en: 'Starter outfit of the Shadow Rogue.' },
     defaultModelPath: '/models/characters/char_rogue_default.glb',
+    femaleDefaultModelPath: '/models/characters/char_rogue_default_female.glb',
     ambientVfx: { preset: 'NONE', color: '#a855f7', intensity: 1.0, speed: 1.0, radius: 1.0 },
+    skinVfx: {
+      auraPreset: 'SHADOW_PHANTOM',
+      primaryColor: '#a855f7',
+      secondaryColor: '#4c1d95',
+      intensity: 0.9,
+      speed: 1.1,
+      radius: 0.9,
+      trailEnabled: true,
+      trailColor: '#a855f7',
+      weaponGlowHex: '',
+      skillTintHex: '',
+    },
     acquisition: {
       mode: 'FREE',
       currencyId: 'currency_lumina_shard',
@@ -947,7 +1241,20 @@ export const BUILTIN_CHARACTER_SKINS = [
     },
     origin: { vi: 'Mua bằng Quang Thạch hoặc trao đổi bằng Ma Thạch Huyết Nguyệt.', en: 'Purchase with Lumina Shards or barter with Bloodmoon Mana Stones.' },
     defaultModelPath: '/models/characters/char_rogue_bloodmoon.glb',
+    femaleDefaultModelPath: '/models/characters/char_rogue_bloodmoon_female.glb',
     ambientVfx: { preset: 'SHADOW_MIST', color: '#fb7185', intensity: 1.2, speed: 1.15, radius: 0.9 },
+    skinVfx: {
+      auraPreset: 'BLOODMOON_ECLIPSE',
+      primaryColor: '#fb7185',
+      secondaryColor: '#9f1239',
+      intensity: 1.3,
+      speed: 1.2,
+      radius: 1.05,
+      trailEnabled: true,
+      trailColor: '#fb7185',
+      weaponGlowHex: '#fb7185',
+      skillTintHex: '#fb7185',
+    },
     acquisition: {
       mode: 'SHOP_AND_EXCHANGE',
       currencyId: 'currency_lumina_shard',
@@ -980,7 +1287,20 @@ export const BUILTIN_CHARACTER_SKINS = [
     },
     origin: { vi: 'Trang phục khởi đầu của Pháp Sư Tinh Quang.', en: 'Starter outfit of the Astral Mage.' },
     defaultModelPath: '/models/characters/char_mage_default.glb',
+    femaleDefaultModelPath: '/models/characters/char_mage_default_female.glb',
     ambientVfx: { preset: 'ARCANE_ORBS', color: '#38bdf8', intensity: 0.9, speed: 1.0, radius: 0.85 },
+    skinVfx: {
+      auraPreset: 'ARCANE_RUNES',
+      primaryColor: '#38bdf8',
+      secondaryColor: '#818cf8',
+      intensity: 1.05,
+      speed: 1.0,
+      radius: 1.0,
+      trailEnabled: true,
+      trailColor: '#38bdf8',
+      weaponGlowHex: '#38bdf8',
+      skillTintHex: '',
+    },
     acquisition: {
       mode: 'FREE',
       currencyId: 'currency_lumina_shard',
@@ -1012,13 +1332,117 @@ export const BUILTIN_CHARACTER_SKINS = [
     },
     origin: { vi: 'Cửa Hàng Quang Thạch hoặc Quầy Trao Đổi Tinh Hoa.', en: 'Lumina Shard Shop or Essence Exchange Counter.' },
     defaultModelPath: '/models/characters/char_mage_ashfall.glb',
+    femaleDefaultModelPath: '/models/characters/char_mage_ashfall_female.glb',
     ambientVfx: { preset: 'GOLDEN_SPARKLE', color: '#f59e0b', intensity: 1.25, speed: 1.15, radius: 0.95 },
+    skinVfx: {
+      auraPreset: 'ASHFALL_PHOENIX',
+      primaryColor: '#f59e0b',
+      secondaryColor: '#fb7185',
+      intensity: 1.35,
+      speed: 1.15,
+      radius: 1.1,
+      trailEnabled: true,
+      trailColor: '#f59e0b',
+      weaponGlowHex: '#f59e0b',
+      skillTintHex: '#f59e0b',
+    },
     acquisition: {
       mode: 'SHOP_AND_EXCHANGE',
       currencyId: 'currency_lumina_shard',
       priceAmount: 280,
       exchangeCosts: [{ itemId: 'mana_stone_void', qty: 3 }],
       exchangeLocations: ['SHOP', 'EXCHANGE', 'FORGE', 'LOCKER'],
+    },
+    isBuiltin: true,
+  },
+  // Ranger skins
+  {
+    id: 'skin_ranger_default',
+    slug: 'ranger_meadow_default',
+    characterId: 'char_ranger',
+    rarity: 'COMMON',
+    isDefault: true,
+    isEnabled: true,
+    name: { vi: 'Cung Thủ Thảo Nguyên', en: 'Meadow Ranger' },
+    description: {
+      vi: 'Mũ thợ săn xanh lá cắm lông vàng, ống tên da đeo lưng và áo choàng gọn nhẹ.',
+      en: 'Forest-green plumed hunter cap, leather quiver, and nimble meadow cape.',
+    },
+    lore: {
+      vi: 'Trang phục tuần tra kinh điển của đội trinh sát Rìa Thảo Nguyên, hòa lẫn hoàn hảo vào sắc xanh rừng sồi.',
+      en: 'Classic scout attire of Meadow’s Edge, blending effortlessly into the emerald oakwood canopy.',
+    },
+    flavorQuote: {
+      vi: '“Gió thổi hướng nào, mũi tên của ta sẽ đi trước gió một bước.”',
+      en: '“Wherever the wind turns, my arrow arrives a heartbeat sooner.”',
+    },
+    origin: { vi: 'Trang phục khởi đầu của Cung Thủ Thảo Nguyên.', en: 'Starter outfit of the Meadow Ranger.' },
+    defaultModelPath: '/models/characters/char_ranger_default.glb',
+    femaleDefaultModelPath: '/models/characters/char_ranger_default_female.glb',
+    ambientVfx: { preset: 'WIND_SWIRL', color: '#4ade80', intensity: 0.9, speed: 1.05, radius: 0.9 },
+    skinVfx: {
+      auraPreset: 'EMERALD_BLOOM',
+      primaryColor: '#4ade80',
+      secondaryColor: '#facc15',
+      intensity: 0.95,
+      speed: 1.05,
+      radius: 0.95,
+      trailEnabled: true,
+      trailColor: '#4ade80',
+      weaponGlowHex: '',
+      skillTintHex: '',
+    },
+    acquisition: {
+      mode: 'FREE',
+      currencyId: 'currency_lumina_shard',
+      priceAmount: 0,
+      exchangeCosts: [],
+      exchangeLocations: ['LOCKER'],
+    },
+    isBuiltin: true,
+  },
+  {
+    id: 'skin_ranger_starlight',
+    slug: 'ranger_starlight_marksman',
+    characterId: 'char_ranger',
+    rarity: 'EPIC',
+    isDefault: false,
+    isEnabled: true,
+    name: { vi: 'Xạ Thủ Tinh Quang', en: 'Starlight Marksman' },
+    description: {
+      vi: 'Vương miện bạc bán nguyệt, áo choàng chàm ánh sao và hào quang Chòm Sao Tinh Quang rực rỡ.',
+      en: 'Silver crescent circlet, starry indigo cloak, and orbiting Starlight Constellation aura.',
+    },
+    lore: {
+      vi: 'Khoác lên tinh phục của các xạ thủ ngắm sao cổ đại, mỗi phát bắn đều để lại vệt bụi sao ngân hà.',
+      en: 'Garb of the ancient celestial archers—every loosed arrow leaves a glittering trail of stardust.',
+    },
+    flavorQuote: {
+      vi: '“Đêm càng sâu, ánh sao trên đầu mũi tên càng rực sáng.”',
+      en: '“The deeper the night, the brighter the star at the arrowhead.”',
+    },
+    origin: { vi: 'Cửa Hàng Quang Thạch hoặc Quầy Trao Đổi Tinh Hoa.', en: 'Lumina Shard Shop or Essence Exchange Counter.' },
+    defaultModelPath: '/models/characters/char_ranger_starlight.glb',
+    femaleDefaultModelPath: '/models/characters/char_ranger_starlight_female.glb',
+    ambientVfx: { preset: 'ARCANE_ORBS', color: '#c084fc', intensity: 1.2, speed: 1.15, radius: 1.0 },
+    skinVfx: {
+      auraPreset: 'STARLIGHT_CONSTELLATION',
+      primaryColor: '#c084fc',
+      secondaryColor: '#38bdf8',
+      intensity: 1.3,
+      speed: 1.15,
+      radius: 1.08,
+      trailEnabled: true,
+      trailColor: '#c084fc',
+      weaponGlowHex: '#c084fc',
+      skillTintHex: '#c084fc',
+    },
+    acquisition: {
+      mode: 'SHOP_AND_EXCHANGE',
+      currencyId: 'currency_lumina_shard',
+      priceAmount: 240,
+      exchangeCosts: [{ itemId: 'mana_stone_frost', qty: 3 }],
+      exchangeLocations: ['SHOP', 'EXCHANGE', 'LOCKER'],
     },
     isBuiltin: true,
   },
@@ -1038,6 +1462,8 @@ function rowToCharacter(row) {
     iconBlobSha256: row.icon_blob_sha256,
     iconUrl: blobUrl(row.icon_blob_sha256),
     defaultSkinId: row.default_skin_id,
+    defaultGender: row.default_gender,
+    weaponConfig: row.weapon_config_json,
     baseStats: row.base_stats_json,
     skills: row.skills_json,
     unlockConfig: row.unlock_config_json,
@@ -1063,10 +1489,16 @@ function rowToSkin(row) {
     modelBlobSha256: row.model_blob_sha256,
     defaultModelPath: row.default_model_path,
     modelUrl: row.model_blob_sha256 ? blobUrl(row.model_blob_sha256) : row.default_model_path,
+    femaleModelBlobSha256: row.female_model_blob_sha256,
+    femaleDefaultModelPath: row.female_default_model_path,
+    femaleModelUrl: row.female_model_blob_sha256
+      ? blobUrl(row.female_model_blob_sha256)
+      : row.female_default_model_path,
     modelMeta: row.model_meta_json,
     transform: row.transform_json,
     animationBindings: row.animation_bindings_json,
     ambientVfx: row.ambient_vfx_json,
+    skinVfx: row.skin_vfx_json,
     acquisition: row.acquisition_json,
     isBuiltin: row.is_builtin,
   });
@@ -1080,8 +1512,8 @@ export async function seedDefaultCharactersAndSkins(pool) {
       `INSERT INTO character_definitions (
         id, slug, archetype, is_enabled, sort_order,
         name_json, title_json, description_json, lore_json,
-        default_skin_id, base_stats_json, skills_json, unlock_config_json, is_builtin
-      ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11::jsonb,$12::jsonb,$13::jsonb,TRUE)
+        default_skin_id, default_gender, weapon_config_json, base_stats_json, skills_json, unlock_config_json, is_builtin
+      ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,TRUE)
       ON CONFLICT (id) DO NOTHING`,
       [
         ch.id,
@@ -1094,22 +1526,63 @@ export async function seedDefaultCharactersAndSkins(pool) {
         JSON.stringify(ch.description),
         JSON.stringify(ch.lore),
         ch.defaultSkinId,
+        ch.defaultGender,
+        JSON.stringify(ch.weaponConfig),
         JSON.stringify(ch.baseStats),
         JSON.stringify(ch.skills),
         JSON.stringify(ch.unlockConfig),
       ]
     );
-    // One-time safe upgrade for legacy builtin character rows that don't yet have multi-effect `effects`
-    const existingRes = await pool.query(`SELECT skills_json FROM character_definitions WHERE id = $1`, [ch.id]);
-    const existingSkills = existingRes.rows[0]?.skills_json;
-    const hasCustomEffects =
-      Array.isArray(existingSkills) &&
-      existingSkills.some((sk) => Array.isArray(sk?.effects) && sk.effects.length > 0);
-    if (existingRes.rows.length > 0 && !hasCustomEffects) {
-      await pool.query(
-        `UPDATE character_definitions SET skills_json = $2::jsonb, updated_at = NOW() WHERE id = $1`,
-        [ch.id, JSON.stringify(ch.skills)]
-      );
+    // Safe upgrade for legacy builtin character rows missing weapon_config_json, default_gender or multi-effect skills
+    const existingRes = await pool.query(`SELECT skills_json, weapon_config_json, default_gender FROM character_definitions WHERE id = $1`, [ch.id]);
+    const existingRow = existingRes.rows[0];
+    if (existingRow) {
+      if (ch.defaultGender === 'FEMALE' && (!existingRow.default_gender || existingRow.default_gender === 'MALE')) {
+        await pool.query(
+          `UPDATE character_definitions SET default_gender = $2, updated_at = NOW() WHERE id = $1`,
+          [ch.id, ch.defaultGender]
+        );
+      }
+      const existingSkills = existingRow.skills_json;
+      const hasCustomEffects =
+        Array.isArray(existingSkills) &&
+        existingSkills.some((sk) => Array.isArray(sk?.effects) && sk.effects.length > 0);
+      if (!hasCustomEffects) {
+        await pool.query(
+          `UPDATE character_definitions SET skills_json = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+          [ch.id, JSON.stringify(ch.skills)]
+        );
+      } else if (ch.id === 'char_ranger' && Array.isArray(existingSkills)) {
+        // Safely migrate legacy borrowed Ranger presets to exclusive Ranger VFX presets
+        const LEGACY_RANGER_UPGRADE = {
+          piercing_arrow: { from: 'ARCANE_BOLT', to: 'PIERCING_ARROW' },
+          arrow_rain: { from: 'FROST_TEMPEST', to: 'ARROW_RAIN' },
+          evasive_leap: { from: 'CRESCENT_WAVE', to: 'WIND_VAULT' },
+          starlight_barrage: { from: 'SHURIKEN_FAN', to: 'STARLIGHT_BARRAGE' },
+        };
+        let migrated = false;
+        const nextSkills = existingSkills.map((sk) => {
+          const rule = LEGACY_RANGER_UPGRADE[sk?.slug];
+          if (rule && (!sk.vfxPreset || sk.vfxPreset === rule.from || sk.vfxPreset === 'AUTO')) {
+            migrated = true;
+            return { ...sk, vfxPreset: rule.to };
+          }
+          return sk;
+        });
+        if (migrated) {
+          await pool.query(
+            `UPDATE character_definitions SET skills_json = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+            [ch.id, JSON.stringify(nextSkills)]
+          );
+        }
+      }
+      const existingWc = existingRow.weapon_config_json;
+      if (!existingWc || !Array.isArray(existingWc.allowedPrimaryWeapons) || existingWc.allowedPrimaryWeapons.length === 0) {
+        await pool.query(
+          `UPDATE character_definitions SET weapon_config_json = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+          [ch.id, JSON.stringify(ch.weaponConfig)]
+        );
+      }
     }
   }
 
@@ -1120,9 +1593,9 @@ export async function seedDefaultCharactersAndSkins(pool) {
       `INSERT INTO character_skins (
         id, slug, character_id, rarity, is_default, is_enabled,
         name_json, description_json, lore_json, flavor_quote_json, origin_json,
-        default_model_path, model_meta_json, transform_json, animation_bindings_json,
-        ambient_vfx_json, acquisition_json, is_builtin
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb,$17::jsonb,TRUE)
+        default_model_path, female_default_model_path, model_meta_json, transform_json, animation_bindings_json,
+        ambient_vfx_json, skin_vfx_json, acquisition_json, is_builtin
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14::jsonb,$15::jsonb,$16::jsonb,$17::jsonb,$18::jsonb,$19::jsonb,TRUE)
       ON CONFLICT (id) DO NOTHING`,
       [
         sk.id,
@@ -1137,13 +1610,30 @@ export async function seedDefaultCharactersAndSkins(pool) {
         JSON.stringify(sk.flavorQuote),
         JSON.stringify(sk.origin),
         sk.defaultModelPath,
+        sk.femaleDefaultModelPath,
         JSON.stringify(sk.modelMeta),
         JSON.stringify(sk.transform),
         JSON.stringify(sk.animationBindings),
         JSON.stringify(sk.ambientVfx),
+        JSON.stringify(sk.skinVfx),
         JSON.stringify(sk.acquisition),
       ]
     );
+    // Safe one-time upgrade for legacy builtin skins without skin_vfx_json or female_default_model_path
+    const existingSk = await pool.query(`SELECT skin_vfx_json, female_default_model_path FROM character_skins WHERE id = $1`, [sk.id]);
+    const curVfx = existingSk.rows[0]?.skin_vfx_json;
+    if (existingSk.rows.length > 0 && (!curVfx || !curVfx.auraPreset)) {
+      await pool.query(
+        `UPDATE character_skins SET skin_vfx_json = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+        [sk.id, JSON.stringify(sk.skinVfx)]
+      );
+    }
+    if (existingSk.rows.length > 0 && !existingSk.rows[0]?.female_default_model_path && sk.femaleDefaultModelPath) {
+      await pool.query(
+        `UPDATE character_skins SET female_default_model_path = $2, updated_at = NOW() WHERE id = $1`,
+        [sk.id, sk.femaleDefaultModelPath]
+      );
+    }
   }
 }
 
@@ -1178,8 +1668,8 @@ export async function upsertCharacterDefinition(pool, raw) {
     `INSERT INTO character_definitions (
       id, slug, archetype, is_enabled, sort_order,
       name_json, title_json, description_json, lore_json,
-      icon_blob_sha256, default_skin_id, base_stats_json, skills_json, unlock_config_json, is_builtin, updated_at
-    ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15,NOW())
+      icon_blob_sha256, default_skin_id, weapon_config_json, base_stats_json, skills_json, unlock_config_json, is_builtin, updated_at
+    ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,$16,NOW())
     ON CONFLICT (id) DO UPDATE SET
       slug = EXCLUDED.slug,
       archetype = EXCLUDED.archetype,
@@ -1191,6 +1681,7 @@ export async function upsertCharacterDefinition(pool, raw) {
       lore_json = EXCLUDED.lore_json,
       icon_blob_sha256 = COALESCE(EXCLUDED.icon_blob_sha256, character_definitions.icon_blob_sha256),
       default_skin_id = EXCLUDED.default_skin_id,
+      weapon_config_json = EXCLUDED.weapon_config_json,
       base_stats_json = EXCLUDED.base_stats_json,
       skills_json = EXCLUDED.skills_json,
       unlock_config_json = EXCLUDED.unlock_config_json,
@@ -1208,6 +1699,7 @@ export async function upsertCharacterDefinition(pool, raw) {
       JSON.stringify(ch.lore),
       ch.iconBlobSha256,
       ch.defaultSkinId,
+      JSON.stringify(ch.weaponConfig),
       JSON.stringify(ch.baseStats),
       JSON.stringify(ch.skills),
       JSON.stringify(ch.unlockConfig),
@@ -1252,8 +1744,8 @@ export async function upsertCharacterSkin(pool, raw) {
       id, slug, character_id, rarity, is_default, is_enabled,
       name_json, description_json, lore_json, flavor_quote_json, origin_json,
       icon_blob_sha256, model_blob_sha256, default_model_path, model_meta_json,
-      transform_json, animation_bindings_json, ambient_vfx_json, acquisition_json, is_builtin, updated_at
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15::jsonb,$16::jsonb,$17::jsonb,$18::jsonb,$19::jsonb,$20,NOW())
+      transform_json, animation_bindings_json, ambient_vfx_json, skin_vfx_json, acquisition_json, is_builtin, updated_at
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15::jsonb,$16::jsonb,$17::jsonb,$18::jsonb,$19::jsonb,$20::jsonb,$21,NOW())
     ON CONFLICT (id) DO UPDATE SET
       slug = EXCLUDED.slug,
       character_id = EXCLUDED.character_id,
@@ -1272,6 +1764,7 @@ export async function upsertCharacterSkin(pool, raw) {
       transform_json = EXCLUDED.transform_json,
       animation_bindings_json = EXCLUDED.animation_bindings_json,
       ambient_vfx_json = EXCLUDED.ambient_vfx_json,
+      skin_vfx_json = EXCLUDED.skin_vfx_json,
       acquisition_json = EXCLUDED.acquisition_json,
       updated_at = NOW()
     RETURNING *`,
@@ -1294,6 +1787,7 @@ export async function upsertCharacterSkin(pool, raw) {
       JSON.stringify(sk.transform),
       JSON.stringify(sk.animationBindings),
       JSON.stringify(sk.ambientVfx),
+      JSON.stringify(sk.skinVfx),
       JSON.stringify(sk.acquisition),
       sk.isBuiltin,
     ]
@@ -1346,16 +1840,23 @@ export async function getPlayerCharacterProfile(pool, playerId) {
       char_swordsman: 'skin_swordsman_default',
       char_rogue: 'skin_rogue_default',
       char_mage: 'skin_mage_default',
+      char_ranger: 'skin_ranger_default',
     },
-    unlockedCharacterIds: ['char_swordsman', 'char_rogue', 'char_mage'],
-    unlockedSkinIds: ['skin_swordsman_default', 'skin_rogue_default', 'skin_mage_default'],
+    selectedGenders: {
+      char_swordsman: 'MALE',
+      char_rogue: 'MALE',
+      char_mage: 'MALE',
+      char_ranger: 'FEMALE',
+    },
+    unlockedCharacterIds: ['char_swordsman', 'char_rogue', 'char_mage', 'char_ranger'],
+    unlockedSkinIds: ['skin_swordsman_default', 'skin_rogue_default', 'skin_mage_default', 'skin_ranger_default'],
   };
   if (!pool || !playerId) return fallback;
 
   const [pRes, uRes, freeChars, freeSkins] = await Promise.all([
-    pool.query(`SELECT selected_character_id, selected_skins_json FROM players WHERE profile_id = $1`, [String(playerId)]),
+    pool.query(`SELECT selected_character_id, selected_skins_json, selected_genders_json FROM players WHERE profile_id = $1`, [String(playerId)]),
     pool.query(`SELECT unlock_type, ref_id FROM player_character_unlocks WHERE player_id = $1`, [String(playerId)]),
-    pool.query(`SELECT id FROM character_definitions WHERE is_enabled = TRUE AND COALESCE(unlock_config_json->>'mode','FREE') = 'FREE'`),
+    pool.query(`SELECT id, default_gender FROM character_definitions WHERE is_enabled = TRUE AND COALESCE(unlock_config_json->>'mode','FREE') = 'FREE'`),
     pool.query(`SELECT id, character_id, is_default FROM character_skins WHERE is_enabled = TRUE AND (is_default = TRUE OR COALESCE(acquisition_json->>'mode','FREE') = 'FREE')`),
   ]);
 
@@ -1382,9 +1883,19 @@ export async function getPlayerCharacterProfile(pool, playerId) {
     }
   }
 
+  const rawGenders = row?.selected_genders_json && typeof row.selected_genders_json === 'object' ? row.selected_genders_json : {};
+  const selectedGenders = {};
+  for (const c of freeChars.rows) {
+    selectedGenders[c.id] = sanitizeCharacterGender(rawGenders[c.id], c.default_gender || 'MALE');
+  }
+  for (const [k, v] of Object.entries(rawGenders)) {
+    if (!selectedGenders[k]) selectedGenders[k] = sanitizeCharacterGender(v, 'MALE');
+  }
+
   return {
     selectedCharacterId,
     selectedSkins,
+    selectedGenders,
     unlockedCharacterIds: [...unlockedChars],
     unlockedSkinIds: [...unlockedSkins],
   };
@@ -1439,6 +1950,20 @@ export async function selectPlayerSkin(pool, playerId, characterId, skinId) {
     [String(playerId), String(characterId), String(skinId)]
   );
   return { ok: true, characterId: String(characterId), skinId: String(skinId) };
+}
+
+export async function selectPlayerGender(pool, playerId, characterId, gender) {
+  const cleanGender = sanitizeCharacterGender(gender, 'MALE');
+  const charId = String(characterId || '').trim().slice(0, 80);
+  if (!charId) return { ok: false, status: 400, error: 'Thiếu characterId.' };
+  if (!pool || !playerId) return { ok: true, characterId: charId, gender: cleanGender };
+  await pool.query(
+    `UPDATE players
+     SET selected_genders_json = COALESCE(selected_genders_json, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+     WHERE profile_id = $1`,
+    [String(playerId), charId, cleanGender]
+  );
+  return { ok: true, characterId: charId, gender: cleanGender };
 }
 
 /**

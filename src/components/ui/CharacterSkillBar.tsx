@@ -5,6 +5,10 @@ import { getActiveCharacterDef, useCharacterStore } from '../../store/useCharact
 import { gameRefs } from '../../store/gameRefs';
 import { mobileInput } from '../../store/mobileInput';
 import { useMobileEnv } from '../../utils/mobile';
+import { useLiveKeybinds } from '../../data/gameConfig';
+import { getKeybindLabel, type KeybindActionId } from '../../../shared/keybindsConfig.mjs';
+
+const SKILL_KEYBIND_ACTIONS: KeybindActionId[] = ['skill1', 'skill2', 'skill3', 'skill4'];
 
 const SKILL_AIM_DRAG_MAX = 46;
 
@@ -21,7 +25,9 @@ export function CharacterSkillBar() {
   const gameOver = useGameStore((s) => s.gameOver);
   const isSpectating = useGameStore((s) => s.isSpectating);
   const pvpMatchEnded = useGameStore((s) => s.pvpMatchEnded);
+  const isSwimming = useGameStore((s) => s.isSwimming);
   const language = useGameStore((s) => s.language);
+  const keybinds = useLiveKeybinds();
 
   const selectedCharacterId = useCharacterStore((s) => s.selectedCharacterId);
   const characters = useCharacterStore((s) => s.characters);
@@ -268,9 +274,10 @@ export function CharacterSkillBar() {
         const cdRemSec = (cdRemMs / 1000).toFixed(1);
         const onCd = cdRemMs > 0;
         const lowStam = staminaVal < skill.staminaCost;
-        const disabled = onCd || lowStam;
+        const disabled = onCd || lowStam || isSwimming;
         const isAimingThis = aimingSlot === idx;
         const label = language === 'en' ? skill.name.en : skill.name.vi;
+        const keyLabel = getKeybindLabel(SKILL_KEYBIND_ACTIONS[idx], keybinds);
 
         return (
           <button
@@ -304,10 +311,10 @@ export function CharacterSkillBar() {
           >
             {/* Keybind badge */}
             <span
-              className="absolute -top-1.5 -left-1.5 w-4 h-4 rounded-md text-[9px] font-extrabold flex items-center justify-center text-stone-950 shadow pointer-events-none"
+              className="absolute -top-1.5 -left-1.5 min-w-4 h-4 px-1 rounded-md text-[9px] font-extrabold flex items-center justify-center text-stone-950 shadow pointer-events-none"
               style={{ backgroundColor: skill.vfxColorHex || '#f59e0b' }}
             >
-              {idx + 1}
+              {keyLabel}
             </span>
 
             {/* Stamina badge */}

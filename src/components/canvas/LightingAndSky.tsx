@@ -190,8 +190,9 @@ export function LightingAndSky() {
       const daySunColor = shrineLit ? LIT_SUN : isPvp ? DAY_SUN : _biomeSun;
       _targetSun.copy(daySunColor).lerp(NIGHT_MOON, nf);
       dirLightRef.current.color.copy(_targetSun);
-      const dayIntensity = shrineLit ? 2.5 : 1.95;
-      dirLightRef.current.intensity = THREE.MathUtils.lerp(dayIntensity, 0.21, nf);
+      const dayIntensity = (shrineLit ? 2.5 : 1.95) * (isPvp ? 1.0 : gameRefs.activeWeather.sunIntensityMult);
+      const lightningBoost = gameRefs.weatherLightningFlash * 2.4;
+      dirLightRef.current.intensity = THREE.MathUtils.lerp(dayIntensity, 0.21, nf) + lightningBoost;
     }
 
     // 4. Blend Hemisphere Light
@@ -217,15 +218,26 @@ export function LightingAndSky() {
     // (otherwise fog swallows the player themselves!) and push far out when Torch is lit.
     const baseSky = shrineLit ? LIT_SKY : isPvp ? DAY_SKY : _biomeSky;
     _targetSky.copy(baseSky).lerp(NIGHT_SKY, nf);
+    if (!isPvp && gameRefs.activeWeather.fogTintStrength > 0.01) {
+      _biomeTmp.set(gameRefs.activeWeather.fogTint || '#ffffff');
+      _targetSky.lerp(_biomeTmp, gameRefs.activeWeather.fogTintStrength * (1 - nf * 0.55));
+    }
+    if (gameRefs.weatherLightningFlash > 0.02) {
+      _biomeTmp.set('#e0f2fe');
+      _targetSky.lerp(_biomeTmp, Math.min(0.65, gameRefs.weatherLightningFlash * 0.55));
+    }
     if (bgRef.current) {
       bgRef.current.copy(_targetSky);
     }
     if (fogRef.current) {
       fogRef.current.color.copy(_targetSky);
+      const wFogMult = isPvp ? 1.0 : Math.max(0.65, gameRefs.activeWeather.fogDensityMult || 1.0);
       const nightNear = THREE.MathUtils.lerp(28.5, 35.5, torchStrength);
       const nightFar = THREE.MathUtils.lerp(42.5, 58.0, torchStrength);
-      fogRef.current.near = THREE.MathUtils.lerp(36, nightNear, nf);
-      fogRef.current.far = THREE.MathUtils.lerp(84, nightFar, nf);
+      const dayNear = Math.max(20, 36 / Math.sqrt(wFogMult));
+      const dayFar = Math.max(38, 84 / wFogMult);
+      fogRef.current.near = THREE.MathUtils.lerp(dayNear, nightNear, nf);
+      fogRef.current.far = THREE.MathUtils.lerp(dayFar, nightFar, nf);
     }
 
     // 7. Personal Vision PointLight (Three.js r155+ physical intensity):

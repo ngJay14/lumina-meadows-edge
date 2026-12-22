@@ -188,6 +188,7 @@ export function buildDefaultAudioBgmConfig() {
     contexts[ctx] = {
       enabled: true,
       playMode: 'SINGLE', // 'SINGLE' | 'SHUFFLE'
+      shuffleIntervalSec: 0, // 0 = never auto-switch (only change on game re-entry); >0 = auto-switch every N seconds
       volume: meta?.defaultVolume ?? 0.42,
       activeTrackId: presets[0]?.id || '',
       tracks: presets.map((p) => ({
@@ -282,6 +283,7 @@ export function sanitizeAudioBgmConfig(raw) {
     outContexts[ctx] = {
       enabled: inCtx.enabled !== false,
       playMode: inCtx.playMode === 'SHUFFLE' ? 'SHUFFLE' : 'SINGLE',
+      shuffleIntervalSec: Math.round(clampNum(inCtx.shuffleIntervalSec, defCtx.shuffleIntervalSec ?? 0, 0, 3600, 0)),
       volume: clampNum(inCtx.volume, defCtx.volume, 0, 1, 2),
       activeTrackId,
       tracks: finalTracks,

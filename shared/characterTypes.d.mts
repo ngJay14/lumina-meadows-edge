@@ -1,6 +1,37 @@
 export type CharacterArchetype = 'SWORDSMAN' | 'ROGUE' | 'MAGE' | 'RANGER' | 'GUARDIAN' | 'CUSTOM';
 export type DamageZoneShape = 'CIRCLE' | 'CONE' | 'BOX' | 'RING' | 'PROJECTILE' | 'SELF_BUFF';
 export type SkinRarity = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
+export type SkinVfxPreset =
+  | 'NONE'
+  | 'SOLAR_AURA'
+  | 'OBSIDIAN_FLAME'
+  | 'BLOODMOON_ECLIPSE'
+  | 'STARLIGHT_CONSTELLATION'
+  | 'SHADOW_PHANTOM'
+  | 'ARCANE_RUNES'
+  | 'ASHFALL_PHOENIX'
+  | 'FROST_CROWN'
+  | 'EMERALD_BLOOM';
+
+export interface CharacterWeaponConfig {
+  allowedPrimaryWeapons: string[];
+  allowedSecondaryWeapons: string[];
+  defaultPrimaryWeaponId: string;
+  defaultSecondaryWeaponId: string;
+}
+
+export interface CharacterSkinVfxConfig {
+  auraPreset: SkinVfxPreset;
+  primaryColor: string;
+  secondaryColor: string;
+  intensity: number;
+  speed: number;
+  radius: number;
+  trailEnabled: boolean;
+  trailColor: string;
+  weaponGlowHex: string;
+  skillTintHex: string;
+}
 export type SkinAcquisitionMode = 'FREE' | 'SHOP' | 'EXCHANGE' | 'SHOP_AND_EXCHANGE';
 export type SkinExchangeLocation = 'SHOP' | 'EXCHANGE' | 'FORGE' | 'LOCKER';
 export type CharacterSkillStatusType = 'NONE' | 'SHIELD_HEAL' | 'SPEED_STEALTH' | 'ATK_BOOST';
@@ -39,7 +70,11 @@ export type SkillVfxPreset =
   | 'ARCANE_BOLT'
   | 'ARCANE_NOVA'
   | 'FROST_TEMPEST'
-  | 'BLINK_SURGE';
+  | 'BLINK_SURGE'
+  | 'PIERCING_ARROW'
+  | 'ARROW_RAIN'
+  | 'WIND_VAULT'
+  | 'STARLIGHT_BARRAGE';
 
 export interface LocalizedText {
   vi: string;
@@ -136,6 +171,10 @@ export interface CharacterBaseStats {
   staminaRegenPerSec: number;
   dodgeCost: number;
   baseInventorySlots: number;
+  basicAttackUsesStamina: boolean;
+  basicAttackStaminaCost: number;
+  secondaryAttackUsesStamina: boolean;
+  secondaryAttackStaminaCost: number;
 }
 
 export interface SkinExchangeCost {
@@ -195,6 +234,8 @@ export interface CharacterDefinition {
   iconBlobSha256: string | null;
   iconUrl: string;
   defaultSkinId: string;
+  defaultGender: CharacterGender;
+  weaponConfig: CharacterWeaponConfig;
   baseStats: CharacterBaseStats;
   skills: CharacterSkillDefinition[];
   unlockConfig: SkinAcquisitionConfig;
@@ -218,6 +259,9 @@ export interface CharacterSkinDefinition {
   modelBlobSha256: string | null;
   defaultModelPath: string;
   modelUrl: string;
+  femaleModelBlobSha256: string | null;
+  femaleDefaultModelPath: string;
+  femaleModelUrl: string;
   modelMeta: CharacterSkinModelMeta;
   transform: SkinTransformConfig;
   animationBindings: SkinAnimationBindings;
@@ -228,15 +272,45 @@ export interface CharacterSkinDefinition {
     speed: number;
     radius: number;
   };
+  skinVfx: CharacterSkinVfxConfig;
   acquisition: SkinAcquisitionConfig;
   isBuiltin: boolean;
 }
 
+export type CharacterGender = 'MALE' | 'FEMALE';
+
 export const CHARACTER_ARCHETYPES: CharacterArchetype[];
+export const CHARACTER_GENDERS: CharacterGender[];
+export const CHARACTER_GENDER_META: Record<
+  CharacterGender,
+  { label: LocalizedText; symbol: string; colorHex: string }
+>;
+export function sanitizeCharacterGender(raw: unknown, fallback?: CharacterGender): CharacterGender;
+export function resolveSkinModelUrlForGender(
+  skin: Pick<CharacterSkinDefinition, 'modelUrl' | 'defaultModelPath' | 'femaleModelUrl' | 'femaleDefaultModelPath'> | null | undefined,
+  gender?: CharacterGender | string | null
+): string;
 export const CHARACTER_ARCHETYPE_META: Record<CharacterArchetype, { label: LocalizedText; colorHex: string }>;
 export const DAMAGE_ZONE_SHAPES: DamageZoneShape[];
 export const DAMAGE_ZONE_SHAPE_META: Record<DamageZoneShape, { label: LocalizedText; colorHex: string }>;
 export const SKIN_RARITIES: SkinRarity[];
+export const SKIN_VFX_PRESETS: SkinVfxPreset[];
+export const SKIN_VFX_PRESET_META: Record<
+  SkinVfxPreset,
+  { label: LocalizedText; defaultPrimary: string; defaultSecondary: string }
+>;
+export function getDefaultWeaponConfigForArchetype(archetype: string | null | undefined): CharacterWeaponConfig;
+export function sanitizeCharacterWeaponConfig(raw: unknown, archetype?: string): CharacterWeaponConfig;
+export function canCharacterUseWeapon(
+  charDef: Pick<CharacterDefinition, 'archetype' | 'weaponConfig'> | null | undefined,
+  weaponClass: string | null | undefined,
+  slot?: 'PRIMARY' | 'SECONDARY' | 'ANY'
+): boolean;
+export function resolveWeaponSlotForCharacter(
+  charDef: Pick<CharacterDefinition, 'archetype' | 'weaponConfig'> | null | undefined,
+  weaponClass: string | null | undefined
+): 'PRIMARY' | 'SECONDARY' | null;
+export function sanitizeSkinVfxConfig(rawSkinVfx: unknown, legacyAmbientVfx?: unknown): CharacterSkinVfxConfig;
 export const SKIN_ACQUISITION_MODES: SkinAcquisitionMode[];
 export const SKIN_EXCHANGE_LOCATIONS: SkinExchangeLocation[];
 export const SKIN_EXCHANGE_LOCATION_META: Record<SkinExchangeLocation, { label: LocalizedText }>;

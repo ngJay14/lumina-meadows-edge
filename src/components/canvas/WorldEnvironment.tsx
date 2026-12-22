@@ -34,6 +34,8 @@ import { DynamicMapAssetsRenderer } from './DynamicMapAssetsRenderer';
 import { useMapAssetStore } from '../../store/useMapAssetStore';
 import { sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 import { tr } from '../../i18n/translations';
+import { useLiveKeybinds } from '../../data/gameConfig';
+import { getKeybindLabel } from '../../../shared/keybindsConfig.mjs';
 import {
   getOrBuildLazyFlowerChunk,
   MAP_CHUNK_SIZE,
@@ -292,6 +294,7 @@ function StarterChest() {
   const chestOpened = useGameStore((s) => s.chestOpened);
   const nearbyChest = useGameStore((s) => s.nearbyChest);
   const language = useGameStore((s) => s.language);
+  const keybinds = useLiveKeybinds();
 
   const { clonedChest, lidObj } = useMemo(() => {
     const c = scene.clone(true);
@@ -330,7 +333,7 @@ function StarterChest() {
           <Html position={[0, 1.75, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
             <div className="px-2.5 py-1 rounded-md bg-stone-950/90 border border-amber-400/70 text-amber-200 text-xs font-semibold whitespace-nowrap shadow-lg">
               <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-500/30 border border-amber-400 text-amber-100 font-bold">
-                F
+                {getKeybindLabel('interact', keybinds)}
               </span>
               {tr(language, 'Mở Rương Tiếp Tế', 'Open Supply Chest')}
             </div>
@@ -343,8 +346,11 @@ function StarterChest() {
 
 function GuideSignpost() {
   const language = useGameStore((s) => s.language);
+  const keybinds = useLiveKeybinds();
   const { isTouchDevice, isCompactLandscape } = useMobileEnv();
   const compact = isTouchDevice || isCompactLandscape;
+  const moveKeys = `${getKeybindLabel('moveUp', keybinds)}${getKeybindLabel('moveLeft', keybinds)}${getKeybindLabel('moveDown', keybinds)}${getKeybindLabel('moveRight', keybinds)}`;
+  const dodgeKey = getKeybindLabel('dodge', keybinds);
 
   return (
     <group position={SIGNPOST_POS}>
@@ -382,8 +388,8 @@ function GuideSignpost() {
                 ? tr(language, 'Joystick • Giữ nút để ngắm', 'Joystick • Hold to Aim')
                 : tr(
                     language,
-                    'WASD Di chuyển • Giữ Chuột ngắm đánh • Space Né',
-                    'WASD Move • Hold Mouse Aim • Space Dodge'
+                    `${moveKeys} Di chuyển • Giữ Chuột ngắm đánh • ${dodgeKey} Né`,
+                    `${moveKeys} Move • Hold Mouse Aim • ${dodgeKey} Dodge`
                   )}
             </div>
           </div>

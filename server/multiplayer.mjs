@@ -38,6 +38,15 @@ import {
   deleteClosedRoomFromDb,
   deleteCreatureAsset,
   deleteMapAsset,
+  deleteNpcAsset,
+  deleteWeatherPreset,
+  getActiveNpcDefinitions,
+  getActiveNpcDefinitionsVersion,
+  getActiveWeatherPresets,
+  getActiveWeatherPresetsVersion,
+  resetWeatherPresetsToDefault,
+  upsertNpcAsset,
+  upsertWeatherPreset,
   deletePlayerOpenWorldSave,
   deleteSkillDefinition,
   getActiveAssetManifest,
@@ -100,6 +109,7 @@ import {
   getCharacterCatalog,
   getPlayerCharacterProfile,
   selectPlayerCharacter,
+  selectPlayerGender,
   selectPlayerSkin,
   toggleCharacterEnabled,
   updateSkinIconBlob,
@@ -593,6 +603,22 @@ export function startMultiplayerServer(port = PORT) {
     }
   }
 
+  function broadcastNpcsToAll(
+    npcs = getActiveNpcDefinitions(),
+    version = getActiveNpcDefinitionsVersion()
+  ) {
+    const raw = JSON.stringify({ type: 'NPCS_UPDATED', npcs, version });
+    for (const c of connectedClients) {
+      if (c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(raw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   function broadcastSkillDefinitionsToAll(
     skills = getActiveSkillDefinitions(),
     version = getActiveSkillDefinitionsVersion()
@@ -788,6 +814,7 @@ export function startMultiplayerServer(port = PORT) {
         cloakColor: p.cloakColor,
         characterId: p.characterId || 'char_swordsman',
         skinId: p.skinId || 'skin_swordsman_default',
+        gender: p.gender === 'FEMALE' ? 'FEMALE' : 'MALE',
         level: p.level,
         hp: p.hp,
         maxHp: p.maxHp,
@@ -1046,6 +1073,15 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    if (pathname === '/api/weather-presets' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        presets: getActiveWeatherPresets(),
+        version: getActiveWeatherPresetsVersion(),
+      });
+      return;
+    }
+
     if (pathname === '/api/creature-assets' && req.method === 'GET') {
       sendHttpJson(res, 200, {
         ok: true,
@@ -1060,6 +1096,15 @@ export function startMultiplayerServer(port = PORT) {
         ok: true,
         skills: getActiveSkillDefinitions(),
         version: getActiveSkillDefinitionsVersion(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/npcs' && req.method === 'GET') {
+      sendHttpJson(res, 200, {
+        ok: true,
+        npcs: getActiveNpcDefinitions().filter((n) => n.isEnabled !== false),
+        version: getActiveNpcDefinitionsVersion(),
       });
       return;
     }
@@ -1520,6 +1565,113 @@ export function startMultiplayerServer(port = PORT) {
       return;
     }
 
+    // 0c-quater. Admin Data-Driven Weather Presets & 3D Weather GLB Uploads (/api/admin/weather-presets*)
+    if (pathname === '/api/admin/weather-presets' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      sendHttpJson(res, 200, {
+        ok: true,
+        presets: getActiveWeatherPresets(),
+        version: getActiveWeatherPresetsVersion(),
+        templates: {
+          weather_particle: GLTF_TEMPLATE_PRESETS.weather_particle,
+          weather_footprint: GLTF_TEMPLATE_PRESETS.weather_footprint,
+        },
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/weather-presets/reset' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await resetWeatherPresetsToDefault(admin.username || 'admin');
+      sendHttpJson(res, result.ok ? 200 : 500, result);
+      return;
+    }
+
+    if (pathname === '/api/admin/weather-presets' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await upsertWeatherPreset(body, admin.username || 'admin');
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err?.message || 'Invalid JSON body.' });
+      }
+      return;
+    }
+
+    const weatherUploadMatch = pathname.match(/^\/api\/admin\/weather-presets\/([a-z0-9_-]+)\/upload-model$/);
+    if (weatherUploadMatch && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const weatherId = weatherUploadMatch[1].toLowerCase();
+        const slot = String(req.headers['x-weather-slot'] || 'particle').toLowerCase();
+        const rawFilename = decodeURIComponent(String(req.headers['x-filename'] || `${weatherId}_${slot}.glb`));
+        const rawBuf = await readRawBody(req, MAX_MAP_ASSET_GLB_BYTES);
+        const stored = await storeMapAssetGlbBlob(rawBuf, rawFilename, admin.username || 'admin');
+        if (!stored.ok) {
+          sendHttpJson(res, 400, stored);
+          return;
+        }
+        const existing = getActiveWeatherPresets().find((w) => w.id === weatherId);
+        if (!existing) {
+          sendHttpJson(res, 404, { ok: false, error: 'Không tìm thấy cấu hình thời tiết.' });
+          return;
+        }
+        const nextPayload =
+          slot === 'footprint'
+            ? {
+                ...existing,
+                footprints: {
+                  ...existing.footprints,
+                  enabled: true,
+                  blobSha256: stored.sha256,
+                  modelMeta: stored.modelMeta,
+                },
+              }
+            : {
+                ...existing,
+                particleBlobSha256: stored.sha256,
+                particleModelMeta: stored.modelMeta,
+              };
+        const saved = await upsertWeatherPreset(nextPayload, admin.username || 'admin');
+        sendHttpJson(res, saved.ok ? 200 : 400, {
+          ...saved,
+          sha256: stored.sha256,
+          modelUrl: stored.url,
+          modelMeta: stored.modelMeta,
+        });
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err?.message || 'Upload failed.' });
+      }
+      return;
+    }
+
+    const weatherItemMatch = pathname.match(/^\/api\/admin\/weather-presets\/([a-z0-9_-]+)$/);
+    if (weatherItemMatch && req.method === 'PUT') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req);
+        const result = await upsertWeatherPreset({ ...body, id: weatherItemMatch[1].toLowerCase() }, admin.username || 'admin');
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err?.message || 'Invalid JSON body.' });
+      }
+      return;
+    }
+
+    if (weatherItemMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await deleteWeatherPreset(weatherItemMatch[1].toLowerCase());
+      sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
     if (pathname === '/api/admin/terrain-materials/upload-glb' && req.method === 'POST') {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
@@ -1690,6 +1842,68 @@ export function startMultiplayerServer(port = PORT) {
     }
 
     // 0c-sexies. Admin Weapons, Items, Currencies & Mana Stones Library (/api/admin/item-assets*, /api/admin/currencies*)
+    // 0c-quinquies. Admin NPC Library (/api/admin/npcs*)
+    if (pathname === '/api/admin/npcs' && req.method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const storage = await getMapAssetStorageStats();
+      sendHttpJson(res, 200, {
+        ok: true,
+        npcs: getActiveNpcDefinitions(),
+        version: getActiveNpcDefinitionsVersion(),
+        storage,
+        templates: {
+          npc_character: GLTF_TEMPLATE_PRESETS.npc_character,
+        },
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/npcs/upload-glb' && req.method === 'POST') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const buffer = await readRawBody(req, MAX_MAP_ASSET_GLB_BYTES + 1024);
+        const rawName = decodeURIComponent(String(req.headers['x-asset-filename'] || 'npc.glb'));
+        const result = await storeMapAssetGlbBlob(buffer, rawName);
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/admin/npcs' && (req.method === 'POST' || req.method === 'PUT')) {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      try {
+        const body = await readJsonBody(req, 512 * 1024);
+        const result = await upsertNpcAsset(
+          body.npc ?? body,
+          admin.username || admin.displayName || 'admin'
+        );
+        if (result.ok) {
+          broadcastNpcsToAll(result.npcs, result.version);
+        }
+        sendHttpJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    const adminNpcIdMatch = pathname.match(/^\/api\/admin\/npcs\/([a-zA-Z0-9_-]{2,80})$/);
+    if (adminNpcIdMatch && req.method === 'DELETE') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      const result = await deleteNpcAsset(adminNpcIdMatch[1]);
+      if (result.ok) {
+        broadcastNpcsToAll(result.npcs, result.version);
+      }
+      sendHttpJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
     if (pathname === '/api/admin/item-assets' && req.method === 'GET') {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
@@ -1831,6 +2045,20 @@ export function startMultiplayerServer(port = PORT) {
         const authUser = token ? await getUserBySessionToken(token) : null;
         const pid = authUser?.profileId || sanitizeProfileId(body.profileId || '');
         const result = await selectPlayerSkin(getDbPool(), pid, body.characterId, body.skinId);
+        sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
+      } catch (err) {
+        sendHttpJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/player/select-gender' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const token = extractBearerToken(req);
+        const authUser = token ? await getUserBySessionToken(token) : null;
+        const pid = authUser?.profileId || sanitizeProfileId(body.profileId || '');
+        const result = await selectPlayerGender(getDbPool(), pid, body.characterId, body.gender);
         sendHttpJson(res, result.ok ? 200 : result.status || 400, result);
       } catch (err) {
         sendHttpJson(res, 400, { ok: false, error: err.message });
@@ -3586,6 +3814,9 @@ export function startMultiplayerServer(port = PORT) {
           if (typeof msg.skinId === 'string' && msg.skinId.trim()) {
             member.skinId = msg.skinId.trim().slice(0, 80);
           }
+          if (msg.gender === 'MALE' || msg.gender === 'FEMALE') {
+            member.gender = msg.gender;
+          }
 
           broadcastRoom(
             room,
@@ -3596,6 +3827,7 @@ export function startMultiplayerServer(port = PORT) {
               cloakColor: member.cloakColor,
               characterId: member.characterId || 'char_swordsman',
               skinId: member.skinId || 'skin_swordsman_default',
+              gender: member.gender === 'FEMALE' ? 'FEMALE' : 'MALE',
               level: member.level,
               maxHp: member.maxHp,
               meleeColor: msg.meleeColor,

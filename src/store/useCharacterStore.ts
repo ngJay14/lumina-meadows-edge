@@ -1,13 +1,16 @@
 import { create } from 'zustand';
-import type {
-  CharacterDefinition,
-  CharacterSkinDefinition,
-  SkillVfxPreset,
-  SkinExchangeLocation,
+import {
+  sanitizeCharacterGender,
+  type CharacterDefinition,
+  type CharacterGender,
+  type CharacterSkinDefinition,
+  type SkillVfxPreset,
+  type SkinExchangeLocation,
 } from '../../shared/characterTypes.mjs';
 import {
   apiAcquireSkin,
   apiSelectCharacter,
+  apiSelectGender,
   apiSelectSkin,
   fetchPlayerCharacterProfile,
   fetchPublicCharacterCatalog,
@@ -15,21 +18,42 @@ import {
 
 const STORAGE_CHAR_KEY = 'lumina_selected_char_v1';
 const STORAGE_SKINS_KEY = 'lumina_selected_skins_v1';
+const STORAGE_GENDERS_KEY = 'lumina_selected_genders_v1';
 
-function readLocalSelection(): { charId: string; skins: Record<string, string> } {
+function readLocalSelection(): {
+  charId: string;
+  skins: Record<string, string>;
+  genders: Record<string, CharacterGender>;
+} {
   try {
     const charId = localStorage.getItem(STORAGE_CHAR_KEY) || 'char_swordsman';
     const skins = JSON.parse(localStorage.getItem(STORAGE_SKINS_KEY) || '{}');
-    return { charId, skins: skins && typeof skins === 'object' ? skins : {} };
+    const rawGenders = JSON.parse(localStorage.getItem(STORAGE_GENDERS_KEY) || '{}');
+    const genders: Record<string, CharacterGender> = {};
+    if (rawGenders && typeof rawGenders === 'object') {
+      for (const [k, v] of Object.entries(rawGenders)) {
+        genders[k] = sanitizeCharacterGender(v, 'MALE');
+      }
+    }
+    return {
+      charId,
+      skins: skins && typeof skins === 'object' ? skins : {},
+      genders,
+    };
   } catch {
-    return { charId: 'char_swordsman', skins: {} };
+    return { charId: 'char_swordsman', skins: {}, genders: {} };
   }
 }
 
-function writeLocalSelection(charId: string, skins: Record<string, string>) {
+function writeLocalSelection(
+  charId: string,
+  skins: Record<string, string>,
+  genders: Record<string, CharacterGender>
+) {
   try {
     localStorage.setItem(STORAGE_CHAR_KEY, charId);
     localStorage.setItem(STORAGE_SKINS_KEY, JSON.stringify(skins));
+    localStorage.setItem(STORAGE_GENDERS_KEY, JSON.stringify(genders));
   } catch {
     /* ignore */
   }
@@ -66,6 +90,7 @@ interface CharacterStoreState {
   lockerOpen: boolean;
   selectedCharacterId: string;
   selectedSkins: Record<string, string>;
+  selectedGenders: Record<string, CharacterGender>;
   unlockedCharacterIds: string[];
   unlockedSkinIds: string[];
   /** Epoch ms when each skill slot (0..3) comes off cooldown */
@@ -82,6 +107,11 @@ interface CharacterStoreState {
   applyLiveCatalog: (characters: CharacterDefinition[], skins: CharacterSkinDefinition[]) => void;
   selectCharacter: (characterId: string, profileId?: string) => Promise<{ ok: boolean; error?: string }>;
   selectSkin: (characterId: string, skinId: string, profileId?: string) => Promise<{ ok: boolean; error?: string }>;
+  selectGender: (
+    characterId: string,
+    gender: CharacterGender,
+    profileId?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   acquireSkin: (params: {
     skinId: string;
     method: 'SHOP' | 'EXCHANGE';
@@ -108,8 +138,15 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   lockerOpen: false,
   selectedCharacterId: initialLocal.charId,
   selectedSkins: initialLocal.skins,
-  unlockedCharacterIds: ['char_swordsman', 'char_rogue', 'char_mage'],
-  unlockedSkinIds: ['skin_swordsman_default', 'skin_rogue_default', 'skin_mage_default'],
+  selectedGenders: {
+    char_swordsman: 'MALE',
+    char_rogue: 'MALE',
+    char_mage: 'MALE',
+    char_ranger: 'FEMALE',
+    ...initialLocal.genders,
+  },
+  unlockedCharacterIds: ['char_swordsman', 'char_rogue', 'char_mage', 'char_ranger'],
+  unlockedSkinIds: ['skin_swordsman_default', 'skin_rogue_default', 'skin_mage_default', 'skin_ranger_default'],
   skillCooldownUntil: [0, 0, 0, 0],
   activeSkillCast: null,
   worldSkillVfx: [],
@@ -169,7 +206,19 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       ? profRes.profile.unlockedCharacterIds
       : nextChars.filter((c) => c.unlockConfig?.mode === 'FREE').map((c) => c.id);
 
-    writeLocalSelection(selectedCharacterId, selectedSkins);
+    const rawGenders = {
+      ...get().selectedGenders,
+      ...(profRes.ok && profRes.profile?.selectedGenders ? profRes.profile.selectedGenders : {}),
+    };
+    const selectedGenders: Record<string, CharacterGender> = {};
+    for (const ch of nextChars) {
+      selectedGenders[ch.id] = sanitizeCharacterGender(
+        rawGenders[ch.id],
+        ch.defaultGender || (ch.archetype === 'RANGER' ? 'FEMALE' : 'MALE')
+      );
+    }
+
+    writeLocalSelection(selectedCharacterId, selectedSkins, selectedGenders);
 
     set({
       characters: nextChars,
@@ -177,9 +226,18 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       loaded: true,
       selectedCharacterId,
       selectedSkins,
+      selectedGenders,
       unlockedCharacterIds,
       unlockedSkinIds,
     });
+
+    // Always reconcile player equipped weapons immediately once the catalog & active character are loaded
+    const activeChar = nextChars.find((c) => c.id === selectedCharacterId) || nextChars[0] || null;
+    if (activeChar) {
+      void import('./useGameStore').then(({ useGameStore }) => {
+        useGameStore.getState().reconcileWeaponsForCharacter(activeChar);
+      });
+    }
   },
 
   applyLiveCatalog: (characters, skins) => {
@@ -189,12 +247,28 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (enabledChars.length > 0 && !enabledChars.some((c) => c.id === selId)) {
       selId = enabledChars[0].id;
     }
+    const nextGenders: Record<string, CharacterGender> = { ...get().selectedGenders };
+    for (const ch of enabledChars) {
+      if (!nextGenders[ch.id]) {
+        nextGenders[ch.id] = sanitizeCharacterGender(
+          ch.defaultGender,
+          ch.archetype === 'RANGER' ? 'FEMALE' : 'MALE'
+        );
+      }
+    }
     set({
       characters: enabledChars,
       skins: enabledSkins,
       selectedCharacterId: selId,
+      selectedGenders: nextGenders,
       loaded: true,
     });
+    const activeChar = enabledChars.find((c) => c.id === selId) || enabledChars[0] || null;
+    if (activeChar) {
+      void import('./useGameStore').then(({ useGameStore }) => {
+        useGameStore.getState().reconcileWeaponsForCharacter(activeChar);
+      });
+    }
   },
 
   selectCharacter: async (characterId, profileId) => {
@@ -208,8 +282,19 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!nextSkins[characterId] && ch.defaultSkinId) {
       nextSkins[characterId] = ch.defaultSkinId;
     }
-    writeLocalSelection(characterId, nextSkins);
-    set({ selectedCharacterId: characterId, selectedSkins: nextSkins });
+    const nextGenders = { ...get().selectedGenders };
+    if (!nextGenders[characterId]) {
+      nextGenders[characterId] = sanitizeCharacterGender(
+        ch.defaultGender,
+        ch.archetype === 'RANGER' ? 'FEMALE' : 'MALE'
+      );
+    }
+    writeLocalSelection(characterId, nextSkins, nextGenders);
+    set({ selectedCharacterId: characterId, selectedSkins: nextSkins, selectedGenders: nextGenders });
+    // Reconcile player equipped Primary/Secondary weapons to match the newly selected character's weaponConfig
+    void import('./useGameStore').then(({ useGameStore }) => {
+      useGameStore.getState().reconcileWeaponsForCharacter(ch);
+    });
     return { ok: true };
   },
 
@@ -229,9 +314,18 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const res = await apiSelectSkin(characterId, skinId, profileId);
     if (!res.ok) return res;
     const nextSkins = { ...get().selectedSkins, [characterId]: skinId };
-    writeLocalSelection(get().selectedCharacterId, nextSkins);
+    writeLocalSelection(get().selectedCharacterId, nextSkins, get().selectedGenders);
     set({ selectedSkins: nextSkins });
     return { ok: true };
+  },
+
+  selectGender: async (characterId, gender, profileId) => {
+    const cleanGender = sanitizeCharacterGender(gender, 'MALE');
+    const nextGenders = { ...get().selectedGenders, [characterId]: cleanGender };
+    writeLocalSelection(get().selectedCharacterId, get().selectedSkins, nextGenders);
+    set({ selectedGenders: nextGenders });
+    const res = await apiSelectGender(characterId, cleanGender, profileId);
+    return res.ok ? { ok: true } : res;
   },
 
   acquireSkin: async (params) => {
@@ -286,4 +380,15 @@ export function getActiveSkinDef(
     state.skins.find((s) => s.characterId === chId) ||
     null
   );
+}
+
+export function getActiveGender(
+  characterId?: string,
+  state = useCharacterStore.getState()
+): CharacterGender {
+  const chId = characterId || state.selectedCharacterId;
+  const stored = state.selectedGenders[chId];
+  if (stored === 'MALE' || stored === 'FEMALE') return stored;
+  const ch = state.characters.find((c) => c.id === chId);
+  return sanitizeCharacterGender(ch?.defaultGender, ch?.archetype === 'RANGER' ? 'FEMALE' : 'MALE');
 }

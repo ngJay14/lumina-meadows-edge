@@ -25,6 +25,14 @@ const BLENDER_HERO_TEMPLATE_PATH = path.resolve(
   'templates',
   'lumina_character_hero_template.gltf'
 );
+const BLENDER_NPC_TEMPLATE_PATH = path.resolve(
+  __dirname,
+  '..',
+  'public',
+  'models',
+  'templates',
+  'lumina_npc_template.gltf'
+);
 
 function packFloat32(arr) {
   const buf = Buffer.alloc(arr.length * 4);
@@ -671,6 +679,17 @@ export const GLTF_TEMPLATE_PRESETS = {
       en: 'v3 Blender-authored character template: full 14-joint anatomical rig (Body → Chest → Head, Arm_L/R → Forearm_L/R → Weapon, Cloak, Leg_L/R → Shin_L/R, VFX_Origin) + 4 Damage Zone marker nodes (DMG_ZONE_Skill1..4) + 10 smooth 30 FPS clips (idle, walk, run, dodge, hurt, death, Skill_1..4) + extras.luminaCharacterSkills.',
     },
   },
+  npc_character: {
+    filename: 'lumina_npc_template.gltf',
+    label: {
+      vi: 'Mẫu NPC Chuẩn 12 Khớp + 6 Animation (Blender .glTF)',
+      en: 'Blender 12-Joint NPC Template (idle/walk/talk/greet/trade/work)',
+    },
+    desc: {
+      vi: 'File mẫu NPC xuất từ Blender (1 unit = 1m, +Z forward, Y = 0) với 6 clip NLA (idle, walk, talk, greet, trade, work) sẵn sàng upload vào tab NPC.',
+      en: 'Blender-authored NPC template (1 unit = 1m, +Z forward, Y = 0) with 6 NLA clips (idle, walk, talk, greet, trade, work) ready for the NPC library.',
+    },
+  },
   weapon_melee: {
     filename: 'lumina_weapon_melee_template.gltf',
     label: { vi: 'Mẫu Vũ Khí Cận Chiến (WeaponRig — Kiếm / Đại Kiếm / Thương)', en: 'Melee Weapon Template' },
@@ -743,12 +762,73 @@ export const GLTF_TEMPLATE_PRESETS = {
       en: 'Includes BossRoot → Body → (Boss_Core, Boss_Arm_L, Boss_Arm_R, VFX_Origin, Head_Top) with 6 sample clips (idle, walk, Skill_Slam, Skill_Nova, Skill_Sweep, enrage) and embedded extras.luminaBossSkills.',
     },
   },
+  weather_particle: {
+    filename: 'lumina_weather_particle_template.gltf',
+    label: { vi: 'Mẫu Hạt Thời Tiết 3D (Tuyết / Mưa / Cát / Hoa / Lá)', en: '3D Weather Particle Template' },
+    desc: {
+      vi: 'Mesh hạt 3D chuẩn tâm (0, 0, 0), kích thước ~0.25m, tối ưu cho GPU InstancedMesh. Mở trong Blender, thay hình khối (bông tuyết, giọt mưa, cánh hoa...) và xuất .glb.',
+      en: 'Centered 3D particle mesh (~0.25m) optimized for GPU InstancedMesh. Import into Blender, customize silhouette, and export .glb.',
+    },
+  },
+  weather_footprint: {
+    filename: 'lumina_weather_footprint_template.gltf',
+    label: { vi: 'Mẫu Dấu Chân Thời Tiết 3D (Tuyết / Cát / Bùn Ướt)', en: '3D Weather Footprint Template' },
+    desc: {
+      vi: 'Mesh dấu chân phẳng đặt sát mặt đất (Y = 0.015m), mũi bàn chân hướng về +Z. Dùng cho hệ thống dấu chân mờ dần theo thời gian.',
+      en: 'Flat ground footprint mesh at Y = 0.015m with toe facing +Z for the fading footprint trail system.',
+    },
+  },
 };
 
 export function generateGltfTemplate(presetKey) {
   const key = presetKey in GLTF_TEMPLATE_PRESETS ? presetKey : 'prop_interactive';
   if (key.startsWith('terrain_')) return generateTerrainTemplate(key);
   const b = new GltfBuilder();
+
+  if (key === 'weather_particle' || key === 'weather_footprint') {
+    const isFootprint = key === 'weather_footprint';
+    const materials = [
+      {
+        name: isFootprint ? 'Mat_Weather_Footprint' : 'Mat_Weather_Particle',
+        pbrMetallicRoughness: {
+          baseColorFactor: isFootprint ? [0.58, 0.70, 0.79, 0.85] : [0.92, 0.97, 1.0, 1.0],
+          metallicFactor: 0.0,
+          roughnessFactor: isFootprint ? 0.82 : 0.3,
+        },
+        alphaMode: isFootprint ? 'BLEND' : 'OPAQUE',
+        doubleSided: true,
+      },
+    ];
+    const geo = isFootprint
+      ? buildBoxGeometry(0.13, 0.004, 0.022, 0.24)
+      : buildBoxGeometry(0.12, -0.12, 0.12, 0.03);
+    const mesh = b.addMesh(geo, 0, isFootprint ? 'Weather_Footprint_Mesh' : 'Weather_Particle_Mesh');
+    const buf = b.toBase64Uri();
+    const gltfDoc = {
+      asset: {
+        version: '2.0',
+        generator: 'Lumina Open World glTF 2.0 Weather Template Generator',
+        extras: {
+          luminaWeatherTemplate: key,
+          guide: isFootprint
+            ? 'Keep mesh flat near Y=0.01..0.02m, toe facing +Z, <= 300 triangles.'
+            : 'Center mesh at (0,0,0), radius ~0.15-0.25m, <= 200 triangles for 60 FPS GPU instancing.',
+        },
+      },
+      scene: 0,
+      scenes: [{ name: 'Scene', nodes: [0] }],
+      nodes: [{ name: isFootprint ? 'Weather_Footprint' : 'Weather_Particle', mesh: 0 }],
+      meshes: [mesh],
+      materials,
+      buffers: [{ uri: buf.uri, byteLength: buf.byteLength }],
+      bufferViews: b.bufferViews,
+      accessors: b.accessors,
+    };
+    return {
+      filename: GLTF_TEMPLATE_PRESETS[key].filename,
+      json: JSON.stringify(gltfDoc, null, 2),
+    };
+  }
 
   if (
     key === 'creature_melee' ||
@@ -1040,6 +1120,19 @@ export function generateGltfTemplate(presetKey) {
       filename: GLTF_TEMPLATE_PRESETS[key].filename,
       json: JSON.stringify(gltfDoc, null, 2),
     };
+  }
+
+  if (key === 'npc_character') {
+    try {
+      if (fs.existsSync(BLENDER_NPC_TEMPLATE_PATH)) {
+        return {
+          filename: GLTF_TEMPLATE_PRESETS[key].filename,
+          json: fs.readFileSync(BLENDER_NPC_TEMPLATE_PATH, 'utf8'),
+        };
+      }
+    } catch {
+      // Fall through
+    }
   }
 
   if (key === 'humanoid_player' || key === 'character_hero') {

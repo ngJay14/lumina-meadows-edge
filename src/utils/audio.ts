@@ -21,6 +21,8 @@ class SoundEngine {
   private bgmEl: HTMLAudioElement | null = null;
   private bgmNode: AudioBufferSourceNode | null = null;
   private bgmGain: GainNode | null = null;
+  private bgmWarmLowpass: BiquadFilterNode | null = null;
+  private bgmWarmShelf: BiquadFilterNode | null = null;
   private previewNode: AudioBufferSourceNode | null = null;
   private previewGain: GainNode | null = null;
   private previewEl: HTMLAudioElement | null = null;
@@ -28,6 +30,8 @@ class SoundEngine {
   private bgmSwitchToken = 0;
   private currentContext: ActiveBgmContext = 'OFF';
   private activeTrackId: string | null = null;
+  private sessionShuffleTracks = new Map<BgmContext, string>();
+  private shuffleTimer: ReturnType<typeof setTimeout> | null = null;
   private configSubBound = false;
   private unlockBound = false;
   private unlocked = false;
@@ -153,7 +157,35 @@ class SoundEngine {
     }
   }
 
+  private ensureBgmWarmBus(ctx: AudioContext): AudioNode {
+    if (!this.bgmWarmLowpass || !this.bgmWarmShelf) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3600;
+      lp.Q.value = 0.65;
+
+      const shelf = ctx.createBiquadFilter();
+      shelf.type = 'highshelf';
+      shelf.frequency.value = 2400;
+      shelf.gain.value = -3.5;
+
+      lp.connect(shelf);
+      shelf.connect(ctx.destination);
+      this.bgmWarmLowpass = lp;
+      this.bgmWarmShelf = shelf;
+    }
+    return this.bgmWarmLowpass;
+  }
+
+  private clearShuffleTimer(): void {
+    if (this.shuffleTimer !== null) {
+      clearTimeout(this.shuffleTimer);
+      this.shuffleTimer = null;
+    }
+  }
+
   private stopAllBgmImmediate(): void {
+    this.clearShuffleTimer();
     // 1. Hard-stop active Web Audio BGM node so two tracks can NEVER overlap
     if (this.bgmNode) {
       try {
@@ -246,11 +278,17 @@ class SoundEngine {
     return null;
   }
 
-  private resolveActiveTrackForContext(context: ActiveBgmContext): {
+  private resolveActiveTrackForContext(
+    context: ActiveBgmContext,
+    forceNextShuffle = false
+  ): {
     url: string;
     volume: number;
     trackId: string;
     crossfadeSec: number;
+    playMode: 'SINGLE' | 'SHUFFLE';
+    shuffleIntervalSec: number;
+    enabledTrackCount: number;
   } | null {
     if (context === 'OFF') return null;
     const audioCfg = getLiveGameConfig().audio;
@@ -260,11 +298,24 @@ class SoundEngine {
     const enabledTracks = ctxCfg.tracks.filter((t) => t.enabled);
     if (enabledTracks.length === 0) return null;
 
+    const shuffleIntervalSec = Math.max(0, Math.round(Number(ctxCfg.shuffleIntervalSec) || 0));
     let chosen: BgmTrackEntry | undefined;
     if (ctxCfg.playMode === 'SHUFFLE' && enabledTracks.length > 1) {
-      const candidates = enabledTracks.filter((t) => t.id !== this.activeTrackId);
-      const pool = candidates.length > 0 ? candidates : enabledTracks;
-      chosen = pool[Math.floor(Math.random() * pool.length)];
+      const pinnedId = this.sessionShuffleTracks.get(context);
+      const pinnedTrack = pinnedId ? enabledTracks.find((t) => t.id === pinnedId) : undefined;
+      if (!forceNextShuffle && pinnedTrack) {
+        // Keep the session's randomly picked track (avoids jarring re-rolls when re-entering context
+        // or when shuffleIntervalSec === 0 "only change when re-entering game").
+        chosen = pinnedTrack;
+      } else {
+        const candidates = enabledTracks.filter((t) => t.id !== this.activeTrackId && t.id !== pinnedId);
+        const pool = candidates.length > 0 ? candidates : enabledTracks.filter((t) => t.id !== this.activeTrackId);
+        const finalPool = pool.length > 0 ? pool : enabledTracks;
+        chosen = finalPool[Math.floor(Math.random() * finalPool.length)];
+        if (chosen) {
+          this.sessionShuffleTracks.set(context, chosen.id);
+        }
+      }
     } else {
       chosen = enabledTracks.find((t) => t.id === ctxCfg.activeTrackId) || enabledTracks[0];
     }
@@ -275,7 +326,15 @@ class SoundEngine {
     const masterVol = typeof audioCfg.masterBgmVolume === 'number' ? audioCfg.masterBgmVolume : 1.0;
     const volume = Math.max(0, Math.min(1, ctxCfg.volume * masterVol));
     const crossfadeSec = Math.max(0.1, Math.min(4.0, (audioCfg.crossfadeMs || 800) / 1000));
-    return { url, volume, trackId: chosen.id, crossfadeSec };
+    return {
+      url,
+      volume,
+      trackId: chosen.id,
+      crossfadeSec,
+      playMode: ctxCfg.playMode,
+      shuffleIntervalSec,
+      enabledTrackCount: enabledTracks.length,
+    };
   }
 
   public stopPreview(): void {
@@ -341,7 +400,7 @@ class SoundEngine {
           const gain = ctx.createGain();
           gain.gain.setValueAtTime(clampedVol, ctx.currentTime);
           src.connect(gain);
-          gain.connect(ctx.destination);
+          gain.connect(this.ensureBgmWarmBus(ctx));
           src.start(0);
           this.previewNode = src;
           this.previewGain = gain;
@@ -364,7 +423,7 @@ class SoundEngine {
             const gain = ctx.createGain();
             gain.gain.setValueAtTime(clampedVol, ctx.currentTime);
             src.connect(gain);
-            gain.connect(ctx.destination);
+            gain.connect(this.ensureBgmWarmBus(ctx));
             src.start(0);
             this.previewNode = src;
             this.previewGain = gain;
@@ -421,11 +480,12 @@ class SoundEngine {
     }
   }
 
-  private syncBgmPlayback(): void {
+  private syncBgmPlayback(forceNextShuffle = false): void {
     this.ensureBank();
+    this.clearShuffleTimer();
     const token = ++this.bgmSwitchToken;
     const context = this.currentContext;
-    const resolved = this.resolveActiveTrackForContext(context);
+    const resolved = this.resolveActiveTrackForContext(context, forceNextShuffle);
 
     if (!resolved || this.muted || !this.unlocked) {
       this.activeTrackId = null;
@@ -433,9 +493,28 @@ class SoundEngine {
       return;
     }
 
-    const { url, volume: targetVol, trackId, crossfadeSec } = resolved;
+    const { url, volume: targetVol, trackId, crossfadeSec, playMode, shuffleIntervalSec, enabledTrackCount } = resolved;
     this.activeTrackId = trackId;
     const ctx = this.ensureAudioContext();
+
+    const scheduleShuffleIfNeeded = () => {
+      this.clearShuffleTimer();
+      if (
+        playMode === 'SHUFFLE' &&
+        shuffleIntervalSec > 0 &&
+        enabledTrackCount > 1 &&
+        !this.muted &&
+        !this.previewTrackId &&
+        this.currentContext === context
+      ) {
+        this.shuffleTimer = setTimeout(() => {
+          this.shuffleTimer = null;
+          if (this.currentContext === context && !this.muted && !this.previewTrackId) {
+            this.syncBgmPlayback(true);
+          }
+        }, shuffleIntervalSec * 1000);
+      }
+    };
 
     const startWebAudioLoop = (audioBuf: AudioBuffer) => {
       if (token !== this.bgmSwitchToken || this.muted || this.currentContext !== context || this.previewTrackId) return;
@@ -453,10 +532,11 @@ class SoundEngine {
         gain.gain.setValueAtTime(0.001, tNow);
         gain.gain.linearRampToValueAtTime(Math.max(0.001, targetVol), tNow + crossfadeSec);
         src.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(this.ensureBgmWarmBus(ctx));
         src.start(0);
         this.bgmNode = src;
         this.bgmGain = gain;
+        scheduleShuffleIfNeeded();
       } catch {
         startHtmlFallback();
       }
@@ -474,6 +554,7 @@ class SoundEngine {
       this.bgmEl.volume = targetVol;
       this.bgmEl.muted = this.muted;
       this.bgmEl.play().catch(() => {});
+      scheduleShuffleIfNeeded();
     };
 
     if (ctx) {

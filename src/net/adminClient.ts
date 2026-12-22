@@ -2,6 +2,7 @@ import { GameBalanceConfig } from '../data/gameConfig';
 import { WorldRegionsConfig } from '../../shared/worldRegions.mjs';
 import { TerrainMaterialKind } from '../../shared/terrainMaterials.mjs';
 import { MapAssetDefinition, MapAssetModelMeta } from '../../shared/mapAssetTypes.mjs';
+import { WeatherPresetDefinition } from '../../shared/weatherTypes.mjs';
 import { CreatureAssetDefinition } from '../../shared/creatureAssetTypes.mjs';
 import type { CurrencyDefinition, ItemAssetDefinition, ItemModelMeta } from '../../shared/itemAssetTypes.mjs';
 import type { EmbeddedBossSkill } from '../../shared/bossSkillFromModel.mjs';
@@ -1018,5 +1019,114 @@ export async function adminUploadAudioBlob(file: File): Promise<{
     return await res.json();
   } catch {
     return { ok: false, error: 'Không thể tải file audio lên máy chủ.' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Admin Data-Driven Weather Presets & 3D Weather GLB Uploads
+// ---------------------------------------------------------------------------
+export async function fetchAdminWeatherPresets(): Promise<{
+  ok: boolean;
+  presets?: WeatherPresetDefinition[];
+  version?: number;
+  error?: string;
+} | null> {
+  try {
+    const res = await fetch('/api/admin/weather-presets', {
+      headers: adminHeaders(),
+      cache: 'no-store',
+    });
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAdminWeatherPreset(
+  preset: Partial<WeatherPresetDefinition>,
+  isNew = false
+): Promise<{
+  ok: boolean;
+  preset?: WeatherPresetDefinition;
+  presets?: WeatherPresetDefinition[];
+  version?: number;
+  error?: string;
+} | null> {
+  try {
+    const url =
+      isNew || !preset.id
+        ? '/api/admin/weather-presets'
+        : `/api/admin/weather-presets/${encodeURIComponent(preset.id)}`;
+    const res = await fetch(url, {
+      method: isNew || !preset.id ? 'POST' : 'PUT',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(preset),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể kết nối máy chủ để lưu thời tiết.' };
+  }
+}
+
+export async function deleteAdminWeatherPreset(weatherId: string): Promise<{
+  ok: boolean;
+  presets?: WeatherPresetDefinition[];
+  version?: number;
+  error?: string;
+} | null> {
+  try {
+    const res = await fetch(`/api/admin/weather-presets/${encodeURIComponent(weatherId)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể kết nối máy chủ.' };
+  }
+}
+
+export async function resetAdminWeatherPresets(): Promise<{
+  ok: boolean;
+  presets?: WeatherPresetDefinition[];
+  version?: number;
+  error?: string;
+} | null> {
+  try {
+    const res = await fetch('/api/admin/weather-presets/reset', {
+      method: 'POST',
+      headers: adminHeaders(),
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể kết nối máy chủ.' };
+  }
+}
+
+export async function uploadAdminWeatherModel(
+  weatherId: string,
+  slot: 'particle' | 'footprint',
+  file: File
+): Promise<{
+  ok: boolean;
+  preset?: WeatherPresetDefinition;
+  presets?: WeatherPresetDefinition[];
+  version?: number;
+  sha256?: string;
+  modelUrl?: string;
+  error?: string;
+} | null> {
+  try {
+    const res = await fetch(`/api/admin/weather-presets/${encodeURIComponent(weatherId)}/upload-model`, {
+      method: 'POST',
+      headers: adminHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-Weather-Slot': slot,
+        'X-Filename': encodeURIComponent(file.name || `${weatherId}_${slot}.glb`),
+      }),
+      body: file,
+    });
+    return await res.json();
+  } catch {
+    return { ok: false, error: 'Không thể tải file .glb thời tiết lên máy chủ.' };
   }
 }

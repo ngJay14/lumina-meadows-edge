@@ -63,6 +63,7 @@ import { FieldHelpLabel } from './FieldHelpLabel';
 import { AdminJsonToolkit } from './AdminJsonToolkit';
 import { AdminBgmTab } from './AdminBgmTab';
 import { AdminGameModesTab } from './AdminGameModesTab';
+import { AdminKeybindsTab } from './AdminKeybindsTab';
 
 const AdminSkinsTab = lazy(() =>
   import('./AdminSkinsTab').then((m) => ({ default: m.AdminSkinsTab }))
@@ -73,11 +74,17 @@ const AdminWorldMapTab = lazy(() =>
 const AdminMapAssetsTab = lazy(() =>
   import('./AdminMapAssetsTab').then((m) => ({ default: m.AdminMapAssetsTab }))
 );
+const AdminWeatherTab = lazy(() =>
+  import('./AdminWeatherTab').then((m) => ({ default: m.AdminWeatherTab }))
+);
 const AdminCreatureAssetsTab = lazy(() =>
   import('./AdminCreatureAssetsTab').then((m) => ({ default: m.AdminCreatureAssetsTab }))
 );
 const AdminSkillsTab = lazy(() =>
   import('./AdminSkillsTab').then((m) => ({ default: m.AdminSkillsTab }))
+);
+const AdminNpcsTab = lazy(() =>
+  import('./AdminNpcsTab').then((m) => ({ default: m.AdminNpcsTab }))
 );
 const AdminTerrainMaterialsTab = lazy(() =>
   import('./AdminTerrainMaterialsTab').then((m) => ({ default: m.AdminTerrainMaterialsTab }))
@@ -99,12 +106,15 @@ type AdminTab =
   | 'USERS'
   | 'GAME_MODES'
   | 'BGM'
+  | 'KEYBINDS'
   | 'CONFIG'
   | 'WORLD_MAP'
   | 'TERRAIN_MATERIALS'
   | 'MAP_ASSETS'
+  | 'WEATHER'
   | 'CREATURE_ASSETS'
   | 'BOSS_SKILLS'
+  | 'NPCS'
   | 'CHARACTERS'
   | 'ITEMS'
   | 'ECONOMY'
@@ -114,7 +124,7 @@ type AdminTab =
 type AdminDomainGroup = 'OPS' | 'SYSTEM' | 'HEROES' | 'WORLD' | 'BESTIARY' | 'ECONOMY_ITEMS';
 type UserFilter = 'ALL' | 'REGISTERED' | 'LOCKED' | 'ADMINS';
 type ConfigGroupFilter = 'WORLD' | 'PLAYER' | 'COMBAT' | 'BOSS_TIMERS' | 'ALL';
-type NumericConfigSection = Exclude<keyof GameBalanceConfig, 'gameModes' | 'audio'>;
+type NumericConfigSection = Exclude<keyof GameBalanceConfig, 'gameModes' | 'audio' | 'keybinds'>;
 
 const ADMIN_DOMAIN_GROUPS: Array<{
   id: AdminDomainGroup;
@@ -137,6 +147,7 @@ const ADMIN_DOMAIN_GROUPS: Array<{
     tabs: [
       { id: 'GAME_MODES', label: 'Chế Độ Chơi' },
       { id: 'BGM', label: 'Nhạc Nền (BGM)' },
+      { id: 'KEYBINDS', label: 'Phím Điều Khiển' },
       { id: 'CONFIG', label: 'Thông Số Game' },
     ],
   },
@@ -152,6 +163,7 @@ const ADMIN_DOMAIN_GROUPS: Array<{
       { id: 'WORLD_MAP', label: 'Bản Đồ & Vùng' },
       { id: 'TERRAIN_MATERIALS', label: 'Vật Liệu Địa Hình' },
       { id: 'MAP_ASSETS', label: 'Kho Asset Bản Đồ' },
+      { id: 'WEATHER', label: 'Thời Tiết & Hiệu Ứng' },
     ],
   },
   {
@@ -160,6 +172,7 @@ const ADMIN_DOMAIN_GROUPS: Array<{
     tabs: [
       { id: 'CREATURE_ASSETS', label: 'Kho Quái & Boss' },
       { id: 'BOSS_SKILLS', label: 'Kho Kỹ Năng Boss' },
+      { id: 'NPCS', label: 'Kho NPC & Giao Dịch' },
     ],
   },
   {
@@ -187,6 +200,7 @@ const CONFIG_SECTION_GROUP: Record<NumericConfigSection, Exclude<ConfigGroupFilt
   skills: 'COMBAT',
   durability: 'COMBAT',
   forge: 'COMBAT',
+  weaponSell: 'COMBAT',
   enemies: 'BOSS_TIMERS',
   worldTimers: 'BOSS_TIMERS',
 };
@@ -2167,6 +2181,66 @@ export function AdminPage() {
                     detail: 'Áp dụng nếu vũ khí không cấu hình riêng.',
                     example: 'Mặc định 30 STA.',
                   },
+                  {
+                    key: 'shallowSwimCostPerSec',
+                    label: 'Tiêu hao thể lực khi Bơi Nước Nông / giây',
+                    unit: '/s',
+                    min: 0.5,
+                    max: 60,
+                    step: 0.5,
+                    detail: 'Thể lực bị trừ mỗi giây khi di chuyển bơi trong vùng nước nông (SHALLOW_WATER).',
+                    example: 'Mặc định 7/s.',
+                  },
+                  {
+                    key: 'deepSwimCostPerSec',
+                    label: 'Tiêu hao thể lực khi Bơi Nước Sâu / giây',
+                    unit: '/s',
+                    min: 1,
+                    max: 80,
+                    step: 0.5,
+                    detail: 'Thể lực bị trừ mỗi giây khi bơi trong sông/hồ sâu (DEEP_WATER) — cao hơn nước nông.',
+                    example: 'Mặc định 15/s.',
+                  },
+                  {
+                    key: 'swimIdleDrainRatio',
+                    label: 'Tỷ lệ hao thể lực khi Đứng Nổi tại chỗ dưới nước',
+                    unit: '×',
+                    min: 0,
+                    max: 1.0,
+                    step: 0.05,
+                    detail: 'Nhân với mức tiêu hao của vùng nước khi đứng yên dưới nước. Đặt 0 để đứng yên không bị giảm thể lực (chỉ trừ khi bơi di chuyển).',
+                    example: 'Mặc định 0× (đứng yên không giảm).',
+                  },
+                  {
+                    key: 'drownDamagePerSec',
+                    label: 'Sát thương Chìm (Đuối nước) khi hết Thể lực / giây',
+                    unit: 'HP/s',
+                    min: 2,
+                    max: 100,
+                    step: 1,
+                    detail: 'Lượng máu mất mỗi giây khi cạn về 0 Thể lực dưới sông cho tới khi lên bờ, uống Bình Thể Lực hoặc hết máu.',
+                    example: 'Mặc định 14 HP/s.',
+                  },
+                  {
+                    key: 'swimSpeedMult',
+                    label: 'Hệ số tốc độ khi Bơi bình thường',
+                    unit: '×',
+                    min: 0.2,
+                    max: 1.2,
+                    step: 0.02,
+                    detail: 'Tỷ lệ tốc độ di chuyển khi còn thể lực dưới sông sâu.',
+                    example: 'Mặc định 0.58×.',
+                  },
+                  {
+                    key: 'drownSpeedMult',
+                    label: 'Hệ số tốc độ khi Đang Chìm (Hết thể lực)',
+                    unit: '×',
+                    min: 0.1,
+                    max: 0.8,
+                    step: 0.02,
+                    detail: 'Tốc độ di chuyển rất chậm khi nhân vật đang chìm cố ngoi vào bờ.',
+                    example: 'Mặc định 0.26×.',
+                  },
                 ]
               )}
 
@@ -2428,6 +2502,142 @@ export function AdminPage() {
                   />
                 </div>
               )}
+
+              {/* 13. Weapon Sell Pricing by Durability (Dynamic Shop Economy) */}
+              {(configGroup === 'ALL' || configGroup === 'COMBAT') && (
+                <div className="rounded-xl bg-stone-950/75 border border-emerald-500/35 px-4 py-3 flex items-start justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-bold text-emerald-200">
+                      Cho phép bán vũ khí trong kho đồ tại Cửa Hàng (tính giá theo độ bền)
+                    </div>
+                    <p className="text-[11px] text-stone-400 mt-0.5">
+                      Tắt công tắc này nếu muốn tạm khóa tab Bán Vũ Khí tại mọi Cửa Hàng trong game.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={config.weaponSell.enabled !== false}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        weaponSell: { ...prev.weaponSell, enabled: e.target.checked },
+                      }))
+                    }
+                    className="w-4 h-4 mt-1 accent-emerald-500 cursor-pointer shrink-0"
+                  />
+                </div>
+              )}
+              {renderSectionCard(
+                'weaponSell',
+                'Bán Vũ Khí Tại Cửa Hàng Theo Độ Bền (Weapon Sell Economy)',
+                'Cấu hình tỉ lệ thu mua, sàn giá khi vũ khí sắp vỡ, độ cong giảm giá theo độ bền & thưởng cường hóa',
+                <Sparkles className="w-4 h-4 text-emerald-300" />,
+                'bg-emerald-500/15 border-emerald-500/40',
+                [
+                  {
+                    key: 'baseSellRatio',
+                    label: 'Tỉ lệ giá bán cơ bản (so với giá mua khi bền 100%)',
+                    unit: '×',
+                    min: 0.05,
+                    max: 1.0,
+                    step: 0.05,
+                    detail: 'Áp dụng khi vũ khí không có sellPrice riêng: Giá gốc bán = Giá mua × Tỉ lệ này.',
+                    example: 'Mặc định 0.50 (bán lại 50% giá mua).',
+                  },
+                  {
+                    key: 'minDurabilityPriceRatio',
+                    label: 'Tỉ lệ giá sàn khi độ bền gần 0%',
+                    unit: '×',
+                    min: 0.0,
+                    max: 0.9,
+                    step: 0.05,
+                    detail: 'Vũ khí hỏng gần cạn vẫn thu lại tối thiểu bao nhiêu % giá bán gốc.',
+                    example: 'Mặc định 0.10 (10% giá bán gốc).',
+                  },
+                  {
+                    key: 'durabilityExponent',
+                    label: 'Độ cong giảm giá theo độ bền (Exponent)',
+                    unit: '^',
+                    min: 0.3,
+                    max: 3.0,
+                    step: 0.1,
+                    detail: '1.0 = giảm tuyến tính; >1.0 = vũ khí mòn càng mạnh giá rớt càng nhanh; <1.0 = giảm nhẹ hơn.',
+                    example: 'Mặc định 1.0 (bền 50% ≈ 55% giá bán).',
+                  },
+                  {
+                    key: 'upgradeBonusPerLevelPct',
+                    label: 'Thưởng thêm giá bán mỗi cấp cường hóa (+1..+N)',
+                    unit: '×/Lv',
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.05,
+                    detail: 'Mỗi cấp cường hóa cộng thêm bao nhiêu % vào giá thu mua.',
+                    example: 'Mặc định 0.15 (+15% mỗi cấp cường hóa).',
+                  },
+                  {
+                    key: 'fallbackCommonPrice',
+                    label: 'Giá gốc mặc định vũ khí Thường (Common)',
+                    unit: '✦',
+                    min: 1,
+                    max: 10000,
+                    step: 5,
+                    detail: 'Dùng khi vũ khí Common không có buyPrice/sellPrice trong catalog.',
+                    example: 'Mặc định 30.',
+                  },
+                  {
+                    key: 'fallbackRarePrice',
+                    label: 'Giá gốc mặc định vũ khí Hiếm (Rare)',
+                    unit: '✦',
+                    min: 1,
+                    max: 20000,
+                    step: 10,
+                    detail: 'Dùng khi vũ khí Rare không có buyPrice/sellPrice trong catalog.',
+                    example: 'Mặc định 80.',
+                  },
+                  {
+                    key: 'fallbackEpicPrice',
+                    label: 'Giá gốc mặc định vũ khí Sử Thi (Epic)',
+                    unit: '✦',
+                    min: 1,
+                    max: 50000,
+                    step: 20,
+                    detail: 'Dùng khi vũ khí Epic không có buyPrice/sellPrice trong catalog.',
+                    example: 'Mặc định 200.',
+                  },
+                  {
+                    key: 'fallbackLegendaryPrice',
+                    label: 'Giá gốc mặc định vũ khí Huyền Thoại (Legendary)',
+                    unit: '✦',
+                    min: 1,
+                    max: 100000,
+                    step: 50,
+                    detail: 'Dùng khi vũ khí Legendary không có buyPrice/sellPrice trong catalog.',
+                    example: 'Mặc định 500.',
+                  },
+                ]
+              )}
+              {(configGroup === 'ALL' || configGroup === 'COMBAT') && (
+                <div className="rounded-xl bg-stone-950/75 border border-emerald-500/25 px-4 py-2.5 text-[11px] text-stone-300 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-300">
+                    Xem nhanh giá bán mẫu (vũ khí giá mua 100 ✦, +0):
+                  </span>
+                  <div className="flex items-center gap-3 font-mono text-xs">
+                    {[1.0, 0.5, 0.1].map((r) => {
+                      const base = Math.max(1, Math.round(100 * config.weaponSell.baseSellRatio));
+                      const factor =
+                        config.weaponSell.minDurabilityPriceRatio +
+                        (1 - config.weaponSell.minDurabilityPriceRatio) *
+                          Math.pow(r, config.weaponSell.durabilityExponent);
+                      const val = Math.max(1, Math.round(base * factor));
+                      return (
+                        <span key={r} className="px-2 py-0.5 rounded bg-stone-900 border border-stone-700 text-amber-200">
+                          Bền {Math.round(r * 100)}% → <b>{val} ✦</b>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -2469,6 +2679,43 @@ export function AdminPage() {
           >
             <AdminMapAssetsTab pushToast={pushToast} />
           </Suspense>
+        )}
+
+        {/* ================= TAB 2d: WEATHER & 3D FOOTPRINTS ================= */}
+        {activeTab === 'WEATHER' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-sky-200 font-semibold">
+                Đang tải Kho Thời Tiết & Hiệu Ứng 3D...
+              </div>
+            }
+          >
+            <AdminWeatherTab pushToast={pushToast} />
+          </Suspense>
+        )}
+
+        {/* ================= TAB: DYNAMIC KEYBINDS ================= */}
+        {activeTab === 'KEYBINDS' && (
+          <AdminKeybindsTab
+            keybinds={config.keybinds}
+            saving={configSaving}
+            onChange={(nextKb) => setConfig((prev) => ({ ...prev, keybinds: nextKb }))}
+            onSave={async (nextKb) => {
+              const nextCfg = { ...config, keybinds: nextKb };
+              setConfig(nextCfg);
+              setConfigSaving(true);
+              const res = await saveAdminGameConfig(nextCfg);
+              setConfigSaving(false);
+              if (res.ok && res.config) {
+                setConfig(res.config);
+                setSavedConfig(res.config);
+                applyLiveGameConfig(res.config, { broadcast: true });
+                pushToast('ok', 'Đã lưu & áp dụng cấu hình Phím Điều Khiển live cho toàn bộ người chơi!');
+              } else {
+                pushToast('err', res.error || 'Không thể lưu cấu hình phím điều khiển.');
+              }
+            }}
+          />
         )}
 
         {/* ================= TAB: GAME MODE FEATURE TOGGLES ================= */}
@@ -2517,6 +2764,18 @@ export function AdminPage() {
               }
             }}
           />
+        )}
+
+        {activeTab === 'NPCS' && (
+          <Suspense
+            fallback={
+              <div className="rounded-2xl bg-stone-900/80 border border-stone-800 p-10 text-center text-xs text-amber-200 font-semibold">
+                Đang tải Kho NPC & Giao Dịch...
+              </div>
+            }
+          >
+            <AdminNpcsTab pushToast={pushToast} />
+          </Suspense>
         )}
 
         {/* ================= TAB 2d: CREATURE & BOSS ASSET LIBRARY ================= */}

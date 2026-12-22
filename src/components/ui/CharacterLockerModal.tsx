@@ -17,8 +17,15 @@ import {
 } from 'lucide-react';
 import {
   CHARACTER_ARCHETYPE_META,
+  CHARACTER_GENDER_META,
+  CHARACTER_GENDERS,
+  resolveSkinModelUrlForGender,
+  sanitizeCharacterGender,
   SKIN_EXCHANGE_LOCATION_META,
+  SKIN_VFX_PRESET_META,
+  type CharacterGender,
 } from '../../../shared/characterTypes.mjs';
+import { WEAPON_CLASS_META, type ItemWeaponClass } from '../../../shared/itemAssetTypes.mjs';
 import { useCharacterStore } from '../../store/useCharacterStore';
 import { useGameStore } from '../../store/useGameStore';
 import { useItemAssetStore } from '../../store/useItemAssetStore';
@@ -38,9 +45,11 @@ export function CharacterLockerModal() {
   const skins = useCharacterStore((s) => s.skins);
   const selectedCharacterId = useCharacterStore((s) => s.selectedCharacterId);
   const selectedSkins = useCharacterStore((s) => s.selectedSkins);
+  const selectedGenders = useCharacterStore((s) => s.selectedGenders);
   const unlockedSkinIds = useCharacterStore((s) => s.unlockedSkinIds);
   const selectCharacter = useCharacterStore((s) => s.selectCharacter);
   const selectSkin = useCharacterStore((s) => s.selectSkin);
+  const selectGender = useCharacterStore((s) => s.selectGender);
   const acquireSkin = useCharacterStore((s) => s.acquireSkin);
 
   const language = useGameStore((s) => s.language);
@@ -205,6 +214,18 @@ export function CharacterLockerModal() {
     }
   };
 
+  const activeGender: CharacterGender = sanitizeCharacterGender(
+    selectedGenders[activeChar.id],
+    activeChar.defaultGender || (activeChar.archetype === 'RANGER' ? 'FEMALE' : 'MALE')
+  );
+  const previewModelUrl =
+    resolveSkinModelUrlForGender(activeSkin, activeGender) || '/models/player.glb';
+
+  const handleSelectGender = async (gender: CharacterGender) => {
+    setFeedback(null);
+    await selectGender(activeChar.id, gender, profileId);
+  };
+
   const archMeta = CHARACTER_ARCHETYPE_META[activeChar.archetype] || CHARACTER_ARCHETYPE_META.CUSTOM;
 
   return (
@@ -294,16 +315,68 @@ export function CharacterLockerModal() {
                     <span>⚔ {ch.baseStats.baseAtk}</span>
                     <span>⚡ {ch.baseStats.maxStamina}</span>
                   </div>
+                  {ch.weaponConfig && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {ch.weaponConfig.allowedPrimaryWeapons.slice(0, 2).map((wc) => (
+                        <span
+                          key={`p-${wc}`}
+                          className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[9px] font-semibold text-amber-200"
+                        >
+                          {isEn ? '1: ' : 'Chính: '}
+                          {WEAPON_CLASS_META[wc as ItemWeaponClass]?.label?.[language] || wc}
+                        </span>
+                      ))}
+                      {ch.weaponConfig.allowedSecondaryWeapons.slice(0, 2).map((wc) => (
+                        <span
+                          key={`s-${wc}`}
+                          className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/30 text-[9px] font-semibold text-sky-200"
+                        >
+                          {isEn ? '2: ' : 'Phụ: '}
+                          {WEAPON_CLASS_META[wc as ItemWeaponClass]?.label?.[language] || wc}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </button>
               );
             })}
           </div>
 
-          {/* Center: 3D Preview + Action Bar */}
+          {/* Center: 3D Preview + Gender Toggle + Action Bar */}
           <div className="lg:col-span-5 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-stone-900/90 border border-stone-800">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-stone-300">
+                {isEn ? 'Character Gender' : 'Giới Tính Nhân Vật'}
+              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-stone-950 border border-stone-800">
+                {CHARACTER_GENDERS.map((g) => {
+                  const gMeta = CHARACTER_GENDER_META[g];
+                  const active = activeGender === g;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => void handleSelectGender(g)}
+                      className={`px-3 py-1 rounded-md text-xs font-extrabold transition flex items-center gap-1.5 ${
+                        active
+                          ? g === 'FEMALE'
+                            ? 'bg-pink-500/25 border border-pink-400/70 text-pink-200 shadow-[0_0_10px_rgba(244,114,182,0.22)]'
+                            : 'bg-sky-500/25 border border-sky-400/70 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.22)]'
+                          : 'text-stone-400 hover:text-stone-100 border border-transparent'
+                      }`}
+                    >
+                      <span>{gMeta.symbol}</span>
+                      <span>{isEn ? gMeta.label.en : gMeta.label.vi}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <CharacterPreview3D
-              modelUrl={activeSkin?.modelUrl || activeSkin?.defaultModelPath || '/models/player.glb'}
+              modelUrl={previewModelUrl}
               transform={activeSkin?.transform}
+              skinVfx={activeSkin?.skinVfx ?? null}
               skills={activeChar.skills}
               language={language}
               heightClass="h-64 sm:h-80"
@@ -417,6 +490,16 @@ export function CharacterLockerModal() {
                       <Flame className="w-3 h-3 text-orange-400" /> {Math.round(activeChar.baseStats.critRate * 100)}%
                     </div>
                   </div>
+                  {(activeChar.baseStats.basicAttackUsesStamina || activeChar.baseStats.secondaryAttackUsesStamina) && (
+                    <div className="mt-1.5 px-2 py-1 rounded bg-cyan-950/50 border border-cyan-500/30 text-[10px] text-cyan-200 flex items-center justify-between gap-2">
+                      <span>{isEn ? '⚡ Basic Attack Cost:' : '⚡ Đánh thường tốn Thể Lực:'}</span>
+                      <span className="font-mono font-bold">
+                        {activeChar.baseStats.basicAttackUsesStamina ? `LMB ${activeChar.baseStats.basicAttackStaminaCost}` : 'LMB 0'}
+                        {' · '}
+                        {activeChar.baseStats.secondaryAttackUsesStamina ? `RMB ${activeChar.baseStats.secondaryAttackStaminaCost}` : 'RMB 0'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* 4 Skills List */}
@@ -508,6 +591,26 @@ export function CharacterLockerModal() {
                           {sk.rarity}
                         </span>
                       </div>
+                      {sk.skinVfx && sk.skinVfx.auraPreset !== 'NONE' && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border"
+                            style={{
+                              borderColor: `${sk.skinVfx.primaryColor}66`,
+                              backgroundColor: `${sk.skinVfx.primaryColor}20`,
+                              color: sk.skinVfx.primaryColor,
+                            }}
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            {SKIN_VFX_PRESET_META[sk.skinVfx.auraPreset]?.label?.[language] || sk.skinVfx.auraPreset}
+                          </span>
+                          {sk.skinVfx.skillTintHex && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-purple-500/20 border border-purple-400/35 text-purple-200">
+                              {isEn ? 'Custom Skill VFX' : 'Đổi màu Skill'}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="mt-1 flex items-center justify-between text-[10px]">
                         <span className={owned ? 'text-emerald-400 font-semibold' : 'text-rose-300 font-semibold flex items-center gap-1'}>
                           {equipped

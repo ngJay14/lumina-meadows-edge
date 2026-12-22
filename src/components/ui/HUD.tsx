@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { CharacterSkillBar } from './CharacterSkillBar';
+import { useNpcStore } from '../../store/useNpcStore';
 import {
   AlertTriangle,
   Backpack,
@@ -33,6 +34,7 @@ import {
   Shield,
   ShieldAlert,
   Skull,
+  Snowflake,
   Sparkles,
   Sun,
   Sword,
@@ -57,8 +59,16 @@ import {
   useGameStore,
 } from '../../store/useGameStore';
 import { useItemAssetStore } from '../../store/useItemAssetStore';
+import { useWeatherStore } from '../../store/useWeatherStore';
 import { useCharacterStore } from '../../store/useCharacterStore';
-import { KEYBIND_ENTRIES } from '../../data/keybinds';
+import { getLiveGameConfig, useLiveKeybinds } from '../../data/gameConfig';
+import {
+  getKeybindLabel,
+  KEYBIND_ACTION_META,
+  KEYBIND_CATEGORIES,
+  KEYBIND_CATEGORY_META,
+  matchesKeybind,
+} from '../../../shared/keybindsConfig.mjs';
 import { gameRefs } from '../../store/gameRefs';
 import { RARITY_COLORS } from '../../data/weapons';
 import {
@@ -545,6 +555,30 @@ function drawMapCanvas(
     ctx.fill();
   }
 
+  // Live NPC Markers (supports moving/roaming NPCs in real time!)
+  if (store.mode !== 'PVP') {
+    for (const npcPos of gameRefs.npcPositions.values()) {
+      const [nx, nz] = toMap(npcPos.x, npcPos.z);
+      if (nx < -8 || nx > w + 8 || nz < -8 || nz > h + 8) continue;
+      const r = isExpanded ? 4.8 : 3.2;
+      ctx.save();
+      ctx.translate(nx, nz);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = npcPos.colorHex || '#f59e0b';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = isExpanded ? 1.5 : 1.0;
+      ctx.fillRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
+      ctx.strokeRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
+      ctx.restore();
+      if (isExpanded) {
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fef3c7';
+        ctx.fillText(lang === 'en' ? npcPos.nameEn : npcPos.nameVi, nx, nz - 8);
+      }
+    }
+  }
+
   // Multi-Boss Arena Markers
   const showNumerals = arenas.length > 1;
   for (let i = 0; i < arenas.length; i++) {
@@ -989,12 +1023,12 @@ function Minimap({ compact = false, targetFps = 15 }: { compact?: boolean; targe
   const zoom = MINIMAP_ZOOM_STEPS[zoomIdx];
   const expandedZoom = MINIMAP_ZOOM_STEPS[expandedZoomIdx];
 
-  // Keyboard shortcut [M] toggles expanded map modal
+  // Keyboard shortcut toggles expanded map modal (dynamic keybind)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyM') {
+      if (matchesKeybind(e.code, 'worldMap', getLiveGameConfig().keybinds)) {
         setExpanded((v) => {
           const next = !v;
           if (!next) setSelectedPoi(null);
@@ -2343,6 +2377,13 @@ export function HUD() {
   const roomPlayers = useGameStore((s) => s.roomPlayers);
   const inStealthBush = useGameStore((s) => s.inStealthBush);
   const isSwimming = useGameStore((s) => s.isSwimming);
+  const isDrowning = useGameStore((s) => s.isDrowning);
+  const swimWaterDepth = useGameStore((s) => s.swimWaterDepth);
+  const nearbyNpc = useNpcStore((s) => s.nearbyNpc);
+  const npcActiveQuests = useNpcStore((s) => s.activeQuests);
+  const npcById = useNpcStore((s) => s.byId);
+  const openNpcModal = useNpcStore((s) => s.openNpcModal);
+  const keybinds = useLiveKeybinds();
   const inMudSlow = useGameStore((s) => s.inMudSlow);
   const inBossMud = useGameStore((s) => s.inBossMud);
   const stealthBrokenUntil = useGameStore((s) => s.stealthBrokenUntil);
@@ -2360,6 +2401,19 @@ export function HUD() {
   const perkFlashColor = useGameStore((s) => s.perkFlashColor);
   const isNight = useGameStore((s) => s.isNight);
   const dayNightRemainingSec = useGameStore((s) => s.dayNightRemainingSec);
+  const activeWeatherId = useWeatherStore((s) => s.activeWeatherId);
+  const weatherPhase = useWeatherStore((s) => s.weatherPhase);
+  const weatherRemainingSec = useWeatherStore((s) => s.phaseRemainingSec);
+  const nextWeatherId = useWeatherStore((s) => s.nextWeatherId);
+  const weatherPresetsById = useWeatherStore((s) => s.presetsById);
+  const activeWeatherPreset = weatherPresetsById[activeWeatherId] || null;
+  const nextWeatherPreset = weatherPresetsById[nextWeatherId] || null;
+  const weatherCountdownLabel =
+    weatherRemainingSec > 0
+      ? `${String(Math.floor(weatherRemainingSec / 60)).padStart(2, '0')}:${String(
+          weatherRemainingSec % 60
+        ).padStart(2, '0')}`
+      : '';
   const shrineLit = useGameStore((s) => s.shrineLit);
   const torchActiveUntil = useGameStore((s) => s.torchActiveUntil);
   const torchDurationMs = useGameStore((s) => s.torchDurationMs);
@@ -2378,6 +2432,9 @@ export function HUD() {
   const healPlayerWithPotion = useGameStore((s) => s.healPlayerWithPotion);
   const useStaminaItem = useGameStore((s) => s.useStaminaItem);
   const primaryCurrency = useItemAssetStore((s) => s.primaryCurrency);
+  const activeCharacter = useCharacterStore((s) =>
+    s.characters.find((c) => c.id === s.selectedCharacterId) ?? null
+  );
   const staminaCatalog = useItemAssetStore((s) => s.staminaItems);
   const openInspectCurrency = useItemAssetStore((s) => s.openInspectCurrency);
   const toggleMute = useGameStore((s) => s.toggleMute);
@@ -2405,13 +2462,13 @@ export function HUD() {
   const [utilityDrawerOpen, setUtilityDrawerOpen] = useState(false);
   const [keybindsOpen, setKeybindsOpen] = useState(false);
 
-  // PC hotkeys for Quick Utility Drawer [U] and Keybind Cheat-Sheet [F1]
+  // PC hotkeys for Quick Utility Drawer & Keybind Cheat-Sheet [F1]
   useEffect(() => {
     if (!started) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      if (e.code === 'KeyU') {
+      if (matchesKeybind(e.code, 'quickDrawer', getLiveGameConfig().keybinds)) {
         setUtilityDrawerOpen((prev) => !prev);
       } else if (e.code === 'F1') {
         e.preventDefault();
@@ -2693,10 +2750,12 @@ export function HUD() {
               <div className="flex-1 min-w-0">
                 {/* HP Bar */}
                 <div className="flex items-center justify-between text-[11px] mb-0.5">
-                  <span className="font-semibold text-stone-200 tracking-wide truncate">
+                  <span className="font-semibold text-stone-200 tracking-wide truncate uppercase">
                     {mode === 'COOP' || mode === 'PVP'
                       ? playerName
-                      : tr(language, 'HIỆP SĨ RỪNG', 'WARDEN')}
+                      : activeCharacter
+                        ? (language === 'en' ? activeCharacter.name.en : activeCharacter.name.vi)
+                        : tr(language, 'HIỆP SĨ RỪNG', 'WARDEN')}
                   </span>
                   <span
                     className={`font-mono font-bold shrink-0 ${hpTextColorCls} ${
@@ -2932,6 +2991,56 @@ export function HUD() {
                 </span>
               )}
             </div>
+
+            {/* Active Biome Weather Pill */}
+            {!isPvp && activeWeatherPreset && (
+              <div
+                title={
+                  language === 'vi'
+                    ? `${activeWeatherPreset.name.vi}: ${activeWeatherPreset.playerEffects.statusLabel.vi}`
+                    : `${activeWeatherPreset.name.en}: ${activeWeatherPreset.playerEffects.statusLabel.en}`
+                }
+                className={`inline-flex items-center gap-1 rounded-full border font-bold tracking-wide shadow-lg whitespace-nowrap bg-slate-950/88 border-sky-400/45 text-sky-100 ${
+                  isCompactLandscape
+                    ? 'px-1.5 py-0.5 text-[9px]'
+                    : 'px-2 py-0.5 text-[9px] xl:px-2.5 xl:py-1 xl:text-[10px]'
+                }`}
+              >
+                {activeWeatherPreset.iconKey === 'snow' || activeWeatherPreset.iconKey === 'blizzard' ? (
+                  <Snowflake className="w-3 h-3 text-sky-300 shrink-0" />
+                ) : activeWeatherPreset.iconKey === 'rain' ? (
+                  <Droplets className="w-3 h-3 text-cyan-300 shrink-0" />
+                ) : activeWeatherPreset.iconKey === 'storm' ? (
+                  <Zap className="w-3 h-3 text-amber-300 shrink-0" />
+                ) : activeWeatherPreset.iconKey === 'sand' ? (
+                  <Wind className="w-3 h-3 text-amber-400 shrink-0" />
+                ) : activeWeatherPreset.iconKey === 'heat' ? (
+                  <Flame className="w-3 h-3 text-orange-400 shrink-0" />
+                ) : activeWeatherPreset.iconKey === 'sakura' || activeWeatherPreset.iconKey === 'spore' ? (
+                  <Sparkles className="w-3 h-3 text-pink-300 shrink-0" />
+                ) : activeWeatherPreset.iconKey === 'leaf' ? (
+                  <Leaf className="w-3 h-3 text-orange-300 shrink-0" />
+                ) : (
+                  <Cloud className="w-3 h-3 text-sky-200 shrink-0" />
+                )}
+                <span>{language === 'vi' ? activeWeatherPreset.name.vi : activeWeatherPreset.name.en}</span>
+                {weatherCountdownLabel && weatherPhase === 'ACTIVE' && (
+                  <span className="font-mono text-[9px] font-bold text-amber-200/95">
+                    • {weatherCountdownLabel}
+                  </span>
+                )}
+                {!isCompactLandscape && weatherCountdownLabel && weatherPhase === 'CALM' && nextWeatherPreset && (
+                  <span className="hidden lg:inline font-mono text-[9px] font-semibold text-sky-300/85">
+                    • {language === 'vi' ? nextWeatherPreset.name.vi : nextWeatherPreset.name.en} ({weatherCountdownLabel})
+                  </span>
+                )}
+                {!isCompactLandscape && activeWeatherPreset.id !== 'weather_clear' && (
+                  <span className="hidden xl:inline text-[9px] font-semibold text-sky-300/90">
+                    • {language === 'vi' ? activeWeatherPreset.playerEffects.statusLabel.vi : activeWeatherPreset.playerEffects.statusLabel.en}
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Difficulty Badge Pill (hidden on mobile during active Boss fight to keep viewport clear) */}
             {!tutorialMode && !(isCompactLandscape && contextualBoss) && (
@@ -3214,7 +3323,7 @@ export function HUD() {
                   type="button"
                   onClick={() => {
                     setUtilityDrawerOpen(false);
-                    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyM' }));
+                    window.dispatchEvent(new KeyboardEvent('keydown', { code: getLiveGameConfig().keybinds.worldMap.primary || 'KeyM' }));
                   }}
                   className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/30 text-stone-200 text-[11px] font-bold transition active:scale-95"
                 >
@@ -3579,6 +3688,28 @@ export function HUD() {
               {inBossMud ? 'Bị làm chậm • Bùn Độc' : 'Bị làm chậm'}
             </div>
           )}
+          {!isPvp &&
+            activeWeatherPreset &&
+            activeWeatherPreset.id !== 'weather_clear' &&
+            (Math.abs(activeWeatherPreset.playerEffects.moveSpeedMult - 1) > 0.01 ||
+              activeWeatherPreset.playerEffects.windPushForce > 0.05 ||
+              Math.abs(activeWeatherPreset.playerEffects.staminaDrainMult - 1) > 0.02 ||
+              Math.abs(activeWeatherPreset.playerEffects.staminaRegenMult - 1) > 0.02) && (
+              <div
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold shadow-lg ${
+                  activeWeatherPreset.playerEffects.moveSpeedMult < 0.99 ||
+                  activeWeatherPreset.playerEffects.staminaDrainMult > 1.05 ||
+                  activeWeatherPreset.playerEffects.windPushForce > 0.05
+                    ? 'bg-sky-950/92 border-sky-400/80 text-sky-100'
+                    : 'bg-emerald-950/92 border-emerald-400/80 text-emerald-100'
+                }`}
+              >
+                <Wind className="w-3.5 h-3.5 shrink-0" />
+                {language === 'vi'
+                  ? `${activeWeatherPreset.name.vi}: ${activeWeatherPreset.playerEffects.statusLabel.vi}`
+                  : `${activeWeatherPreset.name.en}: ${activeWeatherPreset.playerEffects.statusLabel.en}`}
+              </div>
+            )}
           {rootedRemMs > 0 && (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/95 border border-rose-400 text-rose-200 text-[11px] font-extrabold shadow-lg animate-pulse">
               <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
@@ -3652,9 +3783,31 @@ export function HUD() {
               </div>
             )}
             {isSwimming && (
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/92 border border-cyan-400/80 text-cyan-200 text-xs font-bold shadow-lg">
-                <Droplets className="w-3.5 h-3.5 text-cyan-300" />
-                {tr(language, 'Đang bơi • Không thể sử dụng vũ khí', 'Swimming • Weapons Disabled')}
+              <div
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold shadow-lg ${
+                  isDrowning
+                    ? 'bg-rose-950/95 border-rose-400 text-rose-100 animate-pulse shadow-[0_0_16px_rgba(244,63,94,0.6)]'
+                    : 'bg-cyan-950/92 border-cyan-400/80 text-cyan-200'
+                }`}
+              >
+                <Droplets className={`w-3.5 h-3.5 ${isDrowning ? 'text-rose-300' : 'text-cyan-300'}`} />
+                {isDrowning
+                  ? tr(
+                      language,
+                      `⚠ ĐANG CHÌM! Hết thể lực — Bơi vào bờ hoặc uống Bình Thể Lực [${getKeybindLabel('staminaItem', keybinds)}]`,
+                      `⚠ DROWNING! Out of Stamina — Swim to shore or drink Stamina [${getKeybindLabel('staminaItem', keybinds)}]`
+                    )
+                  : swimWaterDepth === 'DEEP'
+                    ? tr(
+                        language,
+                        `Đang bơi (Nước sâu • Hao thể lực khi di chuyển) • Đứng yên giữ thể lực / [${getKeybindLabel('staminaItem', keybinds)}]`,
+                        `Swimming (Deep Water • Drains while moving) • Stay still to conserve / [${getKeybindLabel('staminaItem', keybinds)}]`
+                      )
+                    : tr(
+                        language,
+                        `Đang bơi (Nước nông • Hao thể lực khi di chuyển) • Đứng yên giữ thể lực / [${getKeybindLabel('staminaItem', keybinds)}]`,
+                        `Swimming (Shallow Water • Drains while moving) • Stay still to conserve / [${getKeybindLabel('staminaItem', keybinds)}]`
+                      )}
               </div>
             )}
             {inMudSlow && (
@@ -3669,6 +3822,66 @@ export function HUD() {
                 {inBossMud
                   ? tr(language, 'Bị làm chậm • Bùn Độc', 'Slowed • Toxic Mire')
                   : tr(language, 'Bị làm chậm trong vũng lầy', 'Slowed in Mud Puddle')}
+              </div>
+            )}
+            {!isPvp &&
+              activeWeatherPreset &&
+              activeWeatherPreset.id !== 'weather_clear' &&
+              (Math.abs(activeWeatherPreset.playerEffects.moveSpeedMult - 1) > 0.01 ||
+                activeWeatherPreset.playerEffects.windPushForce > 0.05 ||
+                Math.abs(activeWeatherPreset.playerEffects.staminaDrainMult - 1) > 0.02 ||
+                Math.abs(activeWeatherPreset.playerEffects.staminaRegenMult - 1) > 0.02) && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold shadow-lg ${
+                    activeWeatherPreset.playerEffects.moveSpeedMult < 0.99 ||
+                    activeWeatherPreset.playerEffects.staminaDrainMult > 1.05 ||
+                    activeWeatherPreset.playerEffects.windPushForce > 0.05
+                      ? 'bg-sky-950/92 border-sky-400/80 text-sky-100'
+                      : 'bg-emerald-950/92 border-emerald-400/80 text-emerald-100'
+                  }`}
+                >
+                  <Wind className="w-3.5 h-3.5 shrink-0" />
+                  {language === 'vi'
+                    ? `${activeWeatherPreset.name.vi} • ${activeWeatherPreset.playerEffects.statusLabel.vi}`
+                    : `${activeWeatherPreset.name.en} • ${activeWeatherPreset.playerEffects.statusLabel.en}`}
+                </div>
+              )}
+            {nearbyNpc && (
+              <button
+                type="button"
+                onClick={() => openNpcModal(nearbyNpc.npcId, nearbyNpc.instanceId)}
+                className="pointer-events-auto inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-stone-950/92 hover:bg-amber-950/90 border border-amber-400/80 text-amber-100 text-xs font-extrabold shadow-xl transition active:scale-95"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-amber-300" />
+                <span>
+                  [{getKeybindLabel('interact', keybinds)}]{' '}
+                  {tr(language, 'Nói chuyện với', 'Talk to')}{' '}
+                  {language === 'en' ? nearbyNpc.name.en : nearbyNpc.name.vi}
+                </span>
+              </button>
+            )}
+            {Object.keys(npcActiveQuests).length > 0 && (
+              <div className="pointer-events-none flex flex-wrap justify-center gap-1.5">
+                {Object.values(npcActiveQuests).slice(0, 2).map((prog) => {
+                  const q = npcById[prog.npcId]?.quests?.find((x) => x.id === prog.questId);
+                  if (!q) return null;
+                  return (
+                    <div
+                      key={prog.questId}
+                      className={`px-2.5 py-1 rounded-full border text-[10px] font-bold shadow ${
+                        prog.completed
+                          ? 'bg-emerald-950/90 border-emerald-400/70 text-emerald-200'
+                          : 'bg-stone-950/88 border-amber-500/45 text-amber-200'
+                      }`}
+                    >
+                      📜 {language === 'en' ? q.title.en : q.title.vi}:{' '}
+                      <span className="font-mono">
+                        {prog.progress}/{prog.targetCount}
+                      </span>
+                      {prog.completed ? (language === 'en' ? ' ✓ Return to NPC' : ' ✓ Quay về nhận thưởng') : ''}
+                    </div>
+                  );
+                })}
               </div>
             )}
             {rootedRemMs > 0 && (
@@ -3727,17 +3940,23 @@ export function HUD() {
             )}
 
             <div className="flex items-center gap-1 lg:gap-1.5 xl:gap-2.5 bg-stone-950/90 border-2 border-amber-700/60 rounded-2xl p-1.5 xl:p-2 shadow-2xl">
-              {/* Slot 1: Equipped Melee + Ref-driven Cooldown Sweep & Combo Badge (0 HUD re-renders!) */}
+              {/* Slot 1: Equipped Primary Weapon [LMB] + Ref-driven Cooldown Sweep & Combo Badge (0 HUD re-renders!) */}
               <div
                 data-tour="skill-melee"
                 className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden transition-opacity ${
                   isSwimming ? 'opacity-35 grayscale' : ''
                 }`}
                 style={{ borderColor: meleeColor }}
-                title={`${getWeaponDisplayName(player.equippedMelee, language)} (+${player.equippedMelee.damageBonus} ATK)`}
+                title={`${tr(language, 'Vũ khí Chính', 'Primary')}: ${getWeaponDisplayName(player.equippedMelee, language)} (+${player.equippedMelee.damageBonus} ATK)`}
               >
                 <DesktopMeleeLiveOverlay />
-                <Sword className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
+                {player.equippedMelee.type === 'BOW' || player.equippedMelee.type === 'CROSSBOW' ? (
+                  <Crosshair className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
+                ) : player.equippedMelee.type === 'STAFF' ? (
+                  <Sparkles className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
+                ) : (
+                  <Sword className="w-5 h-5 xl:w-6 xl:h-6 relative z-10" style={{ color: meleeColor }} />
+                )}
                 <span className="text-[8px] xl:text-[9px] text-stone-200 font-semibold truncate w-full text-center mt-0.5 xl:mt-1 relative z-10">
                   {player.equippedMelee.isUnarmed
                     ? tr(language, 'Tay Không', 'Unarmed')
@@ -3756,55 +3975,82 @@ export function HUD() {
                     />
                   </div>
                 )}
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
+                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300/90 z-10">
                   LMB
                 </span>
               </div>
 
-              {/* Slot 2: Equipped Bow + Arrow Count */}
-              <div
-                data-tour="skill-bow"
-                className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden transition-opacity ${
-                  isSwimming ? 'opacity-35 grayscale' : ''
-                }`}
-                style={{ borderColor: bowColor }}
-                title={`${getWeaponDisplayName(player.equippedBow, language)} (+${player.equippedBow.damageBonus} ATK)`}
-              >
-                {bowShotCdPct > 0 && (
+              {/* Slot 2: Equipped Secondary Weapon [RMB] */}
+              {(() => {
+                const secType = player.equippedBow.type;
+                const usesAmmo = secType === 'BOW' || secType === 'CROSSBOW';
+                return (
                   <div
-                    className="absolute inset-x-0 bottom-0 bg-stone-950/75 pointer-events-none"
-                    style={{ height: `${bowShotCdPct}%` }}
-                  />
-                )}
-                <Crosshair className="w-4 h-4 xl:w-5 xl:h-5 relative z-10" style={{ color: bowColor }} />
-                <span className="text-[9px] xl:text-[10px] font-mono font-bold text-amber-200 mt-0.5 relative z-10">
-                  {player.arrows}/{player.maxArrows}
-                  {(player.equippedBow.upgradeLevel ?? 0) > 0
-                    ? ` +${player.equippedBow.upgradeLevel}`
-                    : ''}
-                </span>
-                <div className="w-9 xl:w-12 h-1 xl:h-1.5 rounded-full bg-stone-950 border border-stone-700 overflow-hidden mt-0.5 relative z-10">
-                  <div
-                    className={`h-full transition-all duration-75 ${
-                      isRegenArrow
-                        ? 'bg-gradient-to-r from-amber-500 to-yellow-300'
-                        : 'bg-emerald-400'
+                    data-tour="skill-bow"
+                    className={`relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 border-2 flex flex-col items-center justify-center p-1 shadow-inner overflow-hidden transition-opacity ${
+                      isSwimming ? 'opacity-35 grayscale' : ''
                     }`}
-                    style={{ width: `${arrowRegenPct}%` }}
-                  />
-                </div>
-                {bowDurPct !== null && (
-                  <div className="absolute bottom-0 inset-x-1 h-[3px] rounded-full bg-stone-950/90 overflow-hidden z-10">
-                    <div
-                      className={`h-full ${bowDurPct <= 25 ? 'bg-rose-500' : 'bg-sky-400'}`}
-                      style={{ width: `${bowDurPct}%` }}
-                    />
+                    style={{ borderColor: bowColor }}
+                    title={`${tr(language, 'Vũ khí Phụ', 'Secondary')}: ${getWeaponDisplayName(player.equippedBow, language)} (+${player.equippedBow.damageBonus} ATK)`}
+                  >
+                    {bowShotCdPct > 0 && (
+                      <div
+                        className="absolute inset-x-0 bottom-0 bg-stone-950/75 pointer-events-none"
+                        style={{ height: `${bowShotCdPct}%` }}
+                      />
+                    )}
+                    {secType === 'SHIELD' ? (
+                      <Shield className="w-4 h-4 xl:w-5 xl:h-5 relative z-10" style={{ color: bowColor }} />
+                    ) : secType === 'ORB' || secType === 'GRIMOIRE' ? (
+                      <Sparkles className="w-4 h-4 xl:w-5 xl:h-5 relative z-10" style={{ color: bowColor }} />
+                    ) : secType === 'DAGGER' || secType === 'SWORD' ? (
+                      <Sword className="w-4 h-4 xl:w-5 xl:h-5 relative z-10" style={{ color: bowColor }} />
+                    ) : (
+                      <Crosshair className="w-4 h-4 xl:w-5 xl:h-5 relative z-10" style={{ color: bowColor }} />
+                    )}
+                    {usesAmmo ? (
+                      <>
+                        <span className="text-[9px] xl:text-[10px] font-mono font-bold text-amber-200 mt-0.5 relative z-10">
+                          {player.arrows}/{player.maxArrows}
+                          {(player.equippedBow.upgradeLevel ?? 0) > 0
+                            ? ` +${player.equippedBow.upgradeLevel}`
+                            : ''}
+                        </span>
+                        <div className="w-9 xl:w-12 h-1 xl:h-1.5 rounded-full bg-stone-950 border border-stone-700 overflow-hidden mt-0.5 relative z-10">
+                          <div
+                            className={`h-full transition-all duration-75 ${
+                              isRegenArrow
+                                ? 'bg-gradient-to-r from-amber-500 to-yellow-300'
+                                : 'bg-emerald-400'
+                            }`}
+                            style={{ width: `${arrowRegenPct}%` }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-[8px] xl:text-[9px] text-stone-200 font-semibold truncate w-full text-center mt-0.5 xl:mt-1 relative z-10">
+                        {player.equippedBow.isUnarmed
+                          ? tr(language, 'Trống', 'Empty')
+                          : player.equippedBow.name.split(' ')[0]}
+                        {(player.equippedBow.upgradeLevel ?? 0) > 0
+                          ? ` +${player.equippedBow.upgradeLevel}`
+                          : ''}
+                      </span>
+                    )}
+                    {bowDurPct !== null && (
+                      <div className="absolute bottom-0 inset-x-1 h-[3px] rounded-full bg-stone-950/90 overflow-hidden z-10">
+                        <div
+                          className={`h-full ${bowDurPct <= 25 ? 'bg-rose-500' : 'bg-sky-400'}`}
+                          style={{ width: `${bowDurPct}%` }}
+                        />
+                      </div>
+                    )}
+                    <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-sky-300/90 z-10">
+                      RMB
+                    </span>
                   </div>
-                )}
-                <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-stone-400 z-10">
-                  RMB
-                </span>
-              </div>
+                );
+              })()}
 
               {/* Slot 3: Weapon Art [R] */}
               <div
@@ -3841,23 +4087,27 @@ export function HUD() {
                     : 'Rare+'}
                 </span>
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300 z-10">
-                  R
+                  {getKeybindLabel('weaponArt', keybinds)}
                 </span>
               </div>
 
-              {/* Slot 4: Tactical Item [G] (Smoke Bomb / Bear Trap) */}
+              {/* Slot 4: Tactical Item (Smoke Bomb / Bear Trap) */}
               <button
                 type="button"
-                onClick={() => useNextTacticalItem()}
-                disabled={!nextTactical}
-                className="pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 disabled:opacity-45 border-2 border-sky-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95"
+                onClick={() => {
+                  if (!isSwimming) useNextTacticalItem();
+                }}
+                disabled={!nextTactical || isSwimming}
+                className={`pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 disabled:opacity-40 border-2 border-sky-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95 ${
+                  isSwimming ? 'grayscale' : ''
+                }`}
                 title={
                   nextTactical
-                    ? `[G] ${TACTICAL_TEXT_I18N[language][nextTactical].name}`
+                    ? `[${getKeybindLabel('tacticalItem', keybinds)}] ${TACTICAL_TEXT_I18N[language][nextTactical].name}`
                     : tr(
                         language,
-                        'Mua Bom Khói / Bẫy Gấu tại Bàn Rèn [B]',
-                        'Buy Smoke Bomb / Bear Trap at Forge [B]'
+                        `Mua Bom Khói / Bẫy Gấu tại Bàn Rèn [${getKeybindLabel('forge', keybinds)}]`,
+                        `Buy Smoke Bomb / Bear Trap at Forge [${getKeybindLabel('forge', keybinds)}]`
                       )
                 }
               >
@@ -3876,21 +4126,25 @@ export function HUD() {
                     : tr(language, 'Trống', 'Empty')}
                 </span>
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  G
+                  {getKeybindLabel('tacticalItem', keybinds)}
                 </span>
                 <span className="absolute -top-1.5 -right-1.5 px-1.5 rounded-full bg-sky-500 text-stone-950 text-[9px] font-extrabold">
                   {player.tacticalItems.length}/2
                 </span>
               </button>
 
-              {/* Slot 5: Torch [T] (20s warm light, stackable up to 5) */}
+              {/* Slot 5: Torch (20s warm light, stackable up to 5) */}
               <button
                 type="button"
                 data-tour="skill-torch"
-                onClick={() => useTorch()}
-                disabled={player.torches <= 0 && !torchActive}
+                onClick={() => {
+                  if (!isSwimming) useTorch();
+                }}
+                disabled={(player.torches <= 0 && !torchActive) || isSwimming}
                 className={`pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 flex flex-col items-center justify-center p-1 transition active:scale-95 overflow-hidden ${
-                  torchActive
+                  isSwimming
+                    ? 'border-stone-700 opacity-35 grayscale'
+                    : torchActive
                     ? 'border-orange-400 shadow-[0_0_16px_rgba(251,146,60,0.55)]'
                     : player.torches > 0
                     ? 'border-orange-500/70'
@@ -3898,8 +4152,8 @@ export function HUD() {
                 }`}
                 title={tr(
                   language,
-                  'Bật Đuốc [T] — Chiếu sáng rộng 16.5m trong 20 giây (Mua tại Bàn Rèn [B])',
-                  'Light Torch [T] — 16.5m warm light for 20s (Buy at Forge [B])'
+                  `Bật Đuốc [${getKeybindLabel('torch', keybinds)}] — Chiếu sáng rộng 16.5m trong 20 giây (Mua tại Bàn Rèn [${getKeybindLabel('forge', keybinds)}])`,
+                  `Light Torch [${getKeybindLabel('torch', keybinds)}] — 16.5m warm light for 20s (Buy at Forge [${getKeybindLabel('forge', keybinds)}])`
                 )}
               >
                 {torchActive && (
@@ -3917,7 +4171,7 @@ export function HUD() {
                   {torchActive ? `${(torchRemMs / 1000).toFixed(1)}s` : `x${player.torches}`}
                 </span>
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300 z-10">
-                  T
+                  {getKeybindLabel('torch', keybinds)}
                 </span>
                 {torchActive && player.torches > 0 && (
                   <span className="absolute top-0.5 right-1 text-[8px] font-mono font-bold text-orange-300 z-10">
@@ -3926,35 +4180,52 @@ export function HUD() {
                 )}
               </button>
 
-              {/* Slot 6: Health Potion [Q] */}
+              {/* Slot 6: Health Potion */}
               <button
                 type="button"
-                onClick={healPlayerWithPotion}
-                className="pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 border-emerald-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95"
-                title={tr(language, 'Uống Bình Máu (Hồi 40% Máu tối đa)', 'Drink Health Potion (Heals 40% Max HP)')}
+                disabled={isSwimming}
+                onClick={() => {
+                  if (!isSwimming) healPlayerWithPotion();
+                }}
+                className={`pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 border-emerald-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95 ${
+                  isSwimming ? 'opacity-35 grayscale' : ''
+                }`}
+                title={tr(
+                  language,
+                  `Uống Bình Máu [${getKeybindLabel('healPotion', keybinds)}] (Hồi 40% Máu tối đa)`,
+                  `Drink Health Potion [${getKeybindLabel('healPotion', keybinds)}] (Heals 40% Max HP)`
+                )}
               >
                 <FlaskConical className="w-5 h-5 xl:w-6 xl:h-6 text-rose-400" />
                 <span className="text-[10px] xl:text-xs font-mono font-bold text-emerald-300 mt-0.5">
                   x{player.potions}
                 </span>
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-amber-300">
-                  Q
+                  {getKeybindLabel('healPotion', keybinds)}
                 </span>
               </button>
 
-              {/* Slot 6b: Stamina Recovery Item [C] */}
+              {/* Slot 6b: Stamina Recovery Item (Usable even while swimming/drowning!) */}
               <button
                 type="button"
                 onClick={() => useStaminaItem()}
-                className="pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 border-cyan-500/70 flex flex-col items-center justify-center p-1 transition active:scale-95"
-                title={tr(language, 'Dùng Vật Phẩm Hồi Thể Lực [C]', 'Use Stamina Recovery Item [C]')}
+                className={`pointer-events-auto relative w-12 h-12 lg:w-14 lg:h-14 xl:w-16 xl:h-16 rounded-xl bg-stone-900/95 hover:bg-stone-800 border-2 flex flex-col items-center justify-center p-1 transition active:scale-95 ${
+                  isDrowning && staminaItemTotal > 0
+                    ? 'border-cyan-300 ring-2 ring-cyan-300/80 animate-pulse shadow-[0_0_16px_rgba(34,211,238,0.75)]'
+                    : 'border-cyan-500/70'
+                }`}
+                title={tr(
+                  language,
+                  `Dùng Vật Phẩm Hồi Thể Lực [${getKeybindLabel('staminaItem', keybinds)}] (Dùng được cả khi đang bơi)`,
+                  `Use Stamina Recovery Item [${getKeybindLabel('staminaItem', keybinds)}] (Usable while swimming)`
+                )}
               >
                 <Zap className="w-5 h-5 xl:w-6 xl:h-6 text-cyan-300" />
                 <span className="text-[10px] xl:text-xs font-mono font-bold text-cyan-200 mt-0.5">
                   x{staminaItemTotal}
                 </span>
                 <span className="absolute top-0.5 left-1 text-[8px] xl:text-[9px] font-bold text-cyan-300">
-                  C
+                  {getKeybindLabel('staminaItem', keybinds)}
                 </span>
               </button>
             </div>
@@ -3965,11 +4236,13 @@ export function HUD() {
             <RoomChatBox compact={false} inline />
             <div
               data-tour="skill-dodge"
-              className="hidden md:flex items-center gap-2 bg-stone-950/90 border border-stone-700/70 rounded-xl px-3 py-1.5 text-[11px] text-stone-300 shadow-lg whitespace-nowrap"
+              className={`hidden md:flex items-center gap-2 bg-stone-950/90 border border-stone-700/70 rounded-xl px-3 py-1.5 text-[11px] text-stone-300 shadow-lg whitespace-nowrap ${
+                isSwimming ? 'opacity-45 grayscale' : ''
+              }`}
             >
               <div className="flex flex-col gap-1 min-w-[96px]">
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-semibold text-stone-100">Space</span>
+                  <span className="font-semibold text-stone-100">{getKeybindLabel('dodge', keybinds)}</span>
                   <span
                     className={dodgeReady ? 'text-sky-300 font-semibold' : 'font-mono text-amber-300'}
                   >
@@ -3999,14 +4272,14 @@ export function HUD() {
         </div>
       )}
 
-      {/* Compact PC Keybinds Cheat-Sheet Modal ([F1]) */}
+      {/* Compact PC Keybinds Cheat-Sheet Modal ([F1]) — 100% synced from live Admin Keybinds! */}
       {keybindsOpen && (
         <div
           className="pointer-events-auto fixed inset-0 z-[65] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setKeybindsOpen(false)}
         >
           <div
-            className="w-full max-w-[520px] rounded-2xl bg-[#16100c] border-2 border-[#7c5a3a]/85 shadow-2xl p-4 space-y-3"
+            className="w-full max-w-[580px] rounded-2xl bg-[#16100c] border-2 border-[#7c5a3a]/85 shadow-2xl p-4 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
@@ -4022,23 +4295,21 @@ export function HUD() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[65vh] overflow-y-auto pr-1">
-              {(['COMBAT', 'UTILITY'] as const).map((cat) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[68vh] overflow-y-auto pr-1">
+              {KEYBIND_CATEGORIES.map((cat) => (
                 <div key={cat} className="space-y-1.5">
                   <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400/90 px-1">
-                    {cat === 'COMBAT'
-                      ? tr(language, 'Chiến đấu & Di chuyển', 'Combat & Movement')
-                      : tr(language, 'Tiện ích & Cửa sổ', 'Utilities & Windows')}
+                    {language === 'en' ? KEYBIND_CATEGORY_META[cat].en : KEYBIND_CATEGORY_META[cat].vi}
                   </div>
                   <div className="space-y-1">
-                    {KEYBIND_ENTRIES.filter((k) => k.category === cat).map((kb) => (
+                    {KEYBIND_ACTION_META.filter((k) => k.category === cat).map((kb) => (
                       <div
                         key={kb.id}
                         className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0f0b08] border border-stone-800 text-[11px]"
                       >
                         <span className="text-stone-300">{language === 'en' ? kb.label.en : kb.label.vi}</span>
                         <kbd className="px-1.5 py-0.5 rounded bg-stone-800 border border-amber-500/40 text-amber-200 font-mono text-[10px] font-bold shrink-0">
-                          {kb.keyLabel}
+                          {getKeybindLabel(kb.id, keybinds, true)}
                         </kbd>
                       </div>
                     ))}

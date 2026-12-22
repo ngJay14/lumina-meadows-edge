@@ -163,6 +163,22 @@ export function resolveItemDefForWeapon(
   if (map[weapon.id]) return map[weapon.id];
   const lowerId = weapon.id.toLowerCase();
   const keys = Object.keys(map);
+  let bestMatch: ItemAssetDefinition | undefined;
+  let bestLen = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const def = map[keys[i]];
+    if (def.itemType !== 'WEAPON') continue;
+    const defLower = def.id.toLowerCase();
+    const matchesBoundary =
+      lowerId === defLower ||
+      lowerId.startsWith(`${defLower}-`) ||
+      lowerId.startsWith(`${defLower}_`);
+    if (matchesBoundary && defLower.length > bestLen) {
+      bestMatch = def;
+      bestLen = defLower.length;
+    }
+  }
+  if (bestMatch) return bestMatch;
   for (let i = 0; i < keys.length; i++) {
     const def = map[keys[i]];
     if (def.itemType === 'WEAPON' && lowerId.startsWith(def.id.toLowerCase())) {
@@ -190,12 +206,8 @@ export function buildWeaponDataFromItemDef(
   itemDef: ItemAssetDefinition,
   language: 'vi' | 'en' = 'vi'
 ): WeaponData {
-  const wType =
-    itemDef.weaponClass === 'BOW'
-      ? 'BOW'
-      : itemDef.weaponClass === 'GREATSWORD'
-        ? 'GREATSWORD'
-        : 'SWORD';
+  const wType: WeaponData['type'] = (itemDef.weaponClass || 'SWORD') as WeaponData['type'];
+  const isRanged = ['BOW', 'CROSSBOW', 'STAFF', 'ORB', 'GRIMOIRE', 'THROWING'].includes(wType);
   const maxDur = Math.max(10, Math.round(itemDef.stats.maxDurability ?? 80));
   return {
     id: `${itemDef.id}-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -206,7 +218,7 @@ export function buildWeaponDataFromItemDef(
     damageBonus: itemDef.stats.damageBonus ?? 10,
     attackSpeedMultiplier: itemDef.stats.attackSpeedMultiplier ?? 1.0,
     critChanceBonus: itemDef.stats.critChanceBonus ?? 0,
-    range: itemDef.stats.range ?? (wType === 'BOW' ? 14 : 2.2),
+    range: itemDef.stats.range ?? (isRanged ? 13 : 2.2),
     colorHex: itemDef.colorHex || '#f59e0b',
     modelUrl: itemDef.modelUrl || itemDef.defaultModelPath || undefined,
     iconUrl: itemDef.iconUrl ?? null,

@@ -132,6 +132,8 @@ export async function exportContentSnapshot(
     itemsRes,
     charactersRes,
     characterSkinsRes,
+    weatherPresetsRes,
+    npcsRes,
   ] = await Promise.all([
     pool.query(`SELECT id, config, updated_by FROM game_config WHERE id = 'default' LIMIT 1`),
     pool.query(`SELECT id, config_json, version, updated_by FROM world_map_configs WHERE id = 'default' LIMIT 1`),
@@ -190,18 +192,36 @@ export async function exportContentSnapshot(
     ).catch(() => ({ rows: [] })),
     pool.query(
       `SELECT id, slug, archetype, is_enabled, sort_order, name_json, title_json,
-              description_json, lore_json, icon_blob_sha256, default_skin_id,
-              base_stats_json, skills_json, unlock_config_json, is_builtin
+              description_json, lore_json, icon_blob_sha256, default_skin_id, default_gender,
+              weapon_config_json, base_stats_json, skills_json, unlock_config_json, is_builtin
        FROM character_definitions
        ORDER BY sort_order ASC, id ASC`
     ).catch(() => ({ rows: [] })),
     pool.query(
       `SELECT id, slug, character_id, rarity, is_default, is_enabled, name_json,
               description_json, lore_json, flavor_quote_json, origin_json,
-              icon_blob_sha256, model_blob_sha256, default_model_path, model_meta_json,
-              transform_json, animation_bindings_json, ambient_vfx_json, acquisition_json, is_builtin
+              icon_blob_sha256, model_blob_sha256, default_model_path,
+              female_model_blob_sha256, female_default_model_path, model_meta_json,
+              transform_json, animation_bindings_json, ambient_vfx_json, skin_vfx_json, acquisition_json, is_builtin
        FROM character_skins
        ORDER BY character_id ASC, id ASC`
+    ).catch(() => ({ rows: [] })),
+    pool.query(
+      `SELECT id, slug, name_i18n, description_i18n, category, icon_key,
+              default_particle_model_path, particle_blob_sha256, particle_model_meta_json,
+              particles_json, footprints_json, atmosphere_json, player_effects_json,
+              is_builtin, updated_by
+       FROM weather_presets
+       ORDER BY id ASC`
+    ).catch(() => ({ rows: [] })),
+    pool.query(
+      `SELECT id, slug, role, is_enabled, sort_order,
+              name_i18n, title_i18n, description_i18n, lore_i18n, tags,
+              default_model_path, blob_sha256, icon_blob_sha256, model_meta_json,
+              transform_json, animation_json, interaction_json, services_json,
+              shop_offers_json, dialogue_json, quests_json, is_builtin, updated_by
+       FROM npc_definitions
+       ORDER BY sort_order ASC, id ASC`
     ).catch(() => ({ rows: [] })),
   ]);
 
@@ -225,6 +245,14 @@ export async function exportContentSnapshot(
     if (row.model_blob_sha256) referencedShas.add(String(row.model_blob_sha256).toLowerCase());
   }
   for (const row of charactersRes.rows) {
+    if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
+  }
+  for (const row of weatherPresetsRes.rows) {
+    if (row.particle_blob_sha256) referencedShas.add(String(row.particle_blob_sha256).toLowerCase());
+    if (row.footprints_json?.blobSha256) referencedShas.add(String(row.footprints_json.blobSha256).toLowerCase());
+  }
+  for (const row of npcsRes.rows) {
+    if (row.blob_sha256) referencedShas.add(String(row.blob_sha256).toLowerCase());
     if (row.icon_blob_sha256) referencedShas.add(String(row.icon_blob_sha256).toLowerCase());
   }
   for (const row of characterSkinsRes.rows) {
@@ -387,6 +415,7 @@ export async function exportContentSnapshot(
       loreJson: r.lore_json || { vi: '', en: '' },
       iconBlobSha256: r.icon_blob_sha256 ? String(r.icon_blob_sha256).toLowerCase() : null,
       defaultSkinId: r.default_skin_id || '',
+      weaponConfigJson: r.weapon_config_json || {},
       baseStatsJson: r.base_stats_json || {},
       skillsJson: r.skills_json || [],
       unlockConfigJson: r.unlock_config_json || { mode: 'FREE' },
@@ -411,8 +440,51 @@ export async function exportContentSnapshot(
       transformJson: r.transform_json || {},
       animationBindingsJson: r.animation_bindings_json || {},
       ambientVfxJson: r.ambient_vfx_json || {},
+      skinVfxJson: r.skin_vfx_json || {},
       acquisitionJson: r.acquisition_json || { mode: 'FREE' },
       isBuiltin: Boolean(r.is_builtin),
+    })),
+    weatherPresets: weatherPresetsRes.rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      nameI18n: r.name_i18n || { vi: '', en: '' },
+      descriptionI18n: r.description_i18n || { vi: '', en: '' },
+      category: r.category || 'PRECIPITATION',
+      iconKey: r.icon_key || 'clear',
+      defaultParticleModelPath: r.default_particle_model_path || null,
+      particleBlobSha256: r.particle_blob_sha256 ? String(r.particle_blob_sha256).toLowerCase() : null,
+      particleModelMetaJson: r.particle_model_meta_json || {},
+      particlesJson: r.particles_json || {},
+      footprintsJson: r.footprints_json || {},
+      atmosphereJson: r.atmosphere_json || {},
+      playerEffectsJson: r.player_effects_json || {},
+      isBuiltin: Boolean(r.is_builtin),
+      updatedBy: r.updated_by || 'admin',
+    })),
+    npcs: npcsRes.rows.map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      role: r.role || 'CUSTOM',
+      isEnabled: r.is_enabled !== false,
+      sortOrder: Number(r.sort_order || 0),
+      nameI18n: r.name_i18n || { vi: '', en: '' },
+      titleI18n: r.title_i18n || { vi: '', en: '' },
+      descriptionI18n: r.description_i18n || { vi: '', en: '' },
+      loreI18n: r.lore_i18n || { vi: '', en: '' },
+      tags: Array.isArray(r.tags) ? r.tags : [],
+      defaultModelPath: r.default_model_path || '/models/npcs/npc_merchant.glb',
+      blobSha256: r.blob_sha256 ? String(r.blob_sha256).toLowerCase() : null,
+      iconBlobSha256: r.icon_blob_sha256 ? String(r.icon_blob_sha256).toLowerCase() : null,
+      modelMetaJson: r.model_meta_json || {},
+      transformJson: r.transform_json || {},
+      animationJson: r.animation_json || {},
+      interactionJson: r.interaction_json || {},
+      servicesJson: r.services_json || {},
+      shopOffersJson: Array.isArray(r.shop_offers_json) ? r.shop_offers_json : [],
+      dialogueJson: r.dialogue_json || {},
+      questsJson: Array.isArray(r.quests_json) ? r.quests_json : [],
+      isBuiltin: Boolean(r.is_builtin),
+      updatedBy: r.updated_by || 'snapshot',
     })),
     mapAssets: mapAssetsRes.rows.map((r) => ({
       id: r.id,
@@ -1041,10 +1113,10 @@ export async function applyContentSnapshot(
       await client.query(
         `INSERT INTO character_definitions (
            id, slug, archetype, is_enabled, sort_order, name_json, title_json,
-           description_json, lore_json, icon_blob_sha256, default_skin_id,
-           base_stats_json, skills_json, unlock_config_json, is_builtin, updated_at
+           description_json, lore_json, icon_blob_sha256, default_skin_id, default_gender,
+           weapon_config_json, base_stats_json, skills_json, unlock_config_json, is_builtin, updated_at
          )
-         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15,NOW())
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb,$17,NOW())
          ON CONFLICT (id) DO UPDATE SET
            slug = EXCLUDED.slug,
            archetype = EXCLUDED.archetype,
@@ -1056,6 +1128,8 @@ export async function applyContentSnapshot(
            lore_json = EXCLUDED.lore_json,
            icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
            default_skin_id = EXCLUDED.default_skin_id,
+           default_gender = EXCLUDED.default_gender,
+           weapon_config_json = EXCLUDED.weapon_config_json,
            base_stats_json = EXCLUDED.base_stats_json,
            skills_json = EXCLUDED.skills_json,
            unlock_config_json = EXCLUDED.unlock_config_json,
@@ -1067,7 +1141,8 @@ export async function applyContentSnapshot(
           JSON.stringify(ch.titleJson || { vi: '', en: '' }),
           JSON.stringify(ch.descriptionJson || { vi: '', en: '' }),
           JSON.stringify(ch.loreJson || { vi: '', en: '' }),
-          ch.iconBlobSha256 || null, ch.defaultSkinId || '',
+          ch.iconBlobSha256 || null, ch.defaultSkinId || '', ch.defaultGender === 'FEMALE' ? 'FEMALE' : 'MALE',
+          JSON.stringify(ch.weaponConfigJson || {}),
           JSON.stringify(ch.baseStatsJson || {}),
           JSON.stringify(ch.skillsJson || []),
           JSON.stringify(ch.unlockConfigJson || { mode: 'FREE' }),
@@ -1082,10 +1157,11 @@ export async function applyContentSnapshot(
         `INSERT INTO character_skins (
            id, slug, character_id, rarity, is_default, is_enabled, name_json,
            description_json, lore_json, flavor_quote_json, origin_json,
-           icon_blob_sha256, model_blob_sha256, default_model_path, model_meta_json,
-           transform_json, animation_bindings_json, ambient_vfx_json, acquisition_json, is_builtin, updated_at
+           icon_blob_sha256, model_blob_sha256, default_model_path,
+           female_model_blob_sha256, female_default_model_path, model_meta_json,
+           transform_json, animation_bindings_json, ambient_vfx_json, skin_vfx_json, acquisition_json, is_builtin, updated_at
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15::jsonb,$16::jsonb,$17::jsonb,$18::jsonb,$19::jsonb,$20,NOW())
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19::jsonb,$20::jsonb,$21::jsonb,$22::jsonb,$23,NOW())
          ON CONFLICT (id) DO UPDATE SET
            slug = EXCLUDED.slug,
            character_id = EXCLUDED.character_id,
@@ -1100,10 +1176,13 @@ export async function applyContentSnapshot(
            icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
            model_blob_sha256 = EXCLUDED.model_blob_sha256,
            default_model_path = EXCLUDED.default_model_path,
+           female_model_blob_sha256 = EXCLUDED.female_model_blob_sha256,
+           female_default_model_path = EXCLUDED.female_default_model_path,
            model_meta_json = EXCLUDED.model_meta_json,
            transform_json = EXCLUDED.transform_json,
            animation_bindings_json = EXCLUDED.animation_bindings_json,
            ambient_vfx_json = EXCLUDED.ambient_vfx_json,
+           skin_vfx_json = EXCLUDED.skin_vfx_json,
            acquisition_json = EXCLUDED.acquisition_json,
            is_builtin = EXCLUDED.is_builtin,
            updated_at = NOW()`,
@@ -1115,12 +1194,127 @@ export async function applyContentSnapshot(
           JSON.stringify(sk.flavorQuoteJson || { vi: '', en: '' }),
           JSON.stringify(sk.originJson || { vi: '', en: '' }),
           sk.iconBlobSha256 || null, sk.modelBlobSha256 || null, sk.defaultModelPath || '',
+          sk.femaleModelBlobSha256 || null, sk.femaleDefaultModelPath || '',
           JSON.stringify(sk.modelMetaJson || {}),
           JSON.stringify(sk.transformJson || {}),
           JSON.stringify(sk.animationBindingsJson || {}),
           JSON.stringify(sk.ambientVfxJson || {}),
+          JSON.stringify(sk.skinVfxJson || {}),
           JSON.stringify(sk.acquisitionJson || { mode: 'FREE' }),
           Boolean(sk.isBuiltin),
+        ]
+      );
+    }
+
+    // 6d. Upsert weather_presets (if present in snapshot)
+    const snapWeatherPresets = Array.isArray(doc.weatherPresets) ? doc.weatherPresets : [];
+    for (const w of snapWeatherPresets) {
+      await client.query(
+        `INSERT INTO weather_presets (
+          id, slug, name_i18n, description_i18n, category, icon_key,
+          default_particle_model_path, particle_blob_sha256, particle_model_meta_json,
+          particles_json, footprints_json, atmosphere_json, player_effects_json,
+          is_builtin, updated_by, updated_at
+        ) VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15,NOW())
+        ON CONFLICT (id) DO UPDATE SET
+          slug = EXCLUDED.slug,
+          name_i18n = EXCLUDED.name_i18n,
+          description_i18n = EXCLUDED.description_i18n,
+          category = EXCLUDED.category,
+          icon_key = EXCLUDED.icon_key,
+          default_particle_model_path = EXCLUDED.default_particle_model_path,
+          particle_blob_sha256 = EXCLUDED.particle_blob_sha256,
+          particle_model_meta_json = EXCLUDED.particle_model_meta_json,
+          particles_json = EXCLUDED.particles_json,
+          footprints_json = EXCLUDED.footprints_json,
+          atmosphere_json = EXCLUDED.atmosphere_json,
+          player_effects_json = EXCLUDED.player_effects_json,
+          is_builtin = EXCLUDED.is_builtin,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()`,
+        [
+          w.id,
+          w.slug || w.id,
+          JSON.stringify(w.nameI18n || { vi: '', en: '' }),
+          JSON.stringify(w.descriptionI18n || { vi: '', en: '' }),
+          w.category || 'PRECIPITATION',
+          w.iconKey || 'clear',
+          w.defaultParticleModelPath || null,
+          w.particleBlobSha256 || null,
+          JSON.stringify(w.particleModelMetaJson || {}),
+          JSON.stringify(w.particlesJson || {}),
+          JSON.stringify(w.footprintsJson || {}),
+          JSON.stringify(w.atmosphereJson || {}),
+          JSON.stringify(w.playerEffectsJson || {}),
+          Boolean(w.isBuiltin),
+          w.updatedBy || 'snapshot',
+        ]
+      );
+    }
+
+    // 6e. Upsert npc_definitions (if present in snapshot)
+    const snapNpcs = Array.isArray(doc.npcs) ? doc.npcs : [];
+    for (const n of snapNpcs) {
+      await client.query(
+        `INSERT INTO npc_definitions (
+          id, slug, role, is_enabled, sort_order,
+          name_i18n, title_i18n, description_i18n, lore_i18n, tags,
+          default_model_path, blob_sha256, icon_blob_sha256, model_meta_json,
+          transform_json, animation_json, interaction_json, services_json,
+          shop_offers_json, dialogue_json, quests_json, is_builtin, updated_by, updated_at
+        ) VALUES (
+          $1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,
+          $11,$12,$13,$14::jsonb,$15::jsonb,$16::jsonb,$17::jsonb,$18::jsonb,
+          $19::jsonb,$20::jsonb,$21::jsonb,$22,$23,NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          slug = EXCLUDED.slug,
+          role = EXCLUDED.role,
+          is_enabled = EXCLUDED.is_enabled,
+          sort_order = EXCLUDED.sort_order,
+          name_i18n = EXCLUDED.name_i18n,
+          title_i18n = EXCLUDED.title_i18n,
+          description_i18n = EXCLUDED.description_i18n,
+          lore_i18n = EXCLUDED.lore_i18n,
+          tags = EXCLUDED.tags,
+          default_model_path = EXCLUDED.default_model_path,
+          blob_sha256 = EXCLUDED.blob_sha256,
+          icon_blob_sha256 = EXCLUDED.icon_blob_sha256,
+          model_meta_json = EXCLUDED.model_meta_json,
+          transform_json = EXCLUDED.transform_json,
+          animation_json = EXCLUDED.animation_json,
+          interaction_json = EXCLUDED.interaction_json,
+          services_json = EXCLUDED.services_json,
+          shop_offers_json = EXCLUDED.shop_offers_json,
+          dialogue_json = EXCLUDED.dialogue_json,
+          quests_json = EXCLUDED.quests_json,
+          is_builtin = EXCLUDED.is_builtin,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()`,
+        [
+          n.id,
+          n.slug || n.id,
+          n.role || 'CUSTOM',
+          n.isEnabled !== false,
+          Number(n.sortOrder || 0),
+          JSON.stringify(n.nameI18n || { vi: '', en: '' }),
+          JSON.stringify(n.titleI18n || { vi: '', en: '' }),
+          JSON.stringify(n.descriptionI18n || { vi: '', en: '' }),
+          JSON.stringify(n.loreI18n || { vi: '', en: '' }),
+          JSON.stringify(Array.isArray(n.tags) ? n.tags : []),
+          n.defaultModelPath || '/models/npcs/npc_merchant.glb',
+          n.blobSha256 || null,
+          n.iconBlobSha256 || null,
+          JSON.stringify(n.modelMetaJson || {}),
+          JSON.stringify(n.transformJson || {}),
+          JSON.stringify(n.animationJson || {}),
+          JSON.stringify(n.interactionJson || {}),
+          JSON.stringify(n.servicesJson || {}),
+          JSON.stringify(Array.isArray(n.shopOffersJson) ? n.shopOffersJson : []),
+          JSON.stringify(n.dialogueJson || {}),
+          JSON.stringify(Array.isArray(n.questsJson) ? n.questsJson : []),
+          Boolean(n.isBuiltin),
+          n.updatedBy || 'snapshot',
         ]
       );
     }

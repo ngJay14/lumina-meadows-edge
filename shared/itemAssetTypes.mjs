@@ -27,16 +27,43 @@ export const ITEM_TYPE_META = {
   ENHANCE_STONE: { label: { vi: 'Đá Cường Hóa', en: 'Enhancement Stone' }, color: '#f97316' },
 };
 
-export const WEAPON_CLASSES = ['SWORD', 'GREATSWORD', 'BOW', 'STAFF', 'SPEAR', 'DAGGER'];
+export const WEAPON_CLASSES = [
+  'SWORD',
+  'GREATSWORD',
+  'BOW',
+  'STAFF',
+  'SPEAR',
+  'DAGGER',
+  'SHIELD',
+  'CROSSBOW',
+  'THROWING',
+  'ORB',
+  'GRIMOIRE',
+];
 
 export const WEAPON_CLASS_META = {
-  SWORD: { label: { vi: 'Kiếm Đơn', en: 'Sword' } },
-  GREATSWORD: { label: { vi: 'Đại Kiếm', en: 'Greatsword' } },
-  BOW: { label: { vi: 'Cung Tên', en: 'Bow' } },
-  STAFF: { label: { vi: 'Trượng Phép', en: 'Staff' } },
-  SPEAR: { label: { vi: 'Thương', en: 'Spear' } },
-  DAGGER: { label: { vi: 'Dao Găm', en: 'Dagger' } },
+  SWORD: { label: { vi: 'Kiếm Đơn', en: 'Sword' }, defaultSlot: 'ANY', combatStyle: 'MELEE' },
+  GREATSWORD: { label: { vi: 'Đại Kiếm', en: 'Greatsword' }, defaultSlot: 'PRIMARY', combatStyle: 'MELEE' },
+  BOW: { label: { vi: 'Cung Tên', en: 'Bow' }, defaultSlot: 'PRIMARY', combatStyle: 'RANGED_ARROW' },
+  STAFF: { label: { vi: 'Trượng Phép', en: 'Staff' }, defaultSlot: 'PRIMARY', combatStyle: 'RANGED_MAGIC' },
+  SPEAR: { label: { vi: 'Thương', en: 'Spear' }, defaultSlot: 'PRIMARY', combatStyle: 'MELEE' },
+  DAGGER: { label: { vi: 'Dao Găm', en: 'Dagger' }, defaultSlot: 'ANY', combatStyle: 'MELEE' },
+  SHIELD: { label: { vi: 'Khiên', en: 'Shield' }, defaultSlot: 'SECONDARY', combatStyle: 'SHIELD_BASH' },
+  CROSSBOW: { label: { vi: 'Nỏ Tay', en: 'Crossbow' }, defaultSlot: 'SECONDARY', combatStyle: 'RANGED_ARROW' },
+  THROWING: { label: { vi: 'Phi Tiêu', en: 'Throwing Blade' }, defaultSlot: 'SECONDARY', combatStyle: 'RANGED_THROWN' },
+  ORB: { label: { vi: 'Pháp Cầu', en: 'Arcane Orb' }, defaultSlot: 'SECONDARY', combatStyle: 'RANGED_MAGIC' },
+  GRIMOIRE: { label: { vi: 'Ma Thư', en: 'Grimoire' }, defaultSlot: 'SECONDARY', combatStyle: 'RANGED_MAGIC' },
 };
+
+export function getWeaponCombatStyle(weaponClass) {
+  const key = String(weaponClass || 'SWORD').toUpperCase();
+  return WEAPON_CLASS_META[key]?.combatStyle || 'MELEE';
+}
+
+export function getWeaponDefaultSlot(weaponClass) {
+  const key = String(weaponClass || 'SWORD').toUpperCase();
+  return WEAPON_CLASS_META[key]?.defaultSlot || 'PRIMARY';
+}
 
 export const ITEM_RARITIES = ['COMMON', 'RARE', 'EPIC', 'LEGENDARY'];
 

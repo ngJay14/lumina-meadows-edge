@@ -46,6 +46,79 @@ function makeSamples(durationSec: number): Float32Array {
   return new Float32Array(Math.floor(SAMPLE_RATE * durationSec));
 }
 
+function addWarmTone(
+  buf: Float32Array,
+  startSec: number,
+  durSec: number,
+  freqStart: number,
+  freqEnd: number,
+  amp: number,
+  wave: 'sine' | 'triangle' | 'saw' = 'sine'
+): void {
+  const startIdx = Math.floor(startSec * SAMPLE_RATE);
+  const count = Math.floor(durSec * SAMPLE_RATE);
+  let phase = 0;
+  const attackSamples = Math.max(1, Math.floor(SAMPLE_RATE * 0.028));
+
+  for (let i = 0; i < count; i++) {
+    const idx = startIdx + i;
+    if (idx < 0 || idx >= buf.length) continue;
+    const t = i / count;
+    const freq = freqStart * Math.pow(freqEnd / freqStart, t);
+    phase += (2 * Math.PI * freq) / SAMPLE_RATE;
+
+    let sample = 0;
+    if (wave === 'sine') {
+      sample = Math.sin(phase);
+    } else if (wave === 'triangle') {
+      // Softened mellow triangle (fundamental + gentle 3rd harmonic)
+      sample = Math.sin(phase) * 0.86 - Math.sin(phase * 3) * 0.11;
+    } else {
+      // Warm band-limited saw (avoids harsh high-frequency aliasing & ear fatigue)
+      sample =
+        Math.sin(phase) * 0.62 +
+        Math.sin(phase * 2) * 0.24 +
+        Math.sin(phase * 3) * 0.10 +
+        Math.sin(phase * 4) * 0.04;
+    }
+
+    const attack = Math.min(1, i / attackSamples);
+    const smoothAttack = attack * attack * (3 - 2 * attack);
+    const decay = Math.pow(1 - t, 1.65);
+    buf[idx] += sample * amp * smoothAttack * decay;
+  }
+}
+
+/**
+ * 2-pole warm low-pass filter + gentle soft-clipping limiter so looping BGM
+ * sounds mellow, cozy, and never pierces the ears on headphones or speakers.
+ */
+function applyWarmLowpassAndLimiter(buf: Float32Array, cutoffHz = 2200, targetPeak = 0.56): void {
+  const rc = 1 / (2 * Math.PI * Math.max(400, Math.min(6000, cutoffHz)));
+  const dt = 1 / SAMPLE_RATE;
+  const alpha = dt / (rc + dt);
+
+  let lp1 = 0;
+  let lp2 = 0;
+  let maxAbs = 0.001;
+  for (let i = 0; i < buf.length; i++) {
+    lp1 += alpha * (buf[i] - lp1);
+    lp2 += alpha * (lp1 - lp2);
+    // Gentle warm saturation
+    const warm = Math.tanh(lp2 * 1.15) * 0.92;
+    buf[i] = warm;
+    const a = Math.abs(warm);
+    if (a > maxAbs) maxAbs = a;
+  }
+
+  if (maxAbs > targetPeak) {
+    const scale = targetPeak / maxAbs;
+    for (let i = 0; i < buf.length; i++) {
+      buf[i] *= scale;
+    }
+  }
+}
+
 function addTone(
   buf: Float32Array,
   startSec: number,
@@ -127,11 +200,12 @@ function synthMeadowBgm(): string {
   // Harp/marimba melody
   melody.forEach((note, idx) => {
     if (note > 0) {
-      addTone(buf, idx * stepDur, 0.9, note, note, 0.16, 'triangle');
-      addTone(buf, idx * stepDur, 0.45, note * 2, note * 2, 0.04, 'sine');
+      addWarmTone(buf, idx * stepDur, 0.95, note, note, 0.14, 'triangle');
+      addWarmTone(buf, idx * stepDur, 0.48, note * 2, note * 2, 0.025, 'sine');
     }
   });
 
+  applyWarmLowpassAndLimiter(buf, 2200, 0.54);
   return encodeWavBlobUrl(buf);
 }
 
@@ -147,16 +221,17 @@ function synthBossBgm(): string {
 
   ostinato.forEach((note, i) => {
     const start = i * stepDur;
-    addTone(buf, start, 0.22, note, note * 0.99, 0.15, 'saw');
+    addWarmTone(buf, start, 0.22, note, note * 0.99, 0.13, 'saw');
     if (i % 4 === 0 || i % 8 === 6) {
-      addTone(buf, start, 0.19, i % 4 === 0 ? 120 : 92, 36, 0.34, 'sine');
+      addWarmTone(buf, start, 0.19, i % 4 === 0 ? 120 : 92, 36, 0.28, 'sine');
     }
     if (i % 2 === 0) {
       const ln = lead[(i / 2) % lead.length];
-      if (ln > 0) addTone(buf, start, 0.38, ln, ln, 0.1, 'triangle');
+      if (ln > 0) addWarmTone(buf, start, 0.38, ln, ln, 0.08, 'triangle');
     }
   });
 
+  applyWarmLowpassAndLimiter(buf, 2000, 0.55);
   return encodeWavBlobUrl(buf);
 }
 
@@ -164,11 +239,12 @@ function synthVictoryBgm(): string {
   const stepDur = 0.45;
   const chimes = [587.33, 739.99, 880.0, 1174.66, 880.0, 739.99, 659.25, 0];
   const buf = makeSamples(chimes.length * stepDur);
-  addTone(buf, 0, chimes.length * stepDur, 146.83, 146.83, 0.12, 'sine');
-  addTone(buf, 0, chimes.length * stepDur, 220.0, 220.0, 0.08, 'sine');
+  addWarmTone(buf, 0, chimes.length * stepDur, 146.83, 146.83, 0.11, 'sine');
+  addWarmTone(buf, 0, chimes.length * stepDur, 220.0, 220.0, 0.07, 'sine');
   chimes.forEach((n, i) => {
-    if (n > 0) addTone(buf, i * stepDur, 1.1, n, n, 0.14, 'sine');
+    if (n > 0) addWarmTone(buf, i * stepDur, 1.1, n, n, 0.11, 'sine');
   });
+  applyWarmLowpassAndLimiter(buf, 2300, 0.54);
   return encodeWavBlobUrl(buf);
 }
 
@@ -219,10 +295,11 @@ function synthNightBgm(): string {
   ];
   for (const [start, freq, dur] of spookyNotes) {
     // Slight downward pitch drift gives an authentic haunted-music-box feel
-    addTone(buf, start, dur, freq, freq * 0.988, 0.095, 'sine');
-    addTone(buf, start + 0.02, dur * 0.72, freq * 2.005, freq * 1.985, 0.028, 'triangle');
+    addWarmTone(buf, start, dur, freq, freq * 0.988, 0.08, 'sine');
+    addWarmTone(buf, start + 0.02, dur * 0.72, freq * 2.005, freq * 1.985, 0.018, 'triangle');
   }
 
+  applyWarmLowpassAndLimiter(buf, 1900, 0.52);
   return encodeWavBlobUrl(buf);
 }
 
@@ -459,82 +536,91 @@ function synthParameterizedBgm(recipe: BgmSynthRecipe): string {
     if (recipe.arpStyle === 'DRONE') {
       if (beatInBar === 0 || beatInBar === 5) {
         const deg = chordRootDeg + (beatInBar === 5 ? 2 : 0);
-        addTone(buf, t0, stepSec * 3.2, noteHz(deg, 0), noteHz(deg, 0) * 0.996, 0.13, recipe.leadWave);
+        addWarmTone(buf, t0, stepSec * 3.2, noteHz(deg, 0), noteHz(deg, 0) * 0.996, 0.11, recipe.leadWave);
       }
       if (beatInBar === 3 && rand() > 0.35) {
         const deg = Math.floor(rand() * scale.length);
-        addTone(buf, t0, stepSec * 1.8, noteHz(deg, 1), noteHz(deg, 1), 0.08, 'sine');
+        addWarmTone(buf, t0, stepSec * 1.8, noteHz(deg, 1), noteHz(deg, 1), 0.06, 'sine');
       }
     } else if (recipe.arpStyle === 'CHIMES') {
       if (beatInBar % 2 === 0 || rand() > 0.55) {
         const deg = (chordRootDeg + Math.floor(rand() * 5)) % scale.length;
-        addTone(buf, t0, stepSec * 2.4, noteHz(deg, 1), noteHz(deg, 1), 0.12, 'sine');
-        addTone(buf, t0, stepSec * 1.1, noteHz(deg, 2), noteHz(deg, 2), 0.045, 'triangle');
+        addWarmTone(buf, t0, stepSec * 2.4, noteHz(deg, 1), noteHz(deg, 1), 0.09, 'sine');
+        addWarmTone(buf, t0, stepSec * 1.1, noteHz(deg, 1) * 1.5, noteHz(deg, 1) * 1.5, 0.028, 'sine');
       }
     } else if (recipe.arpStyle === 'OSTINATO') {
       const pat = [0, 0, 2, 0, 3, 2, 1, 0];
       const deg = chordRootDeg + pat[beatInBar];
-      addTone(buf, t0, stepSec * 0.82, noteHz(deg, 0), noteHz(deg, 0), 0.15, recipe.leadWave);
+      addWarmTone(buf, t0, stepSec * 0.85, noteHz(deg, 0), noteHz(deg, 0), 0.12, recipe.leadWave);
       if (beatInBar % 2 === 0) {
-        addTone(buf, t0, stepSec * 1.3, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.16, recipe.bassWave);
+        addWarmTone(buf, t0, stepSec * 1.3, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.14, recipe.bassWave);
       }
     } else if (recipe.arpStyle === 'STACCATO') {
       if (beatInBar !== 3) {
         const deg = chordRootDeg + ((s * 3 + Math.floor(rand() * 3)) % 5);
-        addTone(buf, t0, stepSec * 0.55, noteHz(deg, 0), noteHz(deg, 0), 0.15, recipe.leadWave);
+        addWarmTone(buf, t0, stepSec * 0.62, noteHz(deg, 0), noteHz(deg, 0), 0.12, recipe.leadWave);
       }
       if (beatInBar === 0 || beatInBar === 4) {
-        addTone(buf, t0, stepSec * 0.9, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.15, recipe.bassWave);
+        addWarmTone(buf, t0, stepSec * 0.9, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.13, recipe.bassWave);
       }
     } else if (recipe.arpStyle === 'FLOWING') {
       const deg = chordRootDeg + [0, 2, 4, 2, 3, 4, 2, 1][beatInBar];
-      addTone(buf, t0, stepSec * 1.35, noteHz(deg, 0), noteHz(deg, 0), 0.14, recipe.leadWave);
+      addWarmTone(buf, t0, stepSec * 1.35, noteHz(deg, 0), noteHz(deg, 0), 0.115, recipe.leadWave);
       if (beatInBar === 0) {
-        addTone(buf, t0, stepSec * 3.5, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.14, recipe.bassWave);
+        addWarmTone(buf, t0, stepSec * 3.5, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.13, recipe.bassWave);
       }
     } else {
       if (beatInBar !== 7) {
         const deg = chordRootDeg + [0, 2, 4, 5, 4, 2, 1, 0][beatInBar];
-        addTone(buf, t0, stepSec * 1.5, noteHz(deg, 0), noteHz(deg, 0), 0.13, recipe.leadWave);
+        addWarmTone(buf, t0, stepSec * 1.5, noteHz(deg, 0), noteHz(deg, 0), 0.11, recipe.leadWave);
       }
       if (beatInBar === 0 || beatInBar === 4) {
-        addTone(buf, t0, stepSec * 2.8, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.12, recipe.bassWave);
+        addWarmTone(buf, t0, stepSec * 2.8, noteHz(chordRootDeg, -1), noteHz(chordRootDeg, -1), 0.11, recipe.bassWave);
       }
     }
 
-    // 3. Percussion layer
+    // 3. Percussion layer (softened low-mid punch, zero harsh saw clicks)
     if (recipe.percussion === 'LIGHT') {
       if (beatInBar === 0 || beatInBar === 4) {
-        addTone(buf, t0, 0.08, 120, 58, 0.12, 'sine');
+        addWarmTone(buf, t0, 0.085, 115, 55, 0.10, 'sine');
       }
     } else if (recipe.percussion === 'DRUMS') {
       if (beatInBar === 0 || beatInBar === 3 || beatInBar === 4) {
-        addTone(buf, t0, 0.11, 130, 48, 0.22, 'sine');
+        addWarmTone(buf, t0, 0.11, 122, 46, 0.19, 'sine');
       }
       if (beatInBar === 2 || beatInBar === 6) {
-        addTone(buf, t0, 0.06, 260, 120, 0.11, 'triangle');
+        addWarmTone(buf, t0, 0.065, 220, 108, 0.085, 'triangle');
       }
     } else if (recipe.percussion === 'WAR_DRUMS') {
       if (beatInBar % 2 === 0 || beatInBar === 7) {
-        addTone(buf, t0, 0.14, 110, 38, 0.28, 'sine');
+        addWarmTone(buf, t0, 0.14, 108, 38, 0.24, 'sine');
       }
       if (beatInBar === 2 || beatInBar === 6) {
-        addTone(buf, t0, 0.09, 220, 85, 0.14, 'saw');
+        addWarmTone(buf, t0, 0.09, 195, 80, 0.10, 'triangle');
       }
     } else if (recipe.percussion === 'HEARTBEAT') {
-      if (beatInBar === 0) addTone(buf, t0, 0.14, 68, 36, 0.22, 'sine');
-      if (beatInBar === 1) addTone(buf, t0 + stepSec * 0.15, 0.12, 62, 34, 0.16, 'sine');
+      if (beatInBar === 0) addWarmTone(buf, t0, 0.14, 68, 36, 0.20, 'sine');
+      if (beatInBar === 1) addWarmTone(buf, t0 + stepSec * 0.15, 0.12, 62, 34, 0.14, 'sine');
     } else if (recipe.percussion === 'PULSE') {
       if (beatInBar % 2 === 0) {
-        addTone(buf, t0, 0.08, 95, 42, 0.2, 'sine');
+        addWarmTone(buf, t0, 0.085, 92, 42, 0.17, 'sine');
       } else {
-        addTone(buf, t0, 0.045, 340, 180, 0.08, 'triangle');
+        addWarmTone(buf, t0, 0.05, 280, 150, 0.06, 'sine');
       }
     }
   }
 
-  // Smooth 15ms loop-seam micro-fade so looping is click-free
-  const fadeSamples = Math.min(Math.floor(SAMPLE_RATE * 0.015), Math.floor(buf.length / 8));
+  // Smooth warm low-pass mastering + gentle peak limiter to prevent ear fatigue
+  const cutoffHz =
+    recipe.arpStyle === 'DRONE'
+      ? 1800
+      : recipe.arpStyle === 'OSTINATO' || recipe.arpStyle === 'STACCATO'
+        ? 2100
+        : 2450;
+  applyWarmLowpassAndLimiter(buf, cutoffHz, 0.54);
+
+  // Smooth 18ms loop-seam micro-fade so looping is click-free
+  const fadeSamples = Math.min(Math.floor(SAMPLE_RATE * 0.018), Math.floor(buf.length / 8));
   for (let i = 0; i < fadeSamples; i++) {
     const g = i / fadeSamples;
     buf[i] *= g;

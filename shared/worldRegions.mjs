@@ -11,6 +11,11 @@ import {
   sanitizeRegionBossSpawns,
   sanitizeRegionMobSpawns,
 } from './creatureAssetTypes.mjs';
+import { sanitizeRegionNpcSpawns } from './npcTypes.mjs';
+import {
+  buildDefaultRegionWeatherConfig,
+  sanitizeRegionWeatherConfig,
+} from './weatherTypes.mjs';
 import {
   DEFAULT_REGION_TERRAIN,
   DEFAULT_TERRAIN_MATERIALS,
@@ -117,21 +122,115 @@ export const DEFAULT_PROP_WEIGHTS = {
   mudPuddle: 0.4,
 };
 
+export const DEFAULT_REGION_NPC_SPAWNS = {
+  the_greenwood: [
+    {
+      id: 'npc_spawn_greenwood_merchant',
+      npcId: 'npc_merchant',
+      enabled: true,
+      placementMode: 'FIXED_PLACEMENTS',
+      fixedPoints: [{ x: 11, z: 18, rotationYDeg: -35, scale: 1.0 }],
+      count: 1,
+      minSpacing: 16,
+      movementMode: 'ROAM_RADIUS',
+      roamRadius: 7,
+      moveSpeed: 1.9,
+      pauseMinSec: 3,
+      pauseMaxSec: 7,
+      activeTime: 'ALWAYS',
+      avoidWater: true,
+      preferNearWaypoint: true,
+    },
+    {
+      id: 'npc_spawn_greenwood_blacksmith',
+      npcId: 'npc_blacksmith',
+      enabled: true,
+      placementMode: 'FIXED_PLACEMENTS',
+      fixedPoints: [{ x: -13, z: 15, rotationYDeg: 35, scale: 1.04 }],
+      count: 1,
+      minSpacing: 16,
+      movementMode: 'STATIONARY',
+      roamRadius: 0,
+      moveSpeed: 1.6,
+      pauseMinSec: 4,
+      pauseMaxSec: 8,
+      activeTime: 'ALWAYS',
+      avoidWater: true,
+      preferNearWaypoint: true,
+    },
+    {
+      id: 'npc_spawn_greenwood_chronicler',
+      npcId: 'npc_chronicler',
+      enabled: true,
+      placementMode: 'FIXED_PLACEMENTS',
+      fixedPoints: [{ x: 4, z: 24, rotationYDeg: 180, scale: 1.0 }],
+      count: 1,
+      minSpacing: 16,
+      movementMode: 'ROAM_RADIUS',
+      roamRadius: 5,
+      moveSpeed: 1.6,
+      pauseMinSec: 3.5,
+      pauseMaxSec: 7.5,
+      activeTime: 'ALWAYS',
+      avoidWater: true,
+      preferNearWaypoint: true,
+    },
+  ],
+  flower_meadow: [
+    {
+      id: 'npc_spawn_meadow_alchemist',
+      npcId: 'npc_alchemist',
+      enabled: true,
+      placementMode: 'PROCEDURAL',
+      fixedPoints: [],
+      count: 1,
+      minSpacing: 20,
+      movementMode: 'ROAM_REGION',
+      roamRadius: 24,
+      moveSpeed: 2.0,
+      pauseMinSec: 2.5,
+      pauseMaxSec: 6,
+      activeTime: 'ALWAYS',
+      avoidWater: true,
+      preferNearWaypoint: true,
+    },
+  ],
+  autumn_wood: [
+    {
+      id: 'npc_spawn_world_scout',
+      npcId: 'npc_scout',
+      enabled: true,
+      placementMode: 'PROCEDURAL',
+      fixedPoints: [],
+      count: 1,
+      minSpacing: 24,
+      movementMode: 'ROAM_WORLD',
+      roamRadius: 40,
+      moveSpeed: 2.5,
+      pauseMinSec: 2.0,
+      pauseMaxSec: 5.5,
+      activeTime: 'ALWAYS',
+      avoidWater: true,
+      preferNearWaypoint: false,
+    },
+  ],
+};
+
 /**
- * 10-Region Default Open World inspired by the painted biome map:
+ * 10-Region Expanded Open World inspired by the painted biome map:
  * NW Snowfell Hills, N Cherry Grove, NE Mushroom Hollow,
  * W Autumn Wood, Center The Greenwood, ENE Bamboo Hush, E Misty Fen,
  * SW Red Dunes, S Flower Meadow, SE The Quiet Shore.
- * Default map size: 720x720m (halfSize = 360m), Admin configurable 100..600m.
+ * Default map size: 1120x1120m (halfSize = 560m), Admin configurable 100..1000m (up to 2000x2000m).
  */
 export const DEFAULT_WORLD_REGIONS_CONFIG = {
   worldBounds: {
-    soloHalfSize: 360,
-    coopBaseHalfSize: 360,
-    coopHalfSizePerPlayer: 20,
+    soloHalfSize: 560,
+    coopBaseHalfSize: 560,
+    coopHalfSizePerPlayer: 30,
     pvpBaseHalfSize: 64,
-    defaultBlendWidth: 38,
-    defaultBlendNoiseScale: 0.016,
+    defaultBlendWidth: 52,
+    defaultBlendNoiseScale: 0.014,
   },
   regions: [
     {
@@ -142,19 +241,19 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 1,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: -15,
-      centerZ: 10,
-      width: 295,
-      height: 280,
+      centerX: -20,
+      centerZ: 15,
+      width: 440,
+      height: 420,
       rotationDeg: 0,
       polygonPoints: [],
-      blendWidth: 42,
-      blendNoiseScale: 0.016,
+      blendWidth: 54,
+      blendNoiseScale: 0.014,
       levelMin: 1,
       levelMax: 3,
-      mobDensityMult: 0.85,
-      mobHpMult: 1.0,
-      mobAtkMult: 1.0,
+      mobDensityMult: 0.95,
+      mobHpMult: 1.05,
+      mobAtkMult: 1.05,
       hasBossArena: false,
       bossName: 'Ancient Forest Guardian',
       waypoint: { x: 0, z: 27.5, color: '#10b981', unlockedByDefault: true },
@@ -197,22 +296,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 2,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: -225,
-      centerZ: -230,
-      width: 310,
-      height: 270,
+      centerX: -355,
+      centerZ: -360,
+      width: 480,
+      height: 430,
       rotationDeg: -8,
       polygonPoints: [],
-      blendWidth: 40,
-      blendNoiseScale: 0.017,
-      levelMin: 5,
-      levelMax: 8,
-      mobDensityMult: 1.05,
-      mobHpMult: 1.3,
-      mobAtkMult: 1.2,
+      blendWidth: 56,
+      blendNoiseScale: 0.015,
+      levelMin: 6,
+      levelMax: 9,
+      mobDensityMult: 1.15,
+      mobHpMult: 1.85,
+      mobAtkMult: 1.55,
       hasBossArena: true,
       bossName: 'Frostspire Guardian',
-      waypoint: { x: -205, z: -215, color: '#60a5fa', unlockedByDefault: false },
+      waypoint: { x: -320, z: -335, color: '#60a5fa', unlockedByDefault: false },
       connectedRegionIds: ['cherry_grove', 'autumn_wood'],
       theme: {
         groundColor: '#dae6ee',
@@ -245,22 +344,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 3,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: -5,
-      centerZ: -240,
-      width: 290,
-      height: 245,
+      centerX: -10,
+      centerZ: -375,
+      width: 450,
+      height: 390,
       rotationDeg: 0,
       polygonPoints: [],
-      blendWidth: 40,
-      blendNoiseScale: 0.016,
+      blendWidth: 54,
+      blendNoiseScale: 0.014,
       levelMin: 3,
       levelMax: 6,
-      mobDensityMult: 0.95,
-      mobHpMult: 1.15,
-      mobAtkMult: 1.1,
+      mobDensityMult: 1.05,
+      mobHpMult: 1.45,
+      mobAtkMult: 1.3,
       hasBossArena: true,
       bossName: 'Sakura Spirit Warden',
-      waypoint: { x: 0, z: -225, color: '#ec4899', unlockedByDefault: false },
+      waypoint: { x: 0, z: -345, color: '#ec4899', unlockedByDefault: false },
       connectedRegionIds: ['snowfell_hills', 'the_greenwood', 'mushroom_hollow', 'bamboo_hush'],
       theme: {
         groundColor: '#8ba870',
@@ -293,22 +392,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 4,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: 230,
-      centerZ: -230,
-      width: 315,
-      height: 270,
+      centerX: 360,
+      centerZ: -360,
+      width: 490,
+      height: 430,
       rotationDeg: 10,
       polygonPoints: [],
-      blendWidth: 42,
-      blendNoiseScale: 0.018,
-      levelMin: 7,
-      levelMax: 10,
-      mobDensityMult: 1.25,
-      mobHpMult: 1.55,
-      mobAtkMult: 1.35,
+      blendWidth: 56,
+      blendNoiseScale: 0.016,
+      levelMin: 8,
+      levelMax: 12,
+      mobDensityMult: 1.35,
+      mobHpMult: 2.25,
+      mobAtkMult: 1.85,
       hasBossArena: true,
       bossName: 'Mycelium Sovereign',
-      waypoint: { x: 210, z: -215, color: '#a855f7', unlockedByDefault: false },
+      waypoint: { x: 325, z: -335, color: '#a855f7', unlockedByDefault: false },
       connectedRegionIds: ['cherry_grove', 'bamboo_hush', 'misty_fen'],
       theme: {
         groundColor: '#253959',
@@ -341,22 +440,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 5,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: -235,
-      centerZ: 5,
-      width: 295,
-      height: 280,
+      centerX: -370,
+      centerZ: 10,
+      width: 460,
+      height: 440,
       rotationDeg: 0,
       polygonPoints: [],
-      blendWidth: 40,
-      blendNoiseScale: 0.016,
-      levelMin: 2,
-      levelMax: 5,
-      mobDensityMult: 1.0,
-      mobHpMult: 1.15,
-      mobAtkMult: 1.1,
+      blendWidth: 54,
+      blendNoiseScale: 0.014,
+      levelMin: 3,
+      levelMax: 6,
+      mobDensityMult: 1.1,
+      mobHpMult: 1.45,
+      mobAtkMult: 1.32,
       hasBossArena: true,
       bossName: 'Elder Amber Warden',
-      waypoint: { x: -210, z: 10, color: '#f97316', unlockedByDefault: false },
+      waypoint: { x: -330, z: 15, color: '#f97316', unlockedByDefault: false },
       connectedRegionIds: ['snowfell_hills', 'the_greenwood', 'red_dunes'],
       theme: {
         groundColor: '#9c6838',
@@ -389,22 +488,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 6,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: 155,
-      centerZ: -70,
-      width: 240,
-      height: 215,
+      centerX: 245,
+      centerZ: -115,
+      width: 375,
+      height: 340,
       rotationDeg: -12,
       polygonPoints: [],
-      blendWidth: 36,
-      blendNoiseScale: 0.017,
-      levelMin: 4,
-      levelMax: 7,
-      mobDensityMult: 1.0,
-      mobHpMult: 1.25,
-      mobAtkMult: 1.15,
+      blendWidth: 48,
+      blendNoiseScale: 0.015,
+      levelMin: 5,
+      levelMax: 8,
+      mobDensityMult: 1.1,
+      mobHpMult: 1.75,
+      mobAtkMult: 1.5,
       hasBossArena: false,
       bossName: 'Jade Stalk Sentinel',
-      waypoint: { x: 160, z: -72, color: '#84cc16', unlockedByDefault: false },
+      waypoint: { x: 250, z: -115, color: '#84cc16', unlockedByDefault: false },
       connectedRegionIds: ['the_greenwood', 'cherry_grove', 'mushroom_hollow', 'misty_fen'],
       theme: {
         groundColor: '#5c8f43',
@@ -437,22 +536,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 7,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: 255,
-      centerZ: 65,
-      width: 265,
-      height: 260,
+      centerX: 395,
+      centerZ: 105,
+      width: 420,
+      height: 410,
       rotationDeg: 5,
       polygonPoints: [],
-      blendWidth: 40,
-      blendNoiseScale: 0.018,
-      levelMin: 6,
-      levelMax: 9,
-      mobDensityMult: 1.15,
-      mobHpMult: 1.4,
-      mobAtkMult: 1.25,
+      blendWidth: 54,
+      blendNoiseScale: 0.016,
+      levelMin: 7,
+      levelMax: 10,
+      mobDensityMult: 1.25,
+      mobHpMult: 2.05,
+      mobAtkMult: 1.7,
       hasBossArena: true,
       bossName: 'Blighted Fen Titan',
-      waypoint: { x: 240, z: 60, color: '#06b6d4', unlockedByDefault: false },
+      waypoint: { x: 370, z: 95, color: '#06b6d4', unlockedByDefault: false },
       connectedRegionIds: ['the_greenwood', 'bamboo_hush', 'mushroom_hollow', 'the_quiet_shore'],
       theme: {
         groundColor: '#2f5452',
@@ -485,22 +584,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 8,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: -235,
-      centerZ: 235,
-      width: 300,
-      height: 270,
+      centerX: -365,
+      centerZ: 365,
+      width: 470,
+      height: 430,
       rotationDeg: 8,
       polygonPoints: [],
-      blendWidth: 40,
-      blendNoiseScale: 0.016,
-      levelMin: 5,
-      levelMax: 8,
-      mobDensityMult: 1.1,
-      mobHpMult: 1.35,
-      mobAtkMult: 1.25,
+      blendWidth: 54,
+      blendNoiseScale: 0.014,
+      levelMin: 6,
+      levelMax: 9,
+      mobDensityMult: 1.2,
+      mobHpMult: 1.9,
+      mobAtkMult: 1.6,
       hasBossArena: false,
       bossName: 'Dune Colossus',
-      waypoint: { x: -215, z: 230, color: '#ef4444', unlockedByDefault: false },
+      waypoint: { x: -335, z: 355, color: '#ef4444', unlockedByDefault: false },
       connectedRegionIds: ['autumn_wood', 'flower_meadow'],
       theme: {
         groundColor: '#b55f3c',
@@ -533,22 +632,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 9,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: -15,
-      centerZ: 245,
-      width: 285,
-      height: 250,
+      centerX: -20,
+      centerZ: 380,
+      width: 445,
+      height: 395,
       rotationDeg: 0,
       polygonPoints: [],
-      blendWidth: 40,
-      blendNoiseScale: 0.016,
+      blendWidth: 52,
+      blendNoiseScale: 0.014,
       levelMin: 2,
-      levelMax: 4,
-      mobDensityMult: 0.9,
-      mobHpMult: 1.05,
-      mobAtkMult: 1.05,
+      levelMax: 5,
+      mobDensityMult: 1.0,
+      mobHpMult: 1.35,
+      mobAtkMult: 1.25,
       hasBossArena: false,
       bossName: 'Meadow Sovereign',
-      waypoint: { x: -10, z: 230, color: '#eab308', unlockedByDefault: false },
+      waypoint: { x: -15, z: 355, color: '#eab308', unlockedByDefault: false },
       connectedRegionIds: ['the_greenwood', 'red_dunes', 'the_quiet_shore'],
       theme: {
         groundColor: '#769c46',
@@ -581,22 +680,22 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       sortOrder: 10,
       isSafeZone: false,
       shape: 'ELLIPSE',
-      centerX: 215,
-      centerZ: 235,
-      width: 300,
-      height: 265,
+      centerX: 335,
+      centerZ: 365,
+      width: 470,
+      height: 420,
       rotationDeg: -10,
       polygonPoints: [],
-      blendWidth: 38,
-      blendNoiseScale: 0.015,
-      levelMin: 3,
-      levelMax: 6,
-      mobDensityMult: 0.9,
-      mobHpMult: 1.15,
-      mobAtkMult: 1.1,
+      blendWidth: 52,
+      blendNoiseScale: 0.013,
+      levelMin: 4,
+      levelMax: 7,
+      mobDensityMult: 1.05,
+      mobHpMult: 1.55,
+      mobAtkMult: 1.4,
       hasBossArena: false,
       bossName: 'Tidecaller Warden',
-      waypoint: { x: 185, z: 215, color: '#38bdf8', unlockedByDefault: false },
+      waypoint: { x: 290, z: 335, color: '#38bdf8', unlockedByDefault: false },
       connectedRegionIds: ['the_greenwood', 'flower_meadow', 'misty_fen'],
       theme: {
         groundColor: '#d9c698',
@@ -628,33 +727,33 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
         id: 'main_river',
         name: { vi: 'Sông Lumina Chính', en: 'Great Lumina River' },
         depth: 'DEEP',
-        width: 15,
+        width: 18,
         slowFactor: 1.0,
         color: '#2b6cb0',
         points: [
-          [-165, -295],
-          [-95, -245],
-          [-45, -165],
-          [32, -70],
-          [55, 25],
-          [28, 125],
-          [48, 235],
-          [92, 355],
+          [-260, -460],
+          [-155, -380],
+          [-72, -255],
+          [48, -110],
+          [86, 38],
+          [44, 195],
+          [76, 365],
+          [145, 550],
         ],
       },
       {
         id: 'misty_stream',
         name: { vi: 'Suối Sương Mù', en: 'Misty Stream' },
         depth: 'SHALLOW',
-        width: 7.5,
+        width: 9.5,
         slowFactor: 0.72,
         color: '#3b8299',
         points: [
-          [215, -175],
-          [258, -75],
-          [282, 42],
-          [296, 160],
-          [312, 275],
+          [335, -275],
+          [400, -118],
+          [440, 65],
+          [462, 250],
+          [486, 430],
         ],
       },
     ],
@@ -662,10 +761,10 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       {
         id: 'snowfell_lake',
         name: { vi: 'Hồ Băng Đầu Nguồn', en: 'Glacial Headwater' },
-        x: -175,
-        z: -298,
-        radiusX: 34,
-        radiusZ: 20,
+        x: -275,
+        z: -465,
+        radiusX: 52,
+        radiusZ: 32,
         rotationDeg: -10,
         depth: 'DEEP',
         slowFactor: 1.0,
@@ -674,10 +773,10 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       {
         id: 'quiet_bay',
         name: { vi: 'Vịnh Yên Bình', en: 'Quiet Sea Bay' },
-        x: 328,
-        z: 325,
-        radiusX: 122,
-        radiusZ: 96,
+        x: 510,
+        z: 505,
+        radiusX: 188,
+        radiusZ: 148,
         rotationDeg: -26,
         depth: 'DEEP',
         slowFactor: 1.0,
@@ -686,10 +785,10 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       {
         id: 'autumn_pond',
         name: { vi: 'Hồ Lá Thu', en: 'Amber Pond' },
-        x: -245,
-        z: 75,
-        radiusX: 18,
-        radiusZ: 14,
+        x: -385,
+        z: 118,
+        radiusX: 28,
+        radiusZ: 22,
         rotationDeg: 12,
         depth: 'SHALLOW',
         slowFactor: 0.74,
@@ -698,10 +797,10 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       {
         id: 'fen_pool_1',
         name: { vi: 'Đầm Sương Bắc', en: 'North Fen Pool' },
-        x: 205,
-        z: 95,
-        radiusX: 19,
-        radiusZ: 14,
+        x: 320,
+        z: 148,
+        radiusX: 30,
+        radiusZ: 22,
         rotationDeg: -15,
         depth: 'SHALLOW',
         slowFactor: 0.7,
@@ -710,10 +809,10 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       {
         id: 'fen_pool_2',
         name: { vi: 'Đầm Sương Nam', en: 'South Fen Pool' },
-        x: 265,
-        z: 118,
-        radiusX: 22,
-        radiusZ: 15,
+        x: 415,
+        z: 185,
+        radiusX: 34,
+        radiusZ: 24,
         rotationDeg: 18,
         depth: 'SHALLOW',
         slowFactor: 0.7,
@@ -722,10 +821,10 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
       {
         id: 'red_oasis',
         name: { vi: 'Ốc Đảo Cát Đỏ', en: 'Crimson Oasis' },
-        x: -265,
-        z: 295,
-        radiusX: 16,
-        radiusZ: 12,
+        x: -415,
+        z: 460,
+        radiusX: 25,
+        radiusZ: 19,
         rotationDeg: 5,
         depth: 'SHALLOW',
         slowFactor: 0.75,
@@ -745,11 +844,263 @@ export const DEFAULT_WORLD_REGIONS_CONFIG = {
   },
 };
 
-// Populate default dynamic assetSpawns for every default region from its biome propWeights
+// Curated per-biome default timed weather schedules (5–10m calm interval, 7–10m active weather)
+export const DEFAULT_REGION_WEATHER_BY_ID = {
+  the_greenwood: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_clear',
+    allowedWeatherIds: ['weather_rain', 'weather_thunderstorm'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 12,
+    intensityMult: 0.95,
+  }),
+  snowfell_hills: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_snow',
+    allowedWeatherIds: ['weather_snow', 'weather_blizzard'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 14,
+    intensityMult: 1.0,
+  }),
+  cherry_grove: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_sakura_petals',
+    allowedWeatherIds: ['weather_sakura_petals', 'weather_rain'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 12,
+    intensityMult: 1.0,
+  }),
+  mushroom_hollow: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_spore_mist',
+    allowedWeatherIds: ['weather_spore_mist', 'weather_rain'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 14,
+    intensityMult: 1.0,
+  }),
+  autumn_wood: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_autumn_leaves',
+    allowedWeatherIds: ['weather_autumn_leaves', 'weather_rain'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 12,
+    intensityMult: 1.0,
+  }),
+  bamboo_hush: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_clear',
+    allowedWeatherIds: ['weather_rain', 'weather_thunderstorm'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 12,
+    intensityMult: 0.95,
+  }),
+  misty_fen: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_rain',
+    allowedWeatherIds: ['weather_rain', 'weather_thunderstorm', 'weather_spore_mist'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 14,
+    intensityMult: 1.05,
+  }),
+  red_dunes: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_sandstorm',
+    allowedWeatherIds: ['weather_sandstorm', 'weather_heatwave'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 14,
+    intensityMult: 1.0,
+  }),
+  flower_meadow: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_clear',
+    allowedWeatherIds: ['weather_sakura_petals', 'weather_rain'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 12,
+    intensityMult: 0.9,
+  }),
+  the_quiet_shore: buildDefaultRegionWeatherConfig({
+    mode: 'SCHEDULED_EVENTS',
+    baseWeatherId: 'weather_clear',
+    defaultWeatherId: 'weather_clear',
+    allowedWeatherIds: ['weather_rain', 'weather_thunderstorm', 'weather_heatwave'],
+    intervalMinSec: 300,
+    intervalMaxSec: 600,
+    durationMinSec: 420,
+    durationMaxSec: 600,
+    transitionFadeSec: 12,
+    intensityMult: 0.95,
+  }),
+};
+
+function mkSpawn(id, assetId, targetCount, minSpacing, scaleMin = 0.85, scaleMax = 1.35) {
+  return {
+    id,
+    assetId,
+    enabled: true,
+    placementMode: 'PROCEDURAL_REGION',
+    targetCount,
+    minSpacing,
+    scaleMin,
+    scaleMax,
+    randomRotationY: true,
+    fixedPoints: [],
+  };
+}
+
+export function buildThemedAssetSpawnsForRegion(region) {
+  const rid = String(region?.id || '');
+  switch (rid) {
+    case 'the_greenwood':
+      return [
+        mkSpawn('gw_oak', 'builtin_oak_tree', 42, 10.5, 0.9, 1.35),
+        mkSpawn('gw_pine', 'builtin_pine_tree', 32, 9.5, 0.85, 1.3),
+        mkSpawn('gw_flowers', 'builtin_flower_bush', 40, 6.0, 0.85, 1.35),
+        mkSpawn('gw_stealth', 'builtin_stealth_bush', 26, 8.0, 0.9, 1.4),
+        mkSpawn('gw_rock', 'builtin_rock', 22, 9.5, 0.8, 1.4),
+        mkSpawn('gw_tent', 'builtin_camp_tent', 6, 36.0, 0.95, 1.15),
+        mkSpawn('gw_sign', 'builtin_wooden_signpost', 9, 26.0, 0.95, 1.1),
+        mkSpawn('gw_ruin', 'builtin_ruin_arch', 5, 34.0, 0.95, 1.15),
+      ];
+    case 'snowfell_hills':
+      return [
+        mkSpawn('sf_snow_pine', 'builtin_snow_pine', 64, 8.5, 0.9, 1.45),
+        mkSpawn('sf_ice_crystal', 'builtin_ice_crystal', 24, 14.0, 0.85, 1.4),
+        mkSpawn('sf_rock', 'builtin_rock', 34, 8.5, 0.85, 1.5),
+        mkSpawn('sf_ruin', 'builtin_ruin_arch', 6, 30.0, 0.95, 1.15),
+        mkSpawn('sf_stealth', 'builtin_stealth_bush', 16, 10.5, 0.85, 1.3),
+      ];
+    case 'cherry_grove':
+      return [
+        mkSpawn('cg_sakura', 'builtin_sakura_tree', 58, 9.5, 0.9, 1.4),
+        mkSpawn('cg_lantern', 'builtin_stone_lantern', 22, 15.0, 0.9, 1.15),
+        mkSpawn('cg_flowers', 'builtin_flower_bush', 48, 5.5, 0.85, 1.35),
+        mkSpawn('cg_stealth', 'builtin_stealth_bush', 22, 8.5, 0.85, 1.35),
+        mkSpawn('cg_rock', 'builtin_rock', 16, 10.5, 0.8, 1.3),
+        mkSpawn('cg_ruin', 'builtin_ruin_arch', 6, 30.0, 0.95, 1.15),
+      ];
+    case 'mushroom_hollow':
+      return [
+        mkSpawn('mh_giant_shroom', 'builtin_giant_glowshroom', 48, 9.5, 0.85, 1.45),
+        mkSpawn('mh_mush_cluster', 'builtin_mushroom_cluster', 52, 6.0, 0.8, 1.4),
+        mkSpawn('mh_spore_pod', 'builtin_spore_pod', 15, 18.0, 0.9, 1.2),
+        mkSpawn('mh_rock', 'builtin_rock', 24, 9.0, 0.85, 1.4),
+        mkSpawn('mh_stealth', 'builtin_stealth_bush', 22, 9.0, 0.9, 1.4),
+        mkSpawn('mh_mud', 'builtin_mud_puddle', 12, 13.0, 0.75, 1.5),
+      ];
+    case 'autumn_wood':
+      return [
+        mkSpawn('aw_maple', 'builtin_maple_tree', 60, 9.5, 0.9, 1.4),
+        mkSpawn('aw_fallen_log', 'builtin_fallen_log', 24, 13.0, 0.85, 1.3),
+        mkSpawn('aw_oak', 'builtin_oak_tree', 20, 11.5, 0.9, 1.3),
+        mkSpawn('aw_stealth', 'builtin_stealth_bush', 26, 8.5, 0.9, 1.4),
+        mkSpawn('aw_mush', 'builtin_mushroom_cluster', 24, 7.5, 0.8, 1.3),
+        mkSpawn('aw_rock', 'builtin_rock', 18, 10.0, 0.8, 1.35),
+      ];
+    case 'bamboo_hush':
+      return [
+        mkSpawn('bh_bamboo', 'builtin_bamboo_cluster', 72, 6.8, 0.85, 1.45),
+        mkSpawn('bh_shrine', 'builtin_bamboo_shrine', 6, 34.0, 0.95, 1.15),
+        mkSpawn('bh_stealth', 'builtin_stealth_bush', 24, 8.0, 0.9, 1.35),
+        mkSpawn('bh_rock', 'builtin_rock', 18, 9.5, 0.8, 1.35),
+        mkSpawn('bh_lantern', 'builtin_stone_lantern', 12, 18.0, 0.9, 1.15),
+      ];
+    case 'misty_fen':
+      return [
+        mkSpawn('mf_cypress', 'builtin_cypress_tree', 46, 9.5, 0.9, 1.4),
+        mkSpawn('mf_reeds', 'builtin_swamp_reed', 40, 7.5, 0.85, 1.35),
+        mkSpawn('mf_mud', 'builtin_mud_puddle', 30, 10.0, 0.75, 1.6),
+        mkSpawn('mf_mush', 'builtin_mushroom_cluster', 28, 7.5, 0.8, 1.35),
+        mkSpawn('mf_rock', 'builtin_rock', 18, 10.0, 0.8, 1.4),
+        mkSpawn('mf_ruin', 'builtin_ruin_arch', 6, 30.0, 0.95, 1.15),
+      ];
+    case 'red_dunes':
+      return [
+        mkSpawn('rd_cactus', 'builtin_desert_cactus', 48, 8.5, 0.8, 1.4),
+        mkSpawn('rd_arch', 'builtin_sandstone_arch', 11, 28.0, 0.95, 1.35),
+        mkSpawn('rd_rock', 'builtin_rock', 42, 8.5, 0.85, 1.55),
+        mkSpawn('rd_ruin', 'builtin_ruin_arch', 6, 32.0, 0.95, 1.15),
+      ];
+    case 'flower_meadow':
+      return [
+        mkSpawn('fm_sunflower', 'builtin_sunflower_patch', 56, 6.5, 0.85, 1.35),
+        mkSpawn('fm_flowers', 'builtin_flower_bush', 54, 5.5, 0.85, 1.35),
+        mkSpawn('fm_windmill', 'builtin_meadow_windmill', 5, 42.0, 0.95, 1.15),
+        mkSpawn('fm_oak', 'builtin_oak_tree', 18, 13.0, 0.9, 1.3),
+        mkSpawn('fm_stealth', 'builtin_stealth_bush', 22, 9.0, 0.85, 1.35),
+        mkSpawn('fm_tent', 'builtin_camp_tent', 4, 44.0, 0.95, 1.1),
+      ];
+    case 'the_quiet_shore':
+      return [
+        mkSpawn('qs_palm', 'builtin_palm_tree', 48, 9.0, 0.9, 1.45),
+        mkSpawn('qs_boat', 'builtin_driftwood_boat', 9, 28.0, 0.95, 1.25),
+        mkSpawn('qs_rock', 'builtin_rock', 30, 9.0, 0.8, 1.45),
+        mkSpawn('qs_reeds', 'builtin_swamp_reed', 18, 10.5, 0.8, 1.25),
+        mkSpawn('qs_ruin', 'builtin_ruin_arch', 5, 34.0, 0.95, 1.15),
+      ];
+    default:
+      return buildDefaultAssetSpawnsFromWeights(region?.propWeights, region);
+  }
+}
+
+export function applyBiomeThemePresetsToWorld(config) {
+  const next = JSON.parse(JSON.stringify(config));
+  if (Array.isArray(next.regions)) {
+    for (const reg of next.regions) {
+      reg.assetSpawns = buildThemedAssetSpawnsForRegion(reg);
+      reg.weather = sanitizeRegionWeatherConfig(
+        DEFAULT_REGION_WEATHER_BY_ID[reg.id] || reg.weather,
+        DEFAULT_REGION_WEATHER_BY_ID[reg.id]
+      );
+    }
+  }
+  return next;
+}
+
+// Populate curated themed assetSpawns & default weather for every default region
 for (const reg of DEFAULT_WORLD_REGIONS_CONFIG.regions) {
   if (!Array.isArray(reg.assetSpawns)) {
-    reg.assetSpawns = buildDefaultAssetSpawnsFromWeights(reg.propWeights, reg);
+    reg.assetSpawns = buildThemedAssetSpawnsForRegion(reg);
   }
+  reg.weather = sanitizeRegionWeatherConfig(
+    reg.weather,
+    DEFAULT_REGION_WEATHER_BY_ID[reg.id]
+  );
   const terr = DEFAULT_REGION_TERRAIN[reg.id];
   reg.groundMaterialId = terr?.ground || FALLBACK_GROUND_ID;
   reg.groundCoverId = terr?.cover || FALLBACK_COVER_ID;
@@ -790,11 +1141,11 @@ export function sanitizeWorldRegionsConfig(raw) {
   const wb = src.worldBounds && typeof src.worldBounds === 'object' ? src.worldBounds : {};
 
   const worldBounds = {
-    soloHalfSize: clampInt(wb.soloHalfSize, d.worldBounds.soloHalfSize, 100, 600),
-    coopBaseHalfSize: clampInt(wb.coopBaseHalfSize, d.worldBounds.coopBaseHalfSize, 100, 600),
-    coopHalfSizePerPlayer: clampInt(wb.coopHalfSizePerPlayer, d.worldBounds.coopHalfSizePerPlayer, 0, 60),
+    soloHalfSize: clampInt(wb.soloHalfSize, d.worldBounds.soloHalfSize, 100, 1000),
+    coopBaseHalfSize: clampInt(wb.coopBaseHalfSize, d.worldBounds.coopBaseHalfSize, 100, 1000),
+    coopHalfSizePerPlayer: clampInt(wb.coopHalfSizePerPlayer, d.worldBounds.coopHalfSizePerPlayer, 0, 80),
     pvpBaseHalfSize: clampInt(wb.pvpBaseHalfSize, d.worldBounds.pvpBaseHalfSize, 40, 180),
-    defaultBlendWidth: clampInt(wb.defaultBlendWidth, d.worldBounds.defaultBlendWidth, 4, 120),
+    defaultBlendWidth: clampInt(wb.defaultBlendWidth, d.worldBounds.defaultBlendWidth, 4, 150),
     defaultBlendNoiseScale: clampFloat(
       wb.defaultBlendNoiseScale,
       d.worldBounds.defaultBlendNoiseScale,
@@ -830,7 +1181,7 @@ export function sanitizeWorldRegionsConfig(raw) {
     const polygonPoints = rawPoly
       .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
       .slice(0, 32)
-      .map((pt) => [clampFloat(pt[0], 0, -700, 700, 1), clampFloat(pt[1], 0, -700, 700, 1)]);
+      .map((pt) => [clampFloat(pt[0], 0, -1100, 1100, 1), clampFloat(pt[1], 0, -1100, 1100, 1)]);
 
     const th = r.theme && typeof r.theme === 'object' ? r.theme : {};
     const pw = r.propWeights && typeof r.propWeights === 'object' ? r.propWeights : {};
@@ -838,8 +1189,8 @@ export function sanitizeWorldRegionsConfig(raw) {
     const levelMin = clampInt(r.levelMin, fallback.levelMin, 1, 99);
     const levelMax = clampInt(r.levelMax, Math.max(levelMin, fallback.levelMax), levelMin, 99);
 
-    const centerX = clampFloat(r.centerX, fallback.centerX, -650, 650, 1);
-    const centerZ = clampFloat(r.centerZ, fallback.centerZ, -650, 650, 1);
+    const centerX = clampFloat(r.centerX, fallback.centerX, -1050, 1050, 1);
+    const centerZ = clampFloat(r.centerZ, fallback.centerZ, -1050, 1050, 1);
 
     regions.push({
       id,
@@ -851,8 +1202,8 @@ export function sanitizeWorldRegionsConfig(raw) {
       shape,
       centerX,
       centerZ,
-      width: clampFloat(r.width, fallback.width, 30, 1200, 1),
-      height: clampFloat(r.height, fallback.height, 30, 1200, 1),
+      width: clampFloat(r.width, fallback.width, 30, 1800, 1),
+      height: clampFloat(r.height, fallback.height, 30, 1800, 1),
       rotationDeg: clampFloat(r.rotationDeg, fallback.rotationDeg, -180, 180, 1),
       polygonPoints,
       blendWidth: clampFloat(r.blendWidth, worldBounds.defaultBlendWidth, 4, 150, 1),
@@ -872,8 +1223,8 @@ export function sanitizeWorldRegionsConfig(raw) {
           ? r.bossName.trim().slice(0, 60)
           : fallback.bossName,
       waypoint: {
-        x: clampFloat(wp.x, centerX, -650, 650, 1),
-        z: clampFloat(wp.z, centerZ, -650, 650, 1),
+        x: clampFloat(wp.x, centerX, -1050, 1050, 1),
+        z: clampFloat(wp.z, centerZ, -1050, 1050, 1),
         color: sanitizeHexColor(wp.color, fallback.waypoint.color),
         unlockedByDefault: Boolean(wp.unlockedByDefault),
       },
@@ -923,6 +1274,10 @@ export function sanitizeWorldRegionsConfig(raw) {
           height: clampFloat(r.height, fallback.height, 30, 1200, 1),
         }
       ),
+      weather: sanitizeRegionWeatherConfig(
+        r.weather,
+        DEFAULT_REGION_WEATHER_BY_ID[id] || fallback.weather
+      ),
       mobSpawns: sanitizeRegionMobSpawns(r.mobSpawns, {
         isSafeZone: Boolean(r.isSafeZone),
         levelMin,
@@ -942,6 +1297,7 @@ export function sanitizeWorldRegionsConfig(raw) {
         mobHpMult: clampFloat(r.mobHpMult, fallback.mobHpMult, 0.2, 10, 2),
         mobAtkMult: clampFloat(r.mobAtkMult, fallback.mobAtkMult, 0.2, 10, 2),
       }),
+      npcSpawns: sanitizeRegionNpcSpawns(r.npcSpawns, DEFAULT_REGION_NPC_SPAWNS[id] || []),
     });
   }
 
@@ -960,7 +1316,7 @@ export function sanitizeWorldRegionsConfig(raw) {
         ? rv.points
             .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
             .slice(0, 40)
-            .map((p) => [clampFloat(p[0], 0, -700, 700, 1), clampFloat(p[1], 0, -700, 700, 1)])
+            .map((p) => [clampFloat(p[0], 0, -1100, 1100, 1), clampFloat(p[1], 0, -1100, 1100, 1)])
         : [];
       const depth = rv?.depth === 'SHALLOW' ? 'SHALLOW' : 'DEEP';
       return {
@@ -993,10 +1349,10 @@ export function sanitizeWorldRegionsConfig(raw) {
           ? lk.id.trim().toLowerCase()
           : `lake_${idx + 1}`,
       name: sanitizeLocalized(lk?.name, `Hồ ${idx + 1}`, `Lake ${idx + 1}`),
-      x: clampFloat(lk?.x, 0, -700, 700, 1),
-      z: clampFloat(lk?.z, 0, -700, 700, 1),
-      radiusX: clampFloat(lk?.radiusX, 18, 4, 260, 1),
-      radiusZ: clampFloat(lk?.radiusZ, 14, 4, 260, 1),
+      x: clampFloat(lk?.x, 0, -1100, 1100, 1),
+      z: clampFloat(lk?.z, 0, -1100, 1100, 1),
+      radiusX: clampFloat(lk?.radiusX, 18, 4, 380, 1),
+      radiusZ: clampFloat(lk?.radiusZ, 14, 4, 380, 1),
       rotationDeg: clampFloat(lk?.rotationDeg, 0, -180, 180, 1),
       depth,
       slowFactor: clampFloat(lk?.slowFactor, depth === 'SHALLOW' ? 0.74 : 1.0, 0.35, 1.0, 2),
@@ -1016,8 +1372,8 @@ export function sanitizeWorldRegionsConfig(raw) {
       typeof br?.id === 'string' && /^[a-z0-9_-]{2,40}$/.test(br.id.trim().toLowerCase())
         ? br.id.trim().toLowerCase()
         : `bridge_${idx + 1}`,
-    x: clampFloat(br?.x, 0, -650, 650, 1),
-    z: clampFloat(br?.z, 0, -650, 650, 1),
+    x: clampFloat(br?.x, 0, -1050, 1050, 1),
+    z: clampFloat(br?.z, 0, -1050, 1050, 1),
     angle: clampFloat(br?.angle, 0, -Math.PI * 2, Math.PI * 2, 3),
     length: clampFloat(br?.length, 22, 8, 70, 1),
     width: clampFloat(br?.width, 6.2, 3.5, 16, 1),

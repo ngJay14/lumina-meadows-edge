@@ -22,6 +22,8 @@ import {
   SKIN_EXCHANGE_LOCATIONS,
   SKIN_EXCHANGE_LOCATION_META,
   SKIN_RARITIES,
+  SKIN_VFX_PRESETS,
+  SKIN_VFX_PRESET_META,
   SKILL_BUFF_STATS,
   SKILL_BUFF_STAT_META,
   SKILL_EFFECT_TYPES,
@@ -34,6 +36,8 @@ import {
   SKILL_VFX_PRESET_META,
   createPresetSkillEffect,
   ensureFourCharacterSkills,
+  getDefaultWeaponConfigForArchetype,
+  sanitizeSkinVfxConfig,
   type CharacterDefinition,
   type CharacterSkinDefinition,
   type DamageZoneShape,
@@ -44,7 +48,9 @@ import {
   type SkillTargetTeam,
   type SkillVfxPreset,
   type SkinExchangeLocation,
+  type SkinVfxPreset,
 } from '../../../shared/characterTypes.mjs';
+import { WEAPON_CLASSES, WEAPON_CLASS_META } from '../../../shared/itemAssetTypes.mjs';
 import {
   deleteAdminCharacter,
   deleteAdminCharacterSkin,
@@ -79,6 +85,8 @@ function createBlankCharacter(): CharacterDefinition {
     iconBlobSha256: null,
     iconUrl: '',
     defaultSkinId: '',
+    defaultGender: 'MALE',
+    weaponConfig: getDefaultWeaponConfigForArchetype('CUSTOM'),
     baseStats: {
       maxHp: 105,
       baseAtk: 18,
@@ -90,6 +98,10 @@ function createBlankCharacter(): CharacterDefinition {
       staminaRegenPerSec: 22,
       dodgeCost: 22,
       baseInventorySlots: 16,
+      basicAttackUsesStamina: false,
+      basicAttackStaminaCost: 0,
+      secondaryAttackUsesStamina: false,
+      secondaryAttackStaminaCost: 0,
     },
     skills: ensureFourCharacterSkills(
       [1, 2, 3, 4].map((slot) => ({ slot, slug: `skill_${slot}`, clip: `Skill_${slot}`, vfxPreset: 'NONE' }))
@@ -129,6 +141,9 @@ function createBlankSkin(characterId: string, isDefault = false): CharacterSkinD
     modelBlobSha256: null,
     defaultModelPath: '/models/characters/char_swordsman_default.glb',
     modelUrl: '/models/characters/char_swordsman_default.glb',
+    femaleModelBlobSha256: null,
+    femaleDefaultModelPath: '/models/characters/char_swordsman_default_female.glb',
+    femaleModelUrl: '/models/characters/char_swordsman_default_female.glb',
     modelMeta: {
       meshCount: 0,
       triangleCount: 0,
@@ -151,6 +166,7 @@ function createBlankSkin(characterId: string, isDefault = false): CharacterSkinD
       skill4: 'Skill_4',
     },
     ambientVfx: { preset: 'NONE', color: '#38bdf8', intensity: 1, speed: 1, radius: 1 },
+    skinVfx: sanitizeSkinVfxConfig({ auraPreset: isDefault ? 'NONE' : 'SOLAR_AURA' }),
     acquisition: {
       mode: isDefault ? 'FREE' : 'SHOP',
       currencyId: 'currency_lumina_shard',
@@ -609,6 +625,7 @@ export function AdminCharactersTab({ pushToast }: AdminCharactersTabProps) {
                 />
               }
               transform={skinDraft?.transform}
+              skinVfx={skinDraft?.skinVfx ?? null}
               skills={charDraft.skills}
               language="vi"
               heightClass="h-80"
@@ -743,6 +760,179 @@ export function AdminCharactersTab({ pushToast }: AdminCharactersTabProps) {
                     />
                   </label>
                 ))}
+              </div>
+
+              {/* Dynamic Basic Attack Stamina/Mana Cost Settings */}
+              <div className="p-3 rounded-lg bg-slate-950/90 border border-cyan-500/35 space-y-2">
+                <div className="text-[11px] font-bold text-cyan-300">
+                  Tiêu Hao Thể Lực / Mana Đòn Đánh Thường (LMB & RMB)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="p-2 rounded bg-slate-900/80 border border-slate-800 space-y-1.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-[11px] text-slate-200 font-semibold">Đánh chính [LMB] tốn Thể Lực/Mana</span>
+                      <input
+                        type="checkbox"
+                        className="accent-cyan-400 w-4 h-4"
+                        checked={Boolean(charDraft.baseStats.basicAttackUsesStamina)}
+                        onChange={(e) =>
+                          setCharDraft({
+                            ...charDraft,
+                            baseStats: {
+                              ...charDraft.baseStats,
+                              basicAttackUsesStamina: e.target.checked,
+                              basicAttackStaminaCost:
+                                e.target.checked && (charDraft.baseStats.basicAttackStaminaCost || 0) <= 0
+                                  ? 5
+                                  : charDraft.baseStats.basicAttackStaminaCost || 0,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-400">Chi phí LMB (0–50)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        step={1}
+                        disabled={!charDraft.baseStats.basicAttackUsesStamina}
+                        className="w-20 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-xs disabled:opacity-40"
+                        value={charDraft.baseStats.basicAttackStaminaCost ?? 0}
+                        onChange={(e) =>
+                          setCharDraft({
+                            ...charDraft,
+                            baseStats: {
+                              ...charDraft.baseStats,
+                              basicAttackStaminaCost: Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0))),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <div className="p-2 rounded bg-slate-900/80 border border-slate-800 space-y-1.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-[11px] text-slate-200 font-semibold">Đánh phụ [RMB] tốn Thể Lực/Mana</span>
+                      <input
+                        type="checkbox"
+                        className="accent-cyan-400 w-4 h-4"
+                        checked={Boolean(charDraft.baseStats.secondaryAttackUsesStamina)}
+                        onChange={(e) =>
+                          setCharDraft({
+                            ...charDraft,
+                            baseStats: {
+                              ...charDraft.baseStats,
+                              secondaryAttackUsesStamina: e.target.checked,
+                              secondaryAttackStaminaCost:
+                                e.target.checked && (charDraft.baseStats.secondaryAttackStaminaCost || 0) <= 0
+                                  ? 6
+                                  : charDraft.baseStats.secondaryAttackStaminaCost || 0,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-400">Chi phí RMB (0–50)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        step={1}
+                        disabled={!charDraft.baseStats.secondaryAttackUsesStamina}
+                        className="w-20 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-xs disabled:opacity-40"
+                        value={charDraft.baseStats.secondaryAttackStaminaCost ?? 0}
+                        onChange={(e) =>
+                          setCharDraft({
+                            ...charDraft,
+                            baseStats: {
+                              ...charDraft.baseStats,
+                              secondaryAttackStaminaCost: Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0))),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Class-Specific Primary & Secondary Weapon Restrictions */}
+              <div className="p-3 rounded-lg bg-slate-950/90 border border-amber-500/35 space-y-2.5">
+                <div className="text-[11px] font-bold text-amber-300">
+                  Vũ Khí Riêng Của Nhân Vật (Chính [LMB] & Phụ [RMB])
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-slate-400">Vũ Khí Chính [LMB] được phép dùng:</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WEAPON_CLASSES.map((wc) => {
+                      const cur = charDraft.weaponConfig?.allowedPrimaryWeapons || [];
+                      const active = cur.includes(wc);
+                      return (
+                        <button
+                          key={`prim-${wc}`}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? cur.length > 1 ? cur.filter((x) => x !== wc) : cur
+                              : [...cur, wc];
+                            setCharDraft({
+                              ...charDraft,
+                              weaponConfig: {
+                                ...(charDraft.weaponConfig || getDefaultWeaponConfigForArchetype(charDraft.archetype)),
+                                allowedPrimaryWeapons: next,
+                              },
+                            });
+                          }}
+                          className={`px-2 py-1 rounded-md border text-[10px] font-bold transition ${
+                            active
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}{WEAPON_CLASS_META[wc].label.vi}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-slate-400">Vũ Khí Phụ [RMB] được phép dùng:</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WEAPON_CLASSES.map((wc) => {
+                      const cur = charDraft.weaponConfig?.allowedSecondaryWeapons || [];
+                      const active = cur.includes(wc);
+                      return (
+                        <button
+                          key={`sec-${wc}`}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? cur.length > 1 ? cur.filter((x) => x !== wc) : cur
+                              : [...cur, wc];
+                            setCharDraft({
+                              ...charDraft,
+                              weaponConfig: {
+                                ...(charDraft.weaponConfig || getDefaultWeaponConfigForArchetype(charDraft.archetype)),
+                                allowedSecondaryWeapons: next,
+                              },
+                            });
+                          }}
+                          className={`px-2 py-1 rounded-md border text-[10px] font-bold transition ${
+                            active
+                              ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}{WEAPON_CLASS_META[wc].label.vi}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               {/* Upload Default Character 3D Model (.GLB) directly in INFO tab */}
@@ -1554,6 +1744,138 @@ export function AdminCharactersTab({ pushToast }: AdminCharactersTabProps) {
                   <Upload className="w-3.5 h-3.5" /> Upload .GLB
                   <input type="file" accept=".glb" className="hidden" onChange={handleUploadGlb} />
                 </label>
+              </div>
+
+              {/* Multi-Layer Skin VFX Editor (Live 3D Preview) */}
+              <div className="p-3 rounded-lg bg-slate-950/90 border border-purple-500/35 space-y-2.5">
+                <div className="text-[11px] font-bold text-purple-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" /> Hiệu Ứng VFX Skin (Hào Quang, Trail & Tông Màu Skill)
+                </div>
+                {(() => {
+                  const vfx = skinDraft.skinVfx || sanitizeSkinVfxConfig(null, skinDraft.ambientVfx);
+                  const updateVfx = (patch: Partial<typeof vfx>) =>
+                    setSkinDraft({
+                      ...skinDraft,
+                      skinVfx: { ...vfx, ...patch },
+                    });
+                  return (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="text-[10px] text-slate-400">Preset Hào Quang Skin</span>
+                          <select
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px]"
+                            value={vfx.auraPreset}
+                            onChange={(e) => {
+                              const nextPreset = e.target.value as SkinVfxPreset;
+                              const meta = SKIN_VFX_PRESET_META[nextPreset];
+                              updateVfx({
+                                auraPreset: nextPreset,
+                                primaryColor: meta?.defaultPrimary || vfx.primaryColor,
+                                secondaryColor: meta?.defaultSecondary || vfx.secondaryColor,
+                                trailColor: meta?.defaultPrimary || vfx.trailColor,
+                              });
+                            }}
+                          >
+                            {SKIN_VFX_PRESETS.map((p) => (
+                              <option key={p} value={p}>
+                                {SKIN_VFX_PRESET_META[p].label.vi} ({p})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="space-y-1">
+                            <span className="text-[10px] text-slate-400">Màu Chính</span>
+                            <input
+                              type="color"
+                              className="w-full h-7 rounded bg-slate-900 border border-slate-700 cursor-pointer"
+                              value={vfx.primaryColor}
+                              onChange={(e) => updateVfx({ primaryColor: e.target.value })}
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[10px] text-slate-400">Màu Phụ</span>
+                            <input
+                              type="color"
+                              className="w-full h-7 rounded bg-slate-900 border border-slate-700 cursor-pointer"
+                              value={vfx.secondaryColor}
+                              onChange={(e) => updateVfx({ secondaryColor: e.target.value })}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Cường độ ({vfx.intensity.toFixed(2)})</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.2"
+                            max="2.5"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 font-mono text-[11px]"
+                            value={vfx.intensity}
+                            onChange={(e) => updateVfx({ intensity: Math.max(0.2, Math.min(2.5, Number(e.target.value) || 1)) })}
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Tốc độ ({vfx.speed.toFixed(2)})</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.2"
+                            max="3.0"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 font-mono text-[11px]"
+                            value={vfx.speed}
+                            onChange={(e) => updateVfx({ speed: Math.max(0.2, Math.min(3.0, Number(e.target.value) || 1)) })}
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Bán kính ({vfx.radius.toFixed(2)})</span>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0.4"
+                            max="3.0"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 font-mono text-[11px]"
+                            value={vfx.radius}
+                            onChange={(e) => updateVfx({ radius: Math.max(0.4, Math.min(3.0, Number(e.target.value) || 1)) })}
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 items-end">
+                        <label className="flex items-center gap-1.5 text-[10px] text-slate-200 cursor-pointer pb-1">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(vfx.trailEnabled)}
+                            onChange={(e) => updateVfx({ trailEnabled: e.target.checked })}
+                          />
+                          Vệt di chuyển (Trail)
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Màu Vũ Khí (Hex)</span>
+                          <input
+                            type="text"
+                            placeholder="#f97316"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 font-mono text-[11px]"
+                            value={vfx.weaponGlowHex}
+                            onChange={(e) => updateVfx({ weaponGlowHex: e.target.value })}
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Đổi màu Skill (Hex)</span>
+                          <input
+                            type="text"
+                            placeholder="#f97316"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 font-mono text-[11px]"
+                            value={vfx.skillTintHex}
+                            onChange={(e) => updateVfx({ skillTintHex: e.target.value })}
+                          />
+                        </label>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Dynamic Pricing & Exchange Location Settings */}

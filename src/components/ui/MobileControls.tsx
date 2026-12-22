@@ -277,6 +277,8 @@ export function MobileControls() {
   const isDowned = useGameStore((s) => s.playerState === 'DOWNED');
   const isExhausted = useGameStore((s) => s.player.isExhausted);
   const isSwimming = useGameStore((s) => s.isSwimming);
+  const isDrowning = useGameStore((s) => s.isDrowning);
+  const itemBag = useGameStore((s) => s.player.itemBag);
   const nearbyLootId = useGameStore((s) => s.nearbyLootId);
   const nearbyChest = useGameStore((s) => s.nearbyChest);
   const nearbyForge = useGameStore((s) => s.nearbyForge);
@@ -377,13 +379,13 @@ export function MobileControls() {
     arrowRegenStartedAt,
   ]);
 
-  // Auto-release Sprint toggle when stamina is exhausted or player is downed
+  // Auto-release Sprint toggle when stamina is exhausted, player is downed, or swimming
   useEffect(() => {
-    if ((isExhausted || isDowned) && sprintOn) {
+    if ((isExhausted || isDowned || isSwimming) && sprintOn) {
       mobileInput.sprinting = false;
       setSprintOn(false);
     }
-  }, [isExhausted, isDowned, sprintOn]);
+  }, [isExhausted, isDowned, isSwimming, sprintOn]);
 
   // Only tick at 10Hz WHILE a long cooldown (dodge/bow/art/torch/arrow regen) is active (0 re-renders on sword spam!)
   useEffect(() => {
@@ -789,21 +791,21 @@ export function MobileControls() {
             </button>
           )}
 
-          {/* Health Potion Button */}
+          {/* Health Potion Button (disabled while swimming) */}
           <button
             type="button"
             onTouchStart={(e) => {
               e.stopPropagation();
-              healPlayerWithPotion();
+              if (!isSwimming) healPlayerWithPotion();
             }}
             onPointerDown={(e) => {
               if (e.pointerType === 'touch') return;
               e.stopPropagation();
-              healPlayerWithPotion();
+              if (!isSwimming) healPlayerWithPotion();
             }}
             style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
             className={`absolute bottom-1 right-[136px] w-11 h-11 rounded-full bg-stone-950/80 backdrop-blur-sm border-[1.5px] border-emerald-400/80 flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none ${
-              potions <= 0 ? 'opacity-45' : ''
+              isSwimming ? 'opacity-35 grayscale' : potions <= 0 ? 'opacity-45' : ''
             }`}
           >
             <FlaskConical className="w-4 h-4 text-rose-400 pointer-events-none" />
@@ -811,6 +813,33 @@ export function MobileControls() {
               x{potions}
             </span>
           </button>
+
+          {/* Stamina Potion Rescue Button (always usable even while swimming / drowning!) */}
+          {(isSwimming || Object.values(itemBag ?? {}).some((q) => q > 0)) && (
+            <button
+              type="button"
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                mobileInput.triggerStaminaItem?.();
+              }}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'touch') return;
+                e.stopPropagation();
+                mobileInput.triggerStaminaItem?.();
+              }}
+              style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
+              className={`absolute bottom-[106px] right-[160px] w-11 h-11 rounded-full bg-stone-950/85 backdrop-blur-sm border-[1.5px] flex flex-col items-center justify-center shadow-lg active:scale-90 touch-none select-none ${
+                isDrowning
+                  ? 'border-cyan-300 ring-2 ring-cyan-300/80 animate-pulse shadow-[0_0_14px_rgba(34,211,238,0.8)]'
+                  : 'border-cyan-400/80'
+              }`}
+            >
+              <Zap className="w-4 h-4 text-cyan-300 pointer-events-none" />
+              <span className="text-[7px] font-extrabold text-cyan-200 leading-none mt-0.5 pointer-events-none">
+                {tr(language, 'TL', 'STM')}
+              </span>
+            </button>
+          )}
 
           {/* Weapon Art Skill Button (Hold & drag to aim, release to cast — locked while on CD!) */}
           {activeArt && (
@@ -849,23 +878,23 @@ export function MobileControls() {
             </button>
           )}
 
-          {/* Dodge Roll Button (top of right arc — cleanly below Minimap!) */}
+          {/* Dodge Roll Button (top of right arc — disabled while swimming!) */}
           <button
             type="button"
             onTouchStart={(e) => {
               e.stopPropagation();
-              if (performance.now() < useGameStore.getState().dodgeCooldownUntil) return;
+              if (isSwimming || performance.now() < useGameStore.getState().dodgeCooldownUntil) return;
               mobileInput.triggerDodge?.();
             }}
             onPointerDown={(e) => {
               if (e.pointerType === 'touch') return;
               e.stopPropagation();
-              if (performance.now() < useGameStore.getState().dodgeCooldownUntil) return;
+              if (isSwimming || performance.now() < useGameStore.getState().dodgeCooldownUntil) return;
               mobileInput.triggerDodge?.();
             }}
             style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'none' }}
             className={`absolute bottom-[74px] right-[4px] w-12 h-12 rounded-full bg-stone-950/82 backdrop-blur-sm border-2 border-sky-400/80 flex flex-col items-center justify-center overflow-hidden shadow-xl active:scale-90 touch-none select-none ${
-              dodgeRemMs > 0 ? 'opacity-60' : ''
+              isSwimming ? 'opacity-35 grayscale' : dodgeRemMs > 0 ? 'opacity-60' : ''
             }`}
           >
             {dodgeCdPct > 0 && (

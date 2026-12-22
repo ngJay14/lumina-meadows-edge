@@ -6,6 +6,37 @@
 
 export const CHARACTER_ARCHETYPES = ['SWORDSMAN', 'ROGUE', 'MAGE', 'RANGER', 'GUARDIAN', 'CUSTOM'];
 
+export const CHARACTER_GENDERS = ['MALE', 'FEMALE'];
+
+export const CHARACTER_GENDER_META = {
+  MALE: {
+    label: { vi: 'Nam', en: 'Male' },
+    symbol: '♂',
+    colorHex: '#38bdf8',
+  },
+  FEMALE: {
+    label: { vi: 'Nữ', en: 'Female' },
+    symbol: '♀',
+    colorHex: '#f472b6',
+  },
+};
+
+export function sanitizeCharacterGender(raw, fallback = 'MALE') {
+  const g = String(raw || '').toUpperCase().trim();
+  if (g === 'MALE' || g === 'FEMALE') return g;
+  return fallback === 'FEMALE' ? 'FEMALE' : 'MALE';
+}
+
+export function resolveSkinModelUrlForGender(skin, gender = 'MALE') {
+  if (!skin) return '';
+  const g = sanitizeCharacterGender(gender, 'MALE');
+  if (g === 'FEMALE') {
+    const fem = String(skin.femaleModelUrl || skin.femaleDefaultModelPath || '').trim();
+    if (fem) return fem;
+  }
+  return String(skin.modelUrl || skin.defaultModelPath || '').trim();
+}
+
 export const CHARACTER_ARCHETYPE_META = {
   SWORDSMAN: {
     label: { vi: 'Kiếm Sĩ', en: 'Swordsman' },
@@ -45,6 +76,163 @@ export const DAMAGE_ZONE_SHAPE_META = {
 };
 
 export const SKIN_RARITIES = ['COMMON', 'RARE', 'EPIC', 'LEGENDARY'];
+
+export const SKIN_VFX_PRESETS = [
+  'NONE',
+  'SOLAR_AURA',
+  'OBSIDIAN_FLAME',
+  'BLOODMOON_ECLIPSE',
+  'STARLIGHT_CONSTELLATION',
+  'SHADOW_PHANTOM',
+  'ARCANE_RUNES',
+  'ASHFALL_PHOENIX',
+  'FROST_CROWN',
+  'EMERALD_BLOOM',
+];
+
+export const SKIN_VFX_PRESET_META = {
+  NONE: { label: { vi: 'Không có VFX', en: 'None' }, defaultPrimary: '#38bdf8', defaultSecondary: '#94a3b8' },
+  SOLAR_AURA: { label: { vi: 'Hào Quang Thái Dương', en: 'Solar Aura' }, defaultPrimary: '#fbbf24', defaultSecondary: '#fef08a' },
+  OBSIDIAN_FLAME: { label: { vi: 'Ngọn Lửa Hắc Diệm', en: 'Obsidian Flame' }, defaultPrimary: '#f97316', defaultSecondary: '#ef4444' },
+  BLOODMOON_ECLIPSE: { label: { vi: 'Nhật Thực Huyết Nguyệt', en: 'Bloodmoon Eclipse' }, defaultPrimary: '#fb7185', defaultSecondary: '#9f1239' },
+  STARLIGHT_CONSTELLATION: { label: { vi: 'Chòm Sao Tinh Quang', en: 'Starlight Constellation' }, defaultPrimary: '#c084fc', defaultSecondary: '#38bdf8' },
+  SHADOW_PHANTOM: { label: { vi: 'Bóng Ma Hư Ảnh', en: 'Shadow Phantom' }, defaultPrimary: '#a855f7', defaultSecondary: '#4c1d95' },
+  ARCANE_RUNES: { label: { vi: 'Vòng Ấn Ma Pháp', en: 'Arcane Runes' }, defaultPrimary: '#38bdf8', defaultSecondary: '#818cf8' },
+  ASHFALL_PHOENIX: { label: { vi: 'Phượng Hoàng Tàn Tro', en: 'Ashfall Phoenix' }, defaultPrimary: '#f59e0b', defaultSecondary: '#fb7185' },
+  FROST_CROWN: { label: { vi: 'Vương Miện Băng Sương', en: 'Frost Crown' }, defaultPrimary: '#22d3ee', defaultSecondary: '#e0f2fe' },
+  EMERALD_BLOOM: { label: { vi: 'Linh Hoa Thảo Nguyên', en: 'Emerald Bloom' }, defaultPrimary: '#34d399', defaultSecondary: '#a7f3d0' },
+};
+
+const ALL_VALID_WEAPON_CLASSES = [
+  'SWORD',
+  'GREATSWORD',
+  'BOW',
+  'STAFF',
+  'SPEAR',
+  'DAGGER',
+  'SHIELD',
+  'CROSSBOW',
+  'THROWING',
+  'ORB',
+  'GRIMOIRE',
+];
+
+export function getDefaultWeaponConfigForArchetype(archetype) {
+  const arch = String(archetype || 'CUSTOM').toUpperCase();
+  if (arch === 'SWORDSMAN' || arch === 'GUARDIAN') {
+    return {
+      allowedPrimaryWeapons: ['SWORD', 'GREATSWORD'],
+      allowedSecondaryWeapons: ['SHIELD', 'SWORD'],
+      defaultPrimaryWeaponId: 'rusty-short-sword',
+      defaultSecondaryWeaponId: 'oak-buckler',
+    };
+  }
+  if (arch === 'RANGER') {
+    return {
+      allowedPrimaryWeapons: ['BOW'],
+      allowedSecondaryWeapons: ['CROSSBOW', 'DAGGER'],
+      defaultPrimaryWeaponId: 'hunters-shortbow',
+      defaultSecondaryWeaponId: 'scout-hand-crossbow',
+    };
+  }
+  if (arch === 'ROGUE') {
+    return {
+      allowedPrimaryWeapons: ['DAGGER'],
+      allowedSecondaryWeapons: ['THROWING', 'DAGGER'],
+      defaultPrimaryWeaponId: 'iron-fang-dagger',
+      defaultSecondaryWeaponId: 'shadow-kunai',
+    };
+  }
+  if (arch === 'MAGE') {
+    return {
+      allowedPrimaryWeapons: ['STAFF'],
+      allowedSecondaryWeapons: ['ORB', 'GRIMOIRE'],
+      defaultPrimaryWeaponId: 'apprentice-oak-staff',
+      defaultSecondaryWeaponId: 'lumina-focus-orb',
+    };
+  }
+  return {
+    allowedPrimaryWeapons: ['SWORD', 'GREATSWORD', 'BOW', 'STAFF', 'SPEAR', 'DAGGER'],
+    allowedSecondaryWeapons: ['SHIELD', 'CROSSBOW', 'THROWING', 'ORB', 'GRIMOIRE', 'BOW', 'SWORD', 'DAGGER'],
+    defaultPrimaryWeaponId: 'rusty-short-sword',
+    defaultSecondaryWeaponId: 'oak-buckler',
+  };
+}
+
+export function sanitizeCharacterWeaponConfig(raw, archetype = 'CUSTOM') {
+  const fb = getDefaultWeaponConfigForArchetype(archetype);
+  const w = raw && typeof raw === 'object' ? raw : {};
+  const cleanList = (arr, fallback) => {
+    if (!Array.isArray(arr)) return [...fallback];
+    const valid = [...new Set(arr.map((x) => String(x || '').toUpperCase().trim()).filter((x) => ALL_VALID_WEAPON_CLASSES.includes(x)))];
+    return valid.length > 0 ? valid : [...fallback];
+  };
+  return {
+    allowedPrimaryWeapons: cleanList(w.allowedPrimaryWeapons, fb.allowedPrimaryWeapons),
+    allowedSecondaryWeapons: cleanList(w.allowedSecondaryWeapons, fb.allowedSecondaryWeapons),
+    defaultPrimaryWeaponId: String(w.defaultPrimaryWeaponId || fb.defaultPrimaryWeaponId).trim().slice(0, 80),
+    defaultSecondaryWeaponId: String(w.defaultSecondaryWeaponId || fb.defaultSecondaryWeaponId).trim().slice(0, 80),
+  };
+}
+
+export function canCharacterUseWeapon(charDef, weaponClass, slot = 'ANY') {
+  const wc = String(weaponClass || '').toUpperCase().trim();
+  if (!wc) return false;
+  const cfg = charDef?.weaponConfig || getDefaultWeaponConfigForArchetype(charDef?.archetype);
+  if (slot === 'PRIMARY') return cfg.allowedPrimaryWeapons.includes(wc);
+  if (slot === 'SECONDARY') return cfg.allowedSecondaryWeapons.includes(wc);
+  return cfg.allowedPrimaryWeapons.includes(wc) || cfg.allowedSecondaryWeapons.includes(wc);
+}
+
+export function resolveWeaponSlotForCharacter(charDef, weaponClass) {
+  const wc = String(weaponClass || '').toUpperCase().trim();
+  const cfg = charDef?.weaponConfig || getDefaultWeaponConfigForArchetype(charDef?.archetype);
+  const inPrimary = cfg.allowedPrimaryWeapons.includes(wc);
+  const inSecondary = cfg.allowedSecondaryWeapons.includes(wc);
+  if (inPrimary && !inSecondary) return 'PRIMARY';
+  if (inSecondary && !inPrimary) return 'SECONDARY';
+  if (inPrimary && inSecondary) {
+    // Prefer SECONDARY for classic off-hand weapon classes when allowed in both
+    if (['SHIELD', 'CROSSBOW', 'THROWING', 'ORB', 'GRIMOIRE'].includes(wc)) return 'SECONDARY';
+    return 'PRIMARY';
+  }
+  return null;
+}
+
+function mapLegacyAmbientPresetToSkinVfx(legacyPreset) {
+  const p = String(legacyPreset || 'NONE').toUpperCase();
+  if (SKIN_VFX_PRESETS.includes(p)) return p;
+  if (p === 'EMBER_RISE' || p === 'FIRE_EMBERS') return 'OBSIDIAN_FLAME';
+  if (p === 'SHADOW_MIST') return 'SHADOW_PHANTOM';
+  if (p === 'ARCANE_ORBS') return 'ARCANE_RUNES';
+  if (p === 'GOLDEN_SPARKLE') return 'ASHFALL_PHOENIX';
+  if (p === 'HEAL_MOTES') return 'EMERALD_BLOOM';
+  if (p === 'WIND_SWIRL') return 'STARLIGHT_CONSTELLATION';
+  if (p === 'TOXIC_SPORES') return 'SHADOW_PHANTOM';
+  return 'NONE';
+}
+
+export function sanitizeSkinVfxConfig(rawSkinVfx, legacyAmbientVfx = null) {
+  const src = rawSkinVfx && typeof rawSkinVfx === 'object' && Object.keys(rawSkinVfx).length > 0 ? rawSkinVfx : null;
+  const leg = legacyAmbientVfx && typeof legacyAmbientVfx === 'object' ? legacyAmbientVfx : null;
+  const rawPreset = src?.auraPreset ?? leg?.preset ?? 'NONE';
+  const auraPreset = mapLegacyAmbientPresetToSkinVfx(rawPreset);
+  const meta = SKIN_VFX_PRESET_META[auraPreset] || SKIN_VFX_PRESET_META.NONE;
+  const primaryColor = cleanHex(src?.primaryColor || leg?.color, meta.defaultPrimary);
+  const secondaryColor = cleanHex(src?.secondaryColor, meta.defaultSecondary);
+  return {
+    auraPreset,
+    primaryColor,
+    secondaryColor,
+    intensity: num(src?.intensity ?? leg?.intensity, 1.0, 0.2, 2.5),
+    speed: num(src?.speed ?? leg?.speed, 1.0, 0.2, 3.0),
+    radius: num(src?.radius ?? leg?.radius, 1.0, 0.4, 3.0),
+    trailEnabled: src?.trailEnabled !== undefined ? Boolean(src.trailEnabled) : auraPreset !== 'NONE',
+    trailColor: cleanHex(src?.trailColor, primaryColor),
+    weaponGlowHex: src?.weaponGlowHex ? cleanHex(src.weaponGlowHex, '') : '',
+    skillTintHex: src?.skillTintHex ? cleanHex(src.skillTintHex, '') : '',
+  };
+}
 
 export const SKIN_ACQUISITION_MODES = ['FREE', 'SHOP', 'EXCHANGE', 'SHOP_AND_EXCHANGE'];
 
@@ -209,23 +397,31 @@ export const SKILL_VFX_PRESETS = [
   'ARCANE_NOVA',
   'FROST_TEMPEST',
   'BLINK_SURGE',
+  'PIERCING_ARROW',
+  'ARROW_RAIN',
+  'WIND_VAULT',
+  'STARLIGHT_BARRAGE',
 ];
 
 export const SKILL_VFX_PRESET_META = {
   NONE: { label: { vi: 'Chỉ dùng VFX của file .GLB (Tắt VFX hệ thống)', en: 'GLB Built-in VFX Only (No System VFX)' } },
   AUTO: { label: { vi: 'Tự Động Theo Kỹ Năng (VFX Hệ Thống)', en: 'Auto System VFX (By Skill Shape)' } },
-  BLADE_DASH: { label: { vi: 'Trảm Lướt Kiếm Ảnh', en: 'Blade Dash Slash' } },
-  BLADE_WHIRLWIND: { label: { vi: 'Lốc Xoáy Quang Kiếm', en: 'Radiant Blade Whirlwind' } },
-  CRESCENT_WAVE: { label: { vi: 'Kiếm Khí Trăng Khuyết', en: 'Crescent Blade Wave' } },
-  HOLY_SLAM: { label: { vi: 'Thánh Kiếm Giáng Trần', en: 'Holy Sword Slam' } },
-  SHADOW_LUNGE: { label: { vi: 'Ám Ảnh Đột Kích', en: 'Shadow Lunge' } },
-  SHURIKEN_FAN: { label: { vi: 'Phi Tiêu Bóng Tối', en: 'Throwing Shuriken Fan' } },
-  TWIN_FLURRY: { label: { vi: 'Vũ Điệu Song Đao', en: 'Twin Dagger Flurry' } },
-  SHADOW_VEIL: { label: { vi: 'Sương Mù Ẩn Thân', en: 'Shadow Smoke Veil' } },
-  ARCANE_BOLT: { label: { vi: 'Cầu Ma Pháp Tinh Vân', en: 'Astral Magic Bolts' } },
-  ARCANE_NOVA: { label: { vi: 'Vòng Ấn Bùng Nổ', en: 'Arcane Rune Nova' } },
-  FROST_TEMPEST: { label: { vi: 'Bão Băng Tinh Thể', en: 'Crystalline Frost Tempest' } },
-  BLINK_SURGE: { label: { vi: 'Dịch Chuyển Thời Không', en: 'Dimensional Blink Surge' } },
+  BLADE_DASH: { label: { vi: 'Trảm Lướt Kiếm Ảnh (Kiếm Sĩ)', en: 'Blade Dash Slash (Swordsman)' } },
+  BLADE_WHIRLWIND: { label: { vi: 'Lốc Xoáy Quang Kiếm (Kiếm Sĩ)', en: 'Radiant Blade Whirlwind (Swordsman)' } },
+  CRESCENT_WAVE: { label: { vi: 'Kiếm Khí Trăng Khuyết (Kiếm Sĩ)', en: 'Crescent Blade Wave (Swordsman)' } },
+  HOLY_SLAM: { label: { vi: 'Thánh Kiếm Giáng Trần (Kiếm Sĩ)', en: 'Holy Sword Slam (Swordsman)' } },
+  SHADOW_LUNGE: { label: { vi: 'Ám Ảnh Đột Kích (Đạo Chích)', en: 'Shadow Phantom Lunge (Rogue)' } },
+  SHURIKEN_FAN: { label: { vi: 'Phi Tiêu Bóng Tối (Đạo Chích)', en: 'Throwing Shuriken Fan (Rogue)' } },
+  TWIN_FLURRY: { label: { vi: 'Vũ Điệu Song Đao (Đạo Chích)', en: 'Twin Dagger Flurry (Rogue)' } },
+  SHADOW_VEIL: { label: { vi: 'Sương Mù Ẩn Thân (Đạo Chích)', en: 'Shadow Smoke Veil (Rogue)' } },
+  ARCANE_BOLT: { label: { vi: 'Cầu Ma Pháp Tinh Vân (Pháp Sư)', en: 'Astral Magic Bolts (Mage)' } },
+  ARCANE_NOVA: { label: { vi: 'Vòng Ấn Bùng Nổ (Pháp Sư)', en: 'Arcane Rune Nova (Mage)' } },
+  FROST_TEMPEST: { label: { vi: 'Bão Băng Tinh Thể (Pháp Sư)', en: 'Crystalline Frost Tempest (Mage)' } },
+  BLINK_SURGE: { label: { vi: 'Dịch Chuyển Thời Không (Pháp Sư)', en: 'Dimensional Blink Rift (Mage)' } },
+  PIERCING_ARROW: { label: { vi: 'Mũi Tên Xuyên Phá (Cung Thủ)', en: 'Piercing Wind Arrow (Ranger)' } },
+  ARROW_RAIN: { label: { vi: 'Mưa Tên Thảo Nguyên (Cung Thủ)', en: 'Meadow Arrow Rain (Ranger)' } },
+  WIND_VAULT: { label: { vi: 'Bước Nhảy Truy Phong (Cung Thủ)', en: 'Evasive Wind Vault (Ranger)' } },
+  STARLIGHT_BARRAGE: { label: { vi: 'Liên Xạ Ánh Sao (Cung Thủ)', en: 'Starlight Constellation Barrage (Ranger)' } },
 };
 
 export function resolveSkillVfxPreset(skill) {
@@ -233,6 +429,10 @@ export function resolveSkillVfxPreset(skill) {
   if (raw === 'NONE') return null;
   if (raw && raw !== 'AUTO' && SKILL_VFX_PRESETS.includes(raw)) return raw;
   const slug = String(skill?.slug || skill?.id || '').toLowerCase();
+  if (slug.includes('piercing_arrow')) return 'PIERCING_ARROW';
+  if (slug.includes('arrow_rain')) return 'ARROW_RAIN';
+  if (slug.includes('evasive_leap') || slug.includes('wind_vault')) return 'WIND_VAULT';
+  if (slug.includes('starlight_barrage') || slug.includes('barrage')) return 'STARLIGHT_BARRAGE';
   if (slug.includes('shuriken') || slug.includes('dagger') || slug.includes('kunai')) return 'SHURIKEN_FAN';
   if (slug.includes('astral_bolt') || slug.includes('fireball') || slug.includes('magic_bolt')) return 'ARCANE_BOLT';
   if (slug.includes('arcane_nova') || slug.includes('nova')) return 'ARCANE_NOVA';
@@ -684,8 +884,9 @@ export function ensureFourCharacterSkills(rawSkills) {
   return out;
 }
 
-export function sanitizeCharacterBaseStats(raw) {
+export function sanitizeCharacterBaseStats(raw, archetype = 'CUSTOM') {
   const b = raw && typeof raw === 'object' ? raw : {};
+  const isMagicArchetype = String(archetype || '').toUpperCase() === 'MAGE';
   return {
     maxHp: Math.round(num(b.maxHp, 100, 40, 500)),
     baseAtk: Math.round(num(b.baseAtk, 18, 4, 200)),
@@ -697,6 +898,16 @@ export function sanitizeCharacterBaseStats(raw) {
     staminaRegenPerSec: num(b.staminaRegenPerSec, 22, 5, 80),
     dodgeCost: Math.round(num(b.dodgeCost, 25, 5, 60)),
     baseInventorySlots: Math.round(num(b.baseInventorySlots, 16, 4, 64)),
+    basicAttackUsesStamina:
+      b.basicAttackUsesStamina !== undefined ? Boolean(b.basicAttackUsesStamina) : isMagicArchetype,
+    basicAttackStaminaCost: Math.round(
+      num(b.basicAttackStaminaCost, isMagicArchetype ? 5 : 0, 0, 50)
+    ),
+    secondaryAttackUsesStamina:
+      b.secondaryAttackUsesStamina !== undefined ? Boolean(b.secondaryAttackUsesStamina) : isMagicArchetype,
+    secondaryAttackStaminaCost: Math.round(
+      num(b.secondaryAttackStaminaCost, isMagicArchetype ? 6 : 0, 0, 50)
+    ),
   };
 }
 
@@ -784,7 +995,9 @@ export function sanitizeCharacterDefinition(raw) {
     iconBlobSha256: r.iconBlobSha256 ? String(r.iconBlobSha256).trim() : null,
     iconUrl: String(r.iconUrl || '').trim(),
     defaultSkinId: String(r.defaultSkinId || '').trim().slice(0, 80),
-    baseStats: sanitizeCharacterBaseStats(r.baseStats),
+    defaultGender: sanitizeCharacterGender(r.defaultGender, archetype === 'RANGER' ? 'FEMALE' : 'MALE'),
+    weaponConfig: sanitizeCharacterWeaponConfig(r.weaponConfig, archetype),
+    baseStats: sanitizeCharacterBaseStats(r.baseStats, archetype),
     skills: ensureFourCharacterSkills(r.skills),
     unlockConfig: sanitizeSkinAcquisition(r.unlockConfig || { mode: 'FREE' }),
     isBuiltin: Boolean(r.isBuiltin),
@@ -814,6 +1027,9 @@ export function sanitizeCharacterSkin(raw) {
     modelBlobSha256: r.modelBlobSha256 ? String(r.modelBlobSha256).trim() : null,
     defaultModelPath: String(r.defaultModelPath || '').trim(),
     modelUrl: String(r.modelUrl || r.defaultModelPath || '').trim(),
+    femaleModelBlobSha256: r.femaleModelBlobSha256 ? String(r.femaleModelBlobSha256).trim() : null,
+    femaleDefaultModelPath: String(r.femaleDefaultModelPath || '').trim(),
+    femaleModelUrl: String(r.femaleModelUrl || r.femaleDefaultModelPath || '').trim(),
     modelMeta: {
       meshCount: Math.max(0, Math.round(Number(modelMeta.meshCount) || 0)),
       triangleCount: Math.max(0, Math.round(Number(modelMeta.triangleCount) || 0)),
@@ -834,6 +1050,7 @@ export function sanitizeCharacterSkin(raw) {
             radius: num(r.ambientVfx.radius, 1.0, 0.4, 3.5),
           }
         : { preset: 'NONE', color: '#38bdf8', intensity: 1.0, speed: 1.0, radius: 1.0 },
+    skinVfx: sanitizeSkinVfxConfig(r.skinVfx, r.ambientVfx),
     acquisition: sanitizeSkinAcquisition(r.acquisition),
     isBuiltin: Boolean(r.isBuiltin),
   };

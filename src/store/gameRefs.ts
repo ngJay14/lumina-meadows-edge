@@ -160,6 +160,9 @@ export const gameRefs = {
   inMudSlow: false,
   inBossMud: false,
   isSwimmingLocal: false,
+  isDrowningLocal: false,
+  waterDepthLocal: 'NONE' as 'NONE' | 'SHALLOW' | 'DEEP',
+  lastDrownDotAt: 0,
   lastBossMudDotAt: 0,
   rootedUntil: 0,
   windBuffUntil: 0,
@@ -269,6 +272,10 @@ export const gameRefs = {
   serverAuthoritativeSim: false,
   enemyPositions: new Map<string, THREE.Vector3>(),
   enemyYaws: new Map<string, number>(),
+  npcPositions: new Map<
+    string,
+    { x: number; z: number; npcId: string; role: string; colorHex: string; nameVi: string; nameEn: string }
+  >(),
   enemyStates: new Map<string, EnemyState>(),
   enemyNetTargets: new Map<string, EnemyNetTarget>(),
   enemyKnockbacks: new Map<string, THREE.Vector3>(),
@@ -296,6 +303,21 @@ export const gameRefs = {
     intensity: 1.0,
     bodyAnim: 'NONE' as PlayerEffectBodyAnim,
   },
+
+  // Live interpolated active Weather modifiers (updated in WeatherSystem3D, zero React re-renders!)
+  activeWeather: {
+    id: 'weather_clear',
+    moveSpeedMult: 1.0,
+    staminaDrainMult: 1.0,
+    staminaRegenMult: 1.0,
+    windPushX: 0.0,
+    windPushZ: 0.0,
+    fogDensityMult: 1.0,
+    fogTint: '#ffffff',
+    fogTintStrength: 0.0,
+    sunIntensityMult: 1.0,
+  },
+  weatherLightningFlash: 0,
 
   remotePlayers: new Map<string, RemotePlayerRuntime>(),
 

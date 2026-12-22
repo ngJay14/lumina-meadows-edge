@@ -2,6 +2,130 @@
 
 All notable changes to **Lumina — Meadow's Edge** are documented in this file.
 
+## [1.23.0] - 2026-12-22
+
+### Added
+- **100% Data-Driven NPC System, 5 Blender 3D Models & Roaming AI (`scripts/blender_build_npcs.py`, `public/models/npcs/*.glb`, `public/models/templates/lumina_npc_template.gltf`, `shared/npcTypes.mjs`, `server/npcAssets.mjs`, `server/migrations/0014_npc_system_and_stamina_rules.sql`, `src/data/npcs.ts`, `src/store/useNpcStore.ts`, `src/components/entities/NpcManager.tsx`, `src/components/ui/NpcInteractModal.tsx`)**:
+  - Generated 5 articulated 3D NPC `.glb` models (`npc_merchant`, `npc_blacksmith`, `npc_chronicler`, `npc_alchemist`, `npc_scout`, ~103–119 KB each) with 6 NLA animation clips (`idle`, `walk`, `talk`, `greet`, `trade`, `work`) plus a canonical `.gltf` template.
+  - Added 8 dynamic, toggleable NPC services configurable per NPC in `/admin → Kho NPC & Giao Dịch`: **Branching Lore & Dialogue (`DIALOGUE_LORE`)**, **Custom Item Shop (`SHOP_BUY`)**, **Item-for-Item Barter (`TRADE_EXCHANGE`)**, **Buyback & Mana Stone Exchange (`SHOP_SELL`)**, **Heal & Blessing with per-NPC Cooldown (`HEAL_BLESSING`)**, **Repair & Forge (`FORGE_REPAIR`)**, **Event-Driven Bounty Quests (`BOUNTY_QUEST`)**, and **Waypoint Fast Travel (`WAYPOINT_GUIDE`)**.
+  - Added region-based NPC spawning (`region.npcSpawns`) in `shared/worldRegions.mjs` and `/admin → Bản Đồ Thế Giới` supporting `FIXED_PLACEMENTS` & deterministic `PROCEDURAL` spawning plus 4 movement AI modes (`STATIONARY`, `ROAM_RADIUS`, `ROAM_REGION`, `ROAM_WORLD`) with real-time Minimap tracking (`gameRefs.npcPositions`).
+  - Added typed **Gameplay Event Bus** (`src/systems/gameplayEventBus.ts`) emitting `MOB_KILLED`, `BOSS_DEFEATED`, `ITEM_COLLECTED`, `REGION_ENTERED`, `NPC_INTERACTED`, and `NPC_TRADE_COMPLETED` to drive live Bounty Quest tracking on the HUD.
+  - Extended `server/contentSnapshot.mjs` to export, validate, and atomically apply `npc_definitions` and referenced blobs.
+- **Dynamic Per-Character Basic Attack Stamina/Mana Cost (`shared/characterTypes.mjs`, `src/components/entities/Player.tsx`, `src/components/admin/AdminCharactersTab.tsx`, `src/components/ui/CharacterLockerModal.tsx`)**:
+  - Added dynamic `basicAttackUsesStamina`, `basicAttackStaminaCost`, `secondaryAttackUsesStamina`, and `secondaryAttackStaminaCost` settings per character in `baseStats` (defaulting enabled for `MAGE` archetype, disabled for physical classes, fully toggleable in `/admin → Nhân Vật`).
+
+### Fixed
+- **Move-Only Swimming Stamina Drain (`shared/staminaEngine.mjs`, `server/gameConfig.mjs`, `src/data/gameConfig.ts`, `src/components/admin/AdminPage.tsx`, `src/components/ui/HUD.tsx`, `0014_npc_system_and_stamina_rules.sql`)**:
+  - Standing still/treading water no longer drains stamina (`swimIdleDrainRatio` now defaults to `0` and allows `0.0..1.0` instead of being clamped to a `0.1` minimum); stamina now drains only when actively moving while swimming.
+
+## [1.22.0] - 2026-12-22
+
+### Added
+- **High-Detail Map Asset Redesign (32 Assets) & glTF Validation Pipeline (`scripts/blender_build_biome_assets.py`, `scripts/blender_upgrade_core_map_assets.py`, `scripts/optimize_map_assets.mjs`, `public/models/*.glb`)**:
+  - Redesigned all 20 signature biome assets and 12 core/landmark map assets in Blender headless with multi-layered organic silhouettes, curved fluted trunks/limbs, beveled timber & stonework, lanterns, ropes, crystals, layered canopies, and multi-material PBR shading.
+  - Added automated `optimize_map_assets.mjs` validation pipeline verifying every exported `.glb` via `server/glbInspector.mjs`.
+- **Dynamic Timed Weather Cycles & Per-Region Weather Matrix (`shared/weatherTypes.mjs`, `shared/weatherTypes.d.mts`, `src/store/useWeatherStore.ts`, `src/components/canvas/WeatherSystem3D.tsx`, `src/components/ui/HUD.tsx`, `src/components/admin/AdminRegionWeatherMatrix.tsx`, `src/components/admin/AdminWeatherTab.tsx`, `src/components/admin/AdminWorldMapTab.tsx`)**:
+  - Replaced continuous precipitation with deterministic two-phase **Calm Interval ↔ Active Weather Event** schedules (default: `5–10 min` calm interval, `7–10 min` active event duration, `12s` smooth ramp-in/ramp-out fade) synchronized across Solo and Co-op with zero extra network traffic.
+  - Added **Lịch Rơi & Phân Bổ Khu Vực** inside `/admin` → **Thời Tiết** (and synced with **Bản Đồ & Vùng**), allowing Admins to dynamically assign allowed weather types per region, configure min/max interval & duration in minutes, bulk-apply timings across all regions, and inspect a live 60-minute timeline preview.
+  - Upgraded the HUD weather pill to show live countdown timers for active weather events and upcoming weather forecasts.
+
+### Changed
+- **Open World Map Expansion (`shared/worldRegions.mjs`, `server/gameConfig.mjs`, `src/data/gameConfig.ts`, `src/data/worldLayout.ts`, `src/components/admin/AdminWorldMapTab.tsx`, `server/migrations/0013_world_expansion_balance_weather_schedule.sql`)**:
+  - Expanded default Open World size from `720×720m` (`halfSize = 360m`) to **`1120×1120m` (`halfSize = 560m`, ~2.43× area)** and raised the Admin configurable cap from `600m` to **`1000m` (`2000×2000m`)**.
+  - Proportionally expanded all 10 biome territories, rivers, lakes, asset spawn counts (~1.5×), and default world mob counts (`soloCount: 22 → 42`, `coopBaseCount: 22 → 44`, `coopPerPlayer: 7 → 10`).
+- **Combat & Progression Difficulty Rebalance (`server/gameConfig.mjs`, `src/data/gameConfig.ts`, `src/data/difficulty.ts`, `src/data/enemies.ts`, `server/roomSim.mjs`, `src/store/useGameStore.ts`, `shared/worldRegions.mjs`, `server/weatherPresets.mjs`)**:
+  - Increased enemy & boss durability and lethality (`Slime 75/15`, `Wisp 105/21`, `Wolf 150/28`, `Boss 1600 HP / 46 ATK`), steepened per-level scaling (`+18% HP`, `+11% ATK`, `+1 DEF / 3 lv`), and differentiated outer biome danger multipliers (`1.35×–2.25× HP`, `1.25×–1.85× ATK`).
+  - Tightened player starting stats (`baseAttack 15 → 12`, `baseDefense 2 → 1`, `crit 10% → 7%`), level-up growth (`+15 HP / +3 ATK`, 50% HP restore instead of full heal), stamina economy (`regen 22 → 16/s`, `dodgeCost 25 → 32`, `exhaustedLock 1.6s → 2.2s`), skill cooldowns, Forge costs/scaling, `HARD`/`NIGHTMARE` presets, and severe weather hazards (`Thunderstorm 28 DMG`, `Blizzard 1.5 DPS frostbite`).
+
+## [1.21.0] - 2026-12-22
+
+### Added
+- **20 Stylized Biome-Themed 3D Map Assets & Curated 10-Region Redistribution (`scripts/blender_build_biome_assets.py`, `public/models/prop_*.glb`, `server/mapAssets.mjs`, `shared/worldRegions.mjs`)**:
+  - Sculpted 20 new mobile-friendly stylized `.glb` assets via Blender headless (2 signature assets per biome across all 10 regions: Camp Tent, Wooden Signpost, Snow Pine, Frost Crystal, Sakura Tree, Stone Lantern, Giant Glowshroom, Springy Spore Pod, Crimson Maple, Fallen Log, Bamboo Cluster, Bamboo Shrine, Swamp Cypress, Marsh Reeds, Desert Cactus, Sandstone Arch, Sunflower Patch, Meadow Windmill, Coastal Palm, Driftwood Boat).
+  - Seeded all 20 assets into `map_assets` with bilingual metadata, colliders, and ambient/player VFX, and added `buildThemedAssetSpawnsForRegion()` + `applyBiomeThemePresetsToWorld()` with a 1-click **"Phân Bố 10 Biome"** button in `/admin` → `Bản Đồ & Vùng`.
+- **Fullscreen 3D World Map Preview in Admin Console (`src/components/admin/AdminWorldMapPreview3D.tsx`, `src/components/admin/AdminWorldMapTab.tsx`)**:
+  - Added a lazy-loaded Fullscreen 3D Map Preview rendering the live unsaved draft map (baked biome ground, rivers/lakes/bridges, GPU-instanced dynamic map assets, mob spawn distribution markers, Boss arenas with 3D Boss models, region perimeters/waypoints, and live 3D weather preview).
+  - Includes smooth Orbit + `WASD`/`Q`/`E`/`Shift` free-fly camera navigation, 10-region quick-jump pills, layer visibility toggles, Day/Night switch, seed reroll, browser Fullscreen toggle, and a collapsible regional distribution inspector drawer.
+- **Data-Driven Dynamic Weather System, Fading 3D Footprints & Downloadable 3D Templates (`shared/weatherTypes.mjs`, `server/migrations/0012_weather_presets.sql`, `server/weatherPresets.mjs`, `scripts/blender_build_weather_assets.py`, `public/models/weather/*.glb`, `server/gltfTemplateGenerator.mjs`, `server/contentSnapshot.mjs`, `src/components/canvas/WeatherSystem3D.tsx`, `src/components/admin/AdminWeatherTab.tsx`)**:
+  - Added PostgreSQL-backed `weather_presets` seeded with 10 rich weather types (`Clear`, `Snowfall`, `Blizzard`, `Rainfall`, `Thunderstorm`, `Desert Sandstorm`, `Scorching Heatwave`, `Sakura Petals`, `Autumn Leaves`, `Twilight Spore Mist`) and per-region `FIXED` / `DYNAMIC_CYCLE` scheduling.
+  - Built zero-allocation `InstancedMesh` 3D weather particles, Ring-Buffer 3D ground footprints (`Snow`, `Sand`, `Wet`) that smoothly fade out over configurable `fadeDurationSec`, telegraphed lightning strikes, atmosphere/fog blending (`LightingAndSky.tsx`), player gameplay interactions (`moveSpeedMult`, `windPushForce`, `staminaDrainMult`, `staminaRegenMult`, optional DoT in `Player.tsx`), and a bilingual HUD weather pill (`HUD.tsx`).
+  - Added 9 Blender-sculpted sample `.glb` files in `public/models/weather/`, canonical `.gltf` templates (`weather_particle.gltf`, `weather_footprint.gltf`), and full Admin CRUD + `.GLB`/`.GLTF` upload & download (`ModelDownloadButtons` + `GlbPreview3D`) in the new **Thời Tiết & Hiệu Ứng** tab, integrated with `contentSnapshot.mjs`.
+
+## [1.20.0] - 2026-12-21
+
+### Added
+- **Warm BGM Mastering & Configurable Shuffle Auto-Switch Interval (`src/utils/wavSynth.ts`, `src/utils/audio.ts`, `shared/bgmCatalog.mjs`, `src/components/admin/AdminBgmTab.tsx`)**:
+  - Replaced raw unfiltered sawtooth/triangle BGM synthesis with band-limited warm waveforms, gentle smooth attack envelopes, 2-pole low-pass filtering + soft peak limiting, and a Web Audio `lowpass`/`highshelf` warmth bus so both built-in presets and uploaded tracks are comfortable for long sessions.
+  - Added `shuffleIntervalSec` per BGM context in Admin (`0` = never auto-switch, only changes on game re-entry; or `60s / 120s / 180s / 300s / 600s` / custom seconds for timed crossfade track switching).
+- **Weapon Slot Role (Primary/Secondary) & Compatible Class Badges (`src/data/weapons.ts`, `src/components/ui/ItemInspectModal.tsx`, `src/components/ui/InventoryModal.tsx`, `src/components/ui/ForgeModal.tsx`)**:
+  - Added data-driven `getWeaponCompatibilityInfo()` resolving which enabled character classes can wield each weapon as **Primary [LMB]** or **Secondary [RMB]**, displayed in Item Inspect, Inventory tiles & action drawer, and Shop previews.
+- **Durability-Scaled Weapon Selling at Shop & Dynamic Admin Economy Settings (`src/data/gameConfig.ts`, `server/gameConfig.mjs`, `src/data/weapons.ts`, `src/store/useGameStore.ts`, `src/components/ui/ForgeModal.tsx`, `src/components/admin/AdminPage.tsx`)**:
+  - Added a **Sell Weapons** sub-tab inside the Shop modal allowing players to sell unequipped weapons from inventory for currency scaled dynamically by remaining durability and upgrade level (with 2-step confirmation for Epic/Legendary/upgraded gear).
+  - Added Admin-configurable `weaponSell` balance controls (`enabled`, `baseSellRatio`, `minDurabilityPriceRatio`, `durabilityExponent`, `upgradeBonusPerLevelPct`, rarity fallbacks) with a live `100% / 50% / 10%` durability price preview.
+
+### Fixed
+- **Character Stats Not Updating From Admin Settings (`src/store/useGameStore.ts`, `shared/staminaEngine.mjs`, `src/components/entities/Player.tsx`, `src/components/ui/HUD.tsx`)**:
+  - Fixed `computeLivePlayerBaseStats()`, `getEffectiveMaxStamina()`, `createInitialPlayerStats()`, and `reconcileWeaponsForCharacter()` to read the active character's `baseStats` (`maxHp`, `baseAtk`, `baseDef`, `moveSpeed`, `critRate`, `critMult`, `maxStamina`, `staminaRegenPerSec`) instead of falling back to global `100 HP / 15 ATK / 2 DEF` defaults, and bound the HUD character name to live `useCharacterStore` data.
+- **3D Weapon Grip Alignment, Hand Separation & Attack Poses (`src/components/entities/WardenModel.tsx`, `src/components/entities/Player.tsx`, `src/components/entities/RemotePlayers.tsx`)**:
+  - Separated 1-handed secondary weapons (`CROSSBOW`, offhand `DAGGER` for Rangers) into a dedicated Right-Hand holder so they no longer collide with Primary Bows in the Left Hand or float upside-down during skill casts, normalized `weapon_windrunner_bow.glb` orientation, added distinct attack poses for Crossbow, Shield, Orb/Grimoire, and Throwing weapons, and forwarded `bowType` to `RemotePlayers`.
+- **Primary vs Secondary Weapon UI Mix-Ups (`src/components/ui/InventoryModal.tsx`, `src/components/ui/ForgeModal.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/ItemInspectModal.tsx`)**:
+  - Replaced hardcoded `"Melee"/"Bow"` (`w.type === 'BOW'`) assumptions with character-aware slot resolution (`Primary [LMB]` vs `Secondary [RMB]`), matching weapon icons on HUD hotbar slots, and only showing arrow counters when the secondary weapon actually uses ammo.
+
+## [1.19.1] - 2026-12-21
+
+### Fixed
+- **Main Menu Locked Mode Notice Clarity (`src/components/ui/Overlays.tsx`)**: Prefixed the maintenance/lock banner with the exact localized names of all locked game modes (`Chơi Đơn`/`Solo`, `Hợp Tác`/`Co-op`, `Đối Kháng`/`PvP`, `Hướng dẫn Tân thủ`/`Newbie Tutorial`), allowed multi-line wrapping on smaller screens, and added hover tooltips to disabled mode tabs so unlocked tabs (e.g. Solo) are no longer mistaken for being locked.
+
+## [1.19.0] - 2026-12-21
+
+### Added
+- **Smooth PBR-Textured 3D Character Models & Class-Specific Weapon Grips / Skill Casting (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`, `public/models/player.glb`, `src/components/entities/WardenModel.tsx`, `src/components/entities/Player.tsx`)**:
+  - Upgraded all 16 Male/Female character `.glb` models (`~417–436 KB`, `~4,600–5,200 tris`) with higher-segment curved lofts, UV spheres, softly beveled armor plates, auto-smooth normals (`44°` organic / `34°` blade split), tri-planar UVs, and packed procedural PBR micro-textures (`skin`, `cloth`, `leather`, `metal`, `hair`, `fur`).
+  - Added per-weapon-class grip orientations and combat/idle/run postures (`SWORD`, `GREATSWORD`, `DAGGER` twin reverse-grip, upright wizard `STAFF`, forearm-braced `SHIELD`, floating `ORB`/`GRIMOIRE`, left-hand primary `BOW` with nocked-arrow draw & authentic Blender archer skill animations), and synced custom 3D weapon holders directly to Blender's animated `Weapon` node during `Skill_1..4`.
+- **AAA 16-Skill Shader VFX Overhaul & 4 Ranger-Exclusive Presets (`src/vfx/vfxAtlas.ts`, `src/components/shared/CharacterSkillVfx3D.tsx`, `shared/characterTypes.mjs`, `server/characterAssets.mjs`)**:
+  - Built a shared zero-allocation procedural VFX texture suite (`noise`, `flow`, `glint`) and NaN-safe stylized GLSL shaders (calligraphy slash ribbons, curl-flowmap ground vortexes, Fresnel refraction domes, SDF geometric sigils, scrolling energy beams).
+  - Added 4 Ranger-exclusive presets (`PIERCING_ARROW`, `ARROW_RAIN`, `WIND_VAULT`, `STARLIGHT_BARRAGE`) with automatic safe migration for seeded `char_ranger` DB rows, and gave all 16 presets distinct 3D silhouettes (zero shared presets).
+- **Dynamic In-Game Control Keybinds & Admin Console Tab (`shared/keybindsConfig.mjs`, `server/gameConfig.mjs`, `src/data/gameConfig.ts`, `src/components/admin/AdminKeybindsTab.tsx`, `src/components/admin/AdminPage.tsx`, `src/components/entities/Player.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/CharacterSkillBar.tsx`, `src/components/canvas/WorldEnvironment.tsx`)**:
+  - Added a dedicated **Phím Điều Khiển (`KEYBINDS`)** tab in `/admin` with live click-to-capture keyboard binding (primary + optional secondary key), conflict detection & one-click swap, per-action/global reset, PostgreSQL persistence, and realtime WebSocket/BroadcastChannel sync across gameplay handlers, HUD hotbar badges, `[F1]` keybind cheat-sheet, and world prompts.
+- **River Swimming, Dynamic Shallow/Deep Stamina Drain & Drowning System (`shared/worldPhysicalRules.mjs`, `shared/staminaEngine.mjs`, `server/gameConfig.mjs`, `src/components/entities/Player.tsx`, `src/components/entities/WardenModel.tsx`, `src/components/ui/HUD.tsx`, `src/components/ui/MobileControls.tsx`)**:
+  - Allowed players to enter and teleport/blink into rivers without snapping back to shore; swimming locks all actions except directional movement and drinking **Stamina Potions** (`[C]` / Mobile Stamina button).
+  - Added Admin-configurable stamina drain (`shallowSwimCostPerSec`, `deepSwimCostPerSec`, `swimIdleDrainRatio`, `drownDamagePerSec`, `swimSpeedMult`, `drownSpeedMult`) where deep water drains faster than shallow water; reaching `0` stamina triggers sinking visual animation, drowning HUD alerts, and gradual HP drain until death (or rescue via Stamina Potion / reaching shore).
+
+### Fixed
+- **Localized Bilingual Item Names in Inventory (`src/data/perks.ts`, `src/store/useItemAssetStore.ts`)**: Fixed `getWeaponDisplayName()` showing raw timestamped instance IDs (e.g. `iron-fang-dagger-179786...`) by resolving live `ItemAssetDefinition` names in `vi`/`en` according to the user's language setting.
+- **Codex (Bách Khoa) Full-Name List View (`src/components/ui/InventoryModal.tsx`)**: Replaced the truncated compact icon grid in the Codex tab with a searchable full-width list view showing complete localized names, rarity/type badges, quick stats, and owned quantities.
+- **Aim Telegraph Visibility Over Water & Boss Arenas (`src/components/canvas/AimTelegraph.tsx`)**: Raised `AimTelegraph` dynamically above water surfaces (`0.056m`), Boss Arena stone slabs (`0.12m`), rune rings (`0.13m`), and bridge decks (`0.34m`), and set `renderOrder={25}` + `polygonOffset` so skill aim arrows are never occluded.
+
+## [1.18.0] - 2026-12-21
+
+### Added
+- **Heroic Faceted Low-Poly Character & Skin Redesign + Gender Selection (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`, `server/migrations/0011_character_gender_selection.sql`, `shared/characterTypes.mjs`, `server/characterAssets.mjs`, `server/multiplayer.mjs`, `server/contentSnapshot.mjs`, `src/store/useCharacterStore.ts`, `src/components/ui/CharacterLockerModal.tsx`)**:
+  - Redesigned all 4 playable classes (`SWORDSMAN`, `ROGUE`, `MAGE`, `RANGER`) and 8 skins from chibi into **heroic flat-shaded faceted low-poly proportions** (~1.72m–1.80m) with distinct class silhouettes (fur-collared duster swordsman, hooded & masked lamellar-pauldron rogue, bent-hat bearded/robed mage, elf-eared ponytail quiver ranger), generating **16 Male/Female `.glb` models** (`~183–195 KB`, `~1.7k–1.95k tris` each) while preserving the 14-joint hierarchy and 10 NLA clips.
+  - Added 100% data-driven **Character Gender Selection (`MALE` / `FEMALE`)** persisted per character in PostgreSQL (`players.selected_genders_json`), configurable per skin (`female_default_model_path`, `female_model_blob_sha256`), synced over multiplayer (`PLAYER_META`), and toggleable live with instant 3D preview inside `CharacterLockerModal`.
+
+### Fixed
+- **Default Class Weapons & Strict Class Weapon Restrictions (`src/data/weapons.ts`, `src/store/useGameStore.ts`, `src/store/useCharacterStore.ts`, `src/components/entities/Player.tsx`, `src/components/entities/WardenModel.tsx`)**:
+  - Fixed `createInitialPlayerStats()` and `startTutorial()` hardcoding `STARTER_MELEE` (Sword) and `STARTER_BOW` (Bow) on match start; every hero now spawns with its own `weaponConfig` starter primary & secondary weapons (e.g., Swordsman → Sword + Oak Buckler; Ranger → Hunter's Shortbow + Scout Hand Crossbow).
+  - Fixed `sanitizeSavedWeapon()` stripping non-legacy weapon classes (`SHIELD`, `DAGGER`, `STAFF`, `CROSSBOW`, `THROWING`, `ORB`, `GRIMOIRE`, `SPEAR`) on save load, and added automatic `reconcileWeaponsForCharacter()` on catalog load, Solo save resume, and Co-op save resume.
+  - Added explicit `modelUrl` and `iconUrl` to all legacy weapons in `WEAPON_POOL`, enforced `canCharacterUseWeapon()` runtime combat guards in `performMeleeAttack()` and `performBowAttack()`, and fixed `WardenModel.tsx` so Primary Bows stay visible when firing and never fall back to the legacy embedded sword mesh.
+
+## [1.17.0] - 2026-12-21
+
+### Added
+- **Class-Restricted Primary & Secondary Weapon System + 4th Playable Hero (`char_ranger`) (`shared/itemAssetTypes.mjs`, `shared/characterTypes.mjs`, `server/migrations/0010_character_weapons_and_skin_vfx.sql`, `server/characterAssets.mjs`, `server/contentSnapshot.mjs`, `src/store/useGameStore.ts`, `src/store/useCharacterStore.ts`, `src/components/entities/Player.tsx`)**:
+  - Expanded `WEAPON_CLASSES` from 6 to **11 data-driven classes** (`SWORD`, `GREATSWORD`, `BOW`, `STAFF`, `SPEAR`, `DAGGER`, `SHIELD`, `CROSSBOW`, `THROWING`, `ORB`, `GRIMOIRE`) with 5 combat styles (`MELEE`, `RANGED_ARROW`, `RANGED_MAGIC`, `RANGED_THROWN`, `SHIELD_BASH`).
+  - Added per-character `weaponConfig` (`allowedPrimaryWeapons`, `allowedSecondaryWeapons`, `defaultPrimaryWeaponId`, `defaultSecondaryWeaponId`) persisted in PostgreSQL (`character_definitions.weapon_config_json`) and live-editable in `/admin → Nhân Vật`.
+  - Added **Meadow Ranger (`char_ranger`)** as the 4th built-in hero with 4 multi-effect skills (*Piercing Arrow*, *Arrow Rain*, *Evasive Leap*, *Starlight Barrage*) and 2 skins (*Meadow Ranger* & *Starlight Marksman*).
+  - Enforced class weapon restrictions in `equipWeapon()` with bilingual rejection banners, safe automatic weapon reconciliation on hero switch (`reconcileWeaponsForCharacter`, never deleting incompatible items), and full Primary (`LMB`) / Secondary (`RMB`) combat dispatch for Shield Bash, Staff/Orb/Grimoire magic casts, Throwing kunai/shuriken, and Ranger Bow/Crossbow playstyles.
+- **16 New Blender 5.2 Low-Poly Class Weapons & 2D Icons (`scripts/blender_build_weapons_arsenal.py`, `scripts/blender_render_item_icons.py`, `public/models/weapon_*.glb`, `public/icons/items/*.png`, `server/itemAssets.mjs`, `src/data/weapons.ts`)**:
+  - Generated 16 flat-shaded low-poly weapons (`9.5–24.8 KB` each) covering Shields, Frost Sword, Bows, Crossbows, Daggers, Kunai/Shuriken, Staffs, Arcane Orb, and Ashfall Grimoire, plus Cycles-rendered transparent 256×256 PNG icons (22 total built-in weapons).
+- **Multi-Layer Character Skin VFX System (`src/components/shared/CharacterSkinVfxRig.tsx`, `src/components/entities/WardenModel.tsx`, `src/components/entities/RemotePlayers.tsx`, `src/components/shared/CharacterPreview3D.tsx`, `src/components/ui/CharacterLockerModal.tsx`, `src/components/admin/AdminCharactersTab.tsx`)**:
+  - Built zero-allocation `CharacterSkinVfxRig` with **10 stylized aura presets** (`SOLAR_AURA`, `OBSIDIAN_FLAME`, `BLOODMOON_ECLIPSE`, `STARLIGHT_CONSTELLATION`, `SHADOW_PHANTOM`, `ARCANE_RUNES`, `ASHFALL_PHOENIX`, `FROST_CROWN`, `EMERALD_BLOOM`), movement/dodge trail motes, weapon glow tint (`weaponGlowHex`), and custom skill VFX tint (`skillTintHex`) — rendered across Live World, Co-op/PvP Remote Players, Hero Locker, and Admin 3D Preview.
+
+### Changed
+- **Compact Stylized Chibi Low-Poly Character Redesign (`scripts/blender_build_characters.py`, `public/models/characters/*.glb`, `public/models/player.glb`, `public/models/player_warden.glb`, `public/models/templates/lumina_character_hero_template.gltf`)**:
+  - Redesigned all **8 character/skin `.glb` models** (4 classes × 2 skins) to compact stylized Chibi Low-Poly proportions (~1.45m Tunic/Zelda silhouette with oversized expressive heads/headgear and bold readable weapons), added an `Offhand` left-hand socket for persistent Shields/Orbs/Grimoires/Crossbows/Daggers, and preserved full 14-joint articulation + 10 NLA clips at 30 FPS.
+
 ## [1.16.0] - 2026-12-19
 
 ### Added

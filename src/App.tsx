@@ -19,11 +19,14 @@ import { gameRefs } from './store/gameRefs';
 import { fetchAndApplyLiveWorldRegions } from './data/worldRegionsStore';
 import { fetchAndApplyAssetManifest } from './store/useAssetStore';
 import { fetchAndApplyLiveMapAssets } from './store/useMapAssetStore';
+import { fetchAndApplyLiveWeatherPresets } from './store/useWeatherStore';
 import { fetchAndApplyLiveCreatureAssets } from './store/useCreatureAssetStore';
 import { fetchAndApplyLiveSkills } from './store/useSkillCatalogStore';
 import { fetchAndApplyLiveItemCatalog } from './store/useItemAssetStore';
+import { fetchAndApplyLiveNpcs } from './store/useNpcStore';
 import { useCharacterStore } from './store/useCharacterStore';
 import { CharacterLockerModal } from './components/ui/CharacterLockerModal';
+import { NpcInteractModal } from './components/ui/NpcInteractModal';
 
 const AdminPage = lazy(() =>
   import('./components/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
@@ -123,9 +126,11 @@ function GameApp() {
     void fetchAndApplyLiveWorldRegions();
     void fetchAndApplyAssetManifest();
     void fetchAndApplyLiveMapAssets();
+    void fetchAndApplyLiveWeatherPresets();
     void fetchAndApplyLiveCreatureAssets();
     void fetchAndApplyLiveSkills();
     void fetchAndApplyLiveItemCatalog();
+    void fetchAndApplyLiveNpcs();
     void useCharacterStore.getState().loadCatalogAndProfile();
 
     // Re-sync live GameConfig whenever user switches back to the game tab (covers Solo mode without WebSocket)
@@ -181,6 +186,7 @@ function GameApp() {
       <GameScene />
       <FloatingDamageOverlay />
       <HUD />
+      <NpcInteractModal />
       <MobileControls />
       <InventoryModal />
       <ForgeModal />

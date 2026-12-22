@@ -42,6 +42,7 @@ import {
 } from '../types/game';
 import {
   computeSingleLevelEnhanceDelta,
+  computeWeaponSellPrice,
   createEmptyBowFallback,
   createUnarmedMeleeFallback,
   ensureWeaponDurability,
@@ -52,11 +53,16 @@ import {
   getForgeSuccessRate,
   getForgeUpgradeCost,
   getWeaponBaseDamage,
-  STARTER_BOW,
-  STARTER_MELEE,
-  WEAPON_POOL,
+  getStarterWeaponsForCharacter,
   withLiveWeaponConfig,
 } from '../data/weapons';
+import {
+  canCharacterUseWeapon,
+  resolveWeaponSlotForCharacter,
+  type CharacterDefinition,
+} from '../../shared/characterTypes.mjs';
+import { WEAPON_CLASS_META, type ItemWeaponClass } from '../../shared/itemAssetTypes.mjs';
+import { getActiveCharacterDef } from './useCharacterStore';
 import { GameBalanceConfig, getLiveGameConfig, subscribeGameConfig } from '../data/gameConfig';
 import { getLiveCreatureAssetById } from './useCreatureAssetStore';
 import {
@@ -64,14 +70,18 @@ import {
   getLiveItemAssetById,
   getLiveItemCatalog,
   getLivePrimaryCurrency,
+  resolveItemDefForWeapon,
   rollCatalogWeaponDrop,
 } from './useItemAssetStore';
 import { applyStaminaRestore } from '../../shared/staminaEngine.mjs';
+import { emitGameplayEvent } from '../systems/gameplayEventBus';
+import type { NpcBarterCost, NpcBountyQuest, NpcBlessingStat } from '../../shared/npcTypes.mjs';
 import type { NearbyShopStationInfo, StationServiceKind } from '../data/dynamicMapAssets';
 import {
   getActivePlayerWeaponArt,
   getScaledDodgeCooldownMs,
   getScaledWeaponArtCooldownMs,
+  getWeaponDisplayName,
   MAX_TORCHES,
   PERK_CATALOG,
   PERK_LEVEL_MILESTONES,
@@ -249,10 +259,16 @@ export function calcExpToNextLevel(level: number): number {
 
 export function getEffectiveMaxStamina(
   level: number,
-  cfg: GameBalanceConfig = getLiveGameConfig()
+  cfg: GameBalanceConfig = getLiveGameConfig(),
+  explicitCharDef?: CharacterDefinition | null
 ): number {
   const lvDelta = Math.max(0, Math.round(level || 1) - 1);
-  return Math.max(20, Math.round(cfg.stamina.maxStamina + lvDelta * cfg.stamina.maxStaminaPerLevel));
+  const activeChar = explicitCharDef !== undefined ? explicitCharDef : getActiveCharacterDef();
+  const baseMaxStamina =
+    activeChar?.baseStats?.maxStamina !== undefined && activeChar.baseStats.maxStamina > 0
+      ? activeChar.baseStats.maxStamina
+      : cfg.stamina.maxStamina;
+  return Math.max(20, Math.round(baseMaxStamina + lvDelta * cfg.stamina.maxStaminaPerLevel));
 }
 
 export function getMaxInventorySlots(
@@ -307,35 +323,49 @@ export function canPlayerFitDroppedItem(
 function computeLivePlayerBaseStats(
   level: number,
   perks: PerkId[],
-  cfg: GameBalanceConfig = getLiveGameConfig()
+  cfg: GameBalanceConfig = getLiveGameConfig(),
+  explicitCharDef?: CharacterDefinition | null
 ) {
   const pCfg = cfg.player;
+  const activeChar = explicitCharDef !== undefined ? explicitCharDef : getActiveCharacterDef();
+  const cStats = activeChar?.baseStats;
+  const charBaseMaxHp = cStats && cStats.maxHp > 0 ? cStats.maxHp : pCfg.baseMaxHp;
+  const charBaseAttack = cStats && cStats.baseAtk > 0 ? cStats.baseAtk : pCfg.baseAttack;
+  const charBaseDefense = cStats && cStats.baseDef >= 0 ? cStats.baseDef : pCfg.baseDefense;
+  const charBaseMoveSpeed = cStats && cStats.moveSpeed > 0 ? cStats.moveSpeed : pCfg.baseMoveSpeed;
+  const charCritChance = cStats && cStats.critRate >= 0 ? cStats.critRate : pCfg.baseCritChance;
+  const charCritMultiplier = cStats && cStats.critMult > 0 ? cStats.critMult : pCfg.baseCritMultiplier;
+
   const lvDelta = Math.max(0, Math.round(level || 1) - 1);
   const hasLightArmor = perks.includes('LIGHT_ARMOR');
-  const preArmorMaxHp = pCfg.baseMaxHp + lvDelta * 20;
+  const preArmorMaxHp = charBaseMaxHp + lvDelta * 20;
   const maxHp = hasLightArmor
     ? preArmorMaxHp + Math.max(15, Math.round(preArmorMaxHp * 0.15))
     : preArmorMaxHp;
-  const baseAttack = pCfg.baseAttack + lvDelta * 4;
-  const defense = pCfg.baseDefense + lvDelta * 1 + (hasLightArmor ? 3 : 0);
-  const maxStamina = getEffectiveMaxStamina(level, cfg);
+  const baseAttack = charBaseAttack + lvDelta * 4;
+  const defense = charBaseDefense + lvDelta * 1 + (hasLightArmor ? 3 : 0);
+  const maxStamina = getEffectiveMaxStamina(level, cfg, activeChar);
   return {
     maxHp,
     maxStamina,
     baseAttack,
     defense,
-    moveSpeed: pCfg.baseMoveSpeed,
-    critChance: pCfg.baseCritChance,
-    critMultiplier: pCfg.baseCritMultiplier,
+    moveSpeed: charBaseMoveSpeed,
+    critChance: charCritChance,
+    critMultiplier: charCritMultiplier,
   };
 }
 
 function createInitialPlayerStats(): PlayerStats {
   const cfg = getLiveGameConfig();
-  const pCfg = cfg.player;
-  const maxStam = getEffectiveMaxStamina(1, cfg);
-  const starterMelee = withLiveWeaponConfig(STARTER_MELEE);
-  const starterBow = withLiveWeaponConfig(STARTER_BOW);
+  const activeChar = getActiveCharacterDef();
+  const liveStats = computeLivePlayerBaseStats(1, [], cfg, activeChar);
+  const maxStam = liveStats.maxStamina;
+  const starters = getStarterWeaponsForCharacter(activeChar);
+  const primDef = getLiveItemAssetById(starters.primary.itemDefId || starters.primary.id);
+  const secDef = getLiveItemAssetById(starters.secondary.itemDefId || starters.secondary.id);
+  const starterMelee = primDef ? withLiveWeaponConfig(buildWeaponDataFromItemDef(primDef)) : starters.primary;
+  const starterBow = secDef ? withLiveWeaponConfig(buildWeaponDataFromItemDef(secDef)) : starters.secondary;
   gameRefs.staminaState.current = maxStam;
   gameRefs.staminaState.max = maxStam;
   gameRefs.staminaState.isExhausted = false;
@@ -345,13 +375,13 @@ function createInitialPlayerStats(): PlayerStats {
     level: 1,
     exp: 0,
     expToNextLevel: calcExpToNextLevel(1),
-    maxHp: pCfg.baseMaxHp,
-    currentHp: pCfg.baseMaxHp,
-    baseAttack: pCfg.baseAttack,
-    defense: pCfg.baseDefense,
-    moveSpeed: pCfg.baseMoveSpeed,
-    critChance: pCfg.baseCritChance,
-    critMultiplier: pCfg.baseCritMultiplier,
+    maxHp: liveStats.maxHp,
+    currentHp: liveStats.maxHp,
+    baseAttack: liveStats.baseAttack,
+    defense: liveStats.defense,
+    moveSpeed: liveStats.moveSpeed,
+    critChance: liveStats.critChance,
+    critMultiplier: liveStats.critMultiplier,
     embers: 0,
     stamina: maxStam,
     maxStamina: maxStam,
@@ -374,10 +404,25 @@ function createInitialPlayerStats(): PlayerStats {
   };
 }
 
+const VALID_SAVED_WEAPON_TYPES = new Set<string>([
+  'SWORD',
+  'GREATSWORD',
+  'BOW',
+  'STAFF',
+  'SPEAR',
+  'DAGGER',
+  'SHIELD',
+  'CROSSBOW',
+  'THROWING',
+  'ORB',
+  'GRIMOIRE',
+]);
+
 function sanitizeSavedWeapon(raw: unknown, fallback: WeaponData): WeaponData {
   if (!raw || typeof raw !== 'object') return fallback;
   const r = raw as Record<string, unknown>;
-  const type = r.type === 'SWORD' || r.type === 'GREATSWORD' || r.type === 'BOW' ? r.type : fallback.type;
+  const rawType = typeof r.type === 'string' ? r.type.toUpperCase().trim() : '';
+  const type = VALID_SAVED_WEAPON_TYPES.has(rawType) ? (rawType as WeaponData['type']) : fallback.type;
   const rarity =
     r.rarity === 'COMMON' || r.rarity === 'RARE' || r.rarity === 'EPIC' || r.rarity === 'LEGENDARY'
       ? r.rarity
@@ -687,6 +732,8 @@ export interface GameStoreState {
   perkFlashColor: string;
   inStealthBush: boolean;
   isSwimming: boolean;
+  isDrowning: boolean;
+  swimWaterDepth: 'NONE' | 'SHALLOW' | 'DEEP';
   inMudSlow: boolean;
   inBossMud: boolean;
   stealthBrokenUntil: number;
@@ -862,6 +909,16 @@ export interface GameStoreState {
   exchangeManaStone: (itemId: string, qty?: number) => boolean;
   exchangeAllManaStones: () => boolean;
   buyStoreItem: (itemId: string) => boolean;
+  buyNpcOffer: (itemId: string, qty: number, totalCost: number) => { ok: boolean; message: string };
+  barterNpcOffer: (itemId: string, qty: number, costs: NpcBarterCost[]) => { ok: boolean; message: string };
+  applyNpcHealAndBlessing: (opts: {
+    fee: number;
+    hpPct: number;
+    staminaPct: number;
+    blessing: { stat: NpcBlessingStat; mult: number; durationSec: number };
+  }) => { ok: boolean; message: string };
+  claimNpcQuestRewards: (quest: NpcBountyQuest) => { ok: boolean; message: string };
+  sellWeaponFromInventory: (weaponId: string) => { ok: boolean; earned: number; error?: string };
   togglePause: (open?: boolean) => void;
   quitToMainMenu: () => void;
   toggleMute: () => void;
@@ -898,6 +955,7 @@ export interface GameStoreState {
   showEventBanner: (text: string, durationMs?: number) => void;
   setInStealthBush: (inBush: boolean) => void;
   setIsSwimming: (swimming: boolean) => void;
+  setSwimmingState: (swimming: boolean, drowning: boolean, depth: 'NONE' | 'SHALLOW' | 'DEEP') => void;
   setMudStatus: (inMudSlow: boolean, inBossMud: boolean) => void;
   breakLocalStealth: () => void;
   openStarterChest: () => void;
@@ -951,7 +1009,7 @@ export interface GameStoreState {
     puddle: Omit<BossMudPuddle, 'id' | 'createdAt'> & { id?: string; createdAt?: number }
   ) => BossMudPuddle;
   removeBossMudPuddle: (id: string) => void;
-  applyBossMudDotDamage: (amount: number, kind?: 'BOSS_MUD' | 'BURN') => void;
+  applyBossMudDotDamage: (amount: number, kind?: 'BOSS_MUD' | 'BURN' | 'DROWN') => void;
 
   // Combat & Stats
   calculatePlayerDamage: (
@@ -967,6 +1025,7 @@ export interface GameStoreState {
   regenArrow: () => void;
   gainExp: (amount: number) => void;
   equipWeapon: (weaponId: string) => void;
+  reconcileWeaponsForCharacter: (charDef?: CharacterDefinition | null) => void;
   dropWeapon: (weaponId: string) => boolean;
   dropEquippedWeapon: (slot?: 'MELEE' | 'BOW') => boolean;
 
@@ -1072,6 +1131,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   perkFlashColor: '#facc15',
   inStealthBush: false,
   isSwimming: false,
+  isDrowning: false,
+  swimWaterDepth: 'NONE',
   inMudSlow: false,
   inBossMud: false,
   stealthBrokenUntil: 0,
@@ -3057,13 +3118,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     gameRefs.tutorialWorldTargetPos = firstStep?.worldPos ?? null;
     gameRefs.tutorialScreenTarget.visible = false;
 
-    // Equip Rare Meadow Blade + Common/Epic Bow so newbie can test Weapon Arts [R] & Arsenal [I]
-    const rareSword = { ...WEAPON_POOL[1], id: 'tut-meadow-blade' };
-    const starterBow = { ...WEAPON_POOL[4], id: 'tut-shortbow' };
-    const epicBow = { ...WEAPON_POOL[5], id: 'tut-starlight-bow' };
-
+    // Equip class-appropriate starter weapons for the active character in Tutorial
+    const tutDefaults = createInitialPlayerStats();
     const tutPlayer: PlayerStats = {
-      ...createInitialPlayerStats(),
+      ...tutDefaults,
       maxHp: 300,
       currentHp: 300,
       baseAttack: 22,
@@ -3073,9 +3131,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       maxArrows: 15,
       torches: 3,
       maxTorches: MAX_TORCHES,
-      equippedMelee: rareSword,
-      equippedBow: starterBow,
-      inventory: [rareSword, starterBow, epicBow],
       tacticalItems: ['SMOKE_BOMB', 'BEAR_TRAP'],
     };
 
@@ -3272,8 +3327,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const s = get();
     const next = open !== undefined ? open : !s.forgeOpen;
 
-    // World Rule (All Modes): Store/Forge can ONLY be opened when standing next to an Ancient Forge Altar / Shop!
-    if (next && !s.nearbyForge) {
+    // World Rule (All Modes): Store/Forge can ONLY be opened when standing next to an Ancient Forge Altar / Shop or Blacksmith NPC!
+    if (next && !s.nearbyForge && !station) {
       s.showEventBanner(
         s.language === 'en'
           ? '⚒️ Walk up to an Ancient Forge Altar or Shop in the world and press [F] to open!'
@@ -3556,6 +3611,239 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       },
     }));
     return true;
+  },
+
+  sellWeaponFromInventory: (weaponId) => {
+    const s = get();
+    const sellCfg = getLiveGameConfig().weaponSell;
+    if (!sellCfg.enabled) {
+      return {
+        ok: false,
+        earned: 0,
+        error:
+          s.language === 'en'
+            ? 'Weapon selling is currently disabled by Admin.'
+            : 'Tính năng bán vũ khí hiện đang tạm tắt trong cài đặt Admin.',
+      };
+    }
+    const weapon = s.player.inventory.find((w) => w.id === weaponId);
+    if (!weapon || weapon.isUnarmed) {
+      return {
+        ok: false,
+        earned: 0,
+        error: s.language === 'en' ? 'Weapon not found in bag.' : 'Không tìm thấy vũ khí trong kho đồ.',
+      };
+    }
+    if (weapon.id === s.player.equippedMelee.id || weapon.id === s.player.equippedBow.id) {
+      return {
+        ok: false,
+        earned: 0,
+        error:
+          s.language === 'en'
+            ? 'Unequip this weapon first before selling.'
+            : 'Vũ khí đang trang bị — hãy đổi món khác trước khi bán.',
+      };
+    }
+    const itemDef = resolveItemDefForWeapon(weapon);
+    const breakdown = computeWeaponSellPrice(weapon, itemDef, sellCfg);
+    const earned = Math.max(1, breakdown.price);
+    const cur = getLivePrimaryCurrency();
+    const curName = s.language === 'en' ? cur.name.en : cur.name.vi;
+    const weaponName = getWeaponDisplayName(weapon, s.language);
+
+    soundEngine.playPickup(false);
+    s.showEventBanner(
+      s.language === 'en'
+        ? `💰 Sold ${weaponName} (${breakdown.durabilityPct}% DUR) → +${earned} ${curName}`
+        : `💰 Đã bán ${weaponName} (Độ bền ${breakdown.durabilityPct}%) → +${earned} ${curName}`,
+      2600
+    );
+    set((st) => ({
+      player: {
+        ...st.player,
+        embers: st.player.embers + earned,
+        inventory: st.player.inventory.filter((w) => w.id !== weaponId),
+      },
+    }));
+    pushImmediatePlayerState(get());
+    return { ok: true, earned };
+  },
+
+  buyNpcOffer: (itemId, qty, totalCost) => {
+    const s = get();
+    const isEn = s.language === 'en';
+    const def = getLiveItemAssetById(itemId);
+    if (!def) {
+      return { ok: false, message: isEn ? 'Item not found in catalog.' : 'Không tìm thấy vật phẩm.' };
+    }
+    const price = Math.max(0, Math.round(totalCost));
+    if (s.player.embers < price) {
+      return { ok: false, message: isEn ? 'Not enough currency!' : 'Không đủ tiền tệ!' };
+    }
+    const maxSlots = getMaxInventorySlots(s.player.level);
+    const usedSlots = getUsedInventorySlots(s.player);
+    const count = Math.max(1, Math.round(qty || 1));
+
+    if (def.itemType === 'CONSUMABLE_HP') {
+      if (s.player.potions <= 0 && usedSlots >= maxSlots) {
+        return { ok: false, message: isEn ? 'Inventory full!' : 'Túi đồ đã đầy!' };
+      }
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, potions: st.player.potions + count },
+      }));
+    } else if (def.itemType === 'AMMO') {
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, arrows: Math.min(st.player.maxArrows, st.player.arrows + count * 10) },
+      }));
+    } else if (def.itemType === 'WEAPON') {
+      if (usedSlots >= maxSlots) {
+        return { ok: false, message: isEn ? 'Inventory full!' : 'Túi đồ đã đầy!' };
+      }
+      const wData = buildWeaponDataFromItemDef(def);
+      soundEngine.playPickup(true);
+      set((st) => ({
+        player: { ...st.player, embers: st.player.embers - price, inventory: [...st.player.inventory, wData] },
+      }));
+    } else {
+      const curBag = s.player.itemBag ?? {};
+      if ((curBag[itemId] ?? 0) <= 0 && usedSlots >= maxSlots) {
+        return { ok: false, message: isEn ? 'Inventory full!' : 'Túi đồ đã đầy!' };
+      }
+      soundEngine.playPickup(false);
+      set((st) => ({
+        player: {
+          ...st.player,
+          embers: st.player.embers - price,
+          itemBag: { ...(st.player.itemBag ?? {}), [itemId]: ((st.player.itemBag ?? {})[itemId] ?? 0) + count },
+        },
+      }));
+    }
+    emitGameplayEvent('ITEM_COLLECTED', { itemId, qty: count, source: 'BUY' });
+    return {
+      ok: true,
+      message: isEn
+        ? `Purchased ${def.name.en} ×${count}!`
+        : `Đã mua ${def.name.vi} ×${count}!`,
+    };
+  },
+
+  barterNpcOffer: (itemId, qty, costs) => {
+    const s = get();
+    const isEn = s.language === 'en';
+    const def = getLiveItemAssetById(itemId);
+    if (!def) {
+      return { ok: false, message: isEn ? 'Reward item not found.' : 'Không tìm thấy vật phẩm đổi.' };
+    }
+    const curBag = { ...(s.player.itemBag ?? {}) };
+    for (const c of costs) {
+      if ((curBag[c.itemId] ?? 0) < c.qty) {
+        return { ok: false, message: isEn ? 'Not enough materials to barter.' : 'Không đủ nguyên liệu trao đổi.' };
+      }
+    }
+    for (const c of costs) {
+      curBag[c.itemId] = Math.max(0, (curBag[c.itemId] ?? 0) - c.qty);
+    }
+    const count = Math.max(1, Math.round(qty || 1));
+    soundEngine.playPickup(true);
+
+    if (def.itemType === 'WEAPON') {
+      const wData = buildWeaponDataFromItemDef(def);
+      set((st) => ({
+        player: { ...st.player, itemBag: curBag, inventory: [...st.player.inventory, wData] },
+      }));
+    } else if (def.itemType === 'CONSUMABLE_HP') {
+      set((st) => ({
+        player: { ...st.player, itemBag: curBag, potions: st.player.potions + count },
+      }));
+    } else {
+      curBag[itemId] = (curBag[itemId] ?? 0) + count;
+      set((st) => ({
+        player: { ...st.player, itemBag: curBag },
+      }));
+    }
+    emitGameplayEvent('ITEM_COLLECTED', { itemId, qty: count, source: 'BARTER' });
+    return {
+      ok: true,
+      message: isEn ? `Exchanged for ${def.name.en} ×${count}!` : `Đã trao đổi nhận ${def.name.vi} ×${count}!`,
+    };
+  },
+
+  applyNpcHealAndBlessing: ({ fee, hpPct, staminaPct, blessing }) => {
+    const s = get();
+    const isEn = s.language === 'en';
+    const cost = Math.max(0, Math.round(fee || 0));
+    if (s.player.embers < cost) {
+      return { ok: false, message: isEn ? 'Not enough currency!' : 'Không đủ tiền tệ!' };
+    }
+    const now = performance.now();
+    const nextHp = Math.min(s.player.maxHp, Math.round(s.player.currentHp + s.player.maxHp * Math.max(0, hpPct)));
+    applyStaminaRestore(
+      gameRefs.staminaState,
+      { pct: Math.max(0, staminaPct), clearsExhausted: true },
+      now
+    );
+
+    if (blessing && blessing.stat !== 'NONE' && blessing.durationSec > 0) {
+      const until = now + blessing.durationSec * 1000;
+      gameRefs.playerSkillBuff.untilMs = Math.max(gameRefs.playerSkillBuff.untilMs, until);
+      if (blessing.stat === 'SPEED') gameRefs.playerSkillBuff.speedMult = Math.max(gameRefs.playerSkillBuff.speedMult, blessing.mult);
+      if (blessing.stat === 'ATK') gameRefs.playerSkillBuff.atkMult = Math.max(gameRefs.playerSkillBuff.atkMult, blessing.mult);
+      if (blessing.stat === 'STAMINA_REGEN') {
+        gameRefs.playerSkillBuff.staminaRegenMult = Math.max(gameRefs.playerSkillBuff.staminaRegenMult, blessing.mult);
+      }
+    }
+
+    soundEngine.playPotion();
+    set((st) => ({
+      player: {
+        ...st.player,
+        embers: st.player.embers - cost,
+        currentHp: nextHp,
+        stamina: gameRefs.staminaState.current,
+      },
+    }));
+    return {
+      ok: true,
+      message: isEn ? 'HP, Stamina & Blessing restored!' : 'Đã hồi phục HP, Thể Lực và nhận Ban Phước!',
+    };
+  },
+
+  claimNpcQuestRewards: (quest) => {
+    const s = get();
+    const isEn = s.language === 'en';
+    const curBag = { ...(s.player.itemBag ?? {}) };
+    let extraPotions = 0;
+    const extraWeapons: WeaponData[] = [];
+    for (const ri of quest.rewardItems || []) {
+      const def = getLiveItemAssetById(ri.itemId);
+      if (def?.itemType === 'CONSUMABLE_HP') {
+        extraPotions += ri.qty;
+      } else if (def?.itemType === 'WEAPON') {
+        extraWeapons.push(buildWeaponDataFromItemDef(def));
+      } else {
+        curBag[ri.itemId] = (curBag[ri.itemId] ?? 0) + ri.qty;
+      }
+      emitGameplayEvent('ITEM_COLLECTED', { itemId: ri.itemId, qty: ri.qty, source: 'QUEST' });
+    }
+    soundEngine.playPickup(true);
+    set((st) => ({
+      player: {
+        ...st.player,
+        embers: st.player.embers + Math.max(0, quest.rewardCurrency || 0),
+        potions: st.player.potions + extraPotions,
+        itemBag: curBag,
+        inventory: extraWeapons.length > 0 ? [...st.player.inventory, ...extraWeapons] : st.player.inventory,
+      },
+    }));
+    if (quest.rewardExp > 0) {
+      get().gainExp(quest.rewardExp);
+    }
+    return {
+      ok: true,
+      message: isEn ? `Quest "${quest.title.en}" reward claimed!` : `Đã nhận thưởng nhiệm vụ "${quest.title.vi}"!`,
+    };
   },
 
   buyStoreItem: (itemId) => {
@@ -4142,6 +4430,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         eventBannerUntil: performance.now() + 4200,
       };
     });
+    get().reconcileWeaponsForCharacter();
     get().syncEnemiesToTotalPlayerLevel();
   },
 
@@ -4265,7 +4554,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       };
     });
 
-    // Immediately broadcast restored position/HP/level/gear to teammates and server!
+    // Reconcile restored weapons against active character class & broadcast to teammates
+    get().reconcileWeaponsForCharacter();
     pushImmediatePlayerState(get());
     multiplayerClient.sendPlayerProgressSnapshot(get().buildLocalPlayerProgressSnapshot());
   },
@@ -4312,8 +4602,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   setIsSwimming: (isSwimming) => {
-    if (get().isSwimming !== isSwimming) {
-      set({ isSwimming });
+    const cur = get();
+    if (cur.isSwimming !== isSwimming || (!isSwimming && (cur.isDrowning || cur.swimWaterDepth !== 'NONE'))) {
+      set({
+        isSwimming,
+        isDrowning: isSwimming ? cur.isDrowning : false,
+        swimWaterDepth: isSwimming ? cur.swimWaterDepth : 'NONE',
+      });
+    }
+  },
+
+  setSwimmingState: (isSwimming, isDrowning, swimWaterDepth) => {
+    const cur = get();
+    if (
+      cur.isSwimming !== isSwimming ||
+      cur.isDrowning !== isDrowning ||
+      cur.swimWaterDepth !== swimWaterDepth
+    ) {
+      set({ isSwimming, isDrowning, swimWaterDepth });
     }
   },
 
@@ -4360,14 +4666,28 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const dmg = Math.max(1, Math.round(amount));
     const nextHp = Math.max(0, state.player.currentHp - dmg);
     const actualLoss = Math.max(0, state.player.currentHp - nextHp);
-    const sourceLabel = kind === 'BURN' ? 'Thiêu đốt (Solar Whirlwind)' : 'Bùn Độc của Boss';
+    const sourceLabel =
+      kind === 'DROWN'
+        ? state.language === 'en'
+          ? 'Drowning (Out of Stamina)'
+          : 'Đuối nước (Cạn Thể Lực)'
+        : kind === 'BURN'
+          ? 'Thiêu đốt (Solar Whirlwind)'
+          : 'Bùn Độc của Boss';
     gameRefs.matchDamageTaken += actualLoss;
     gameRefs.lastDamageSource = sourceLabel;
     const p = gameRefs.playerPosition;
     state.addFloatingDamage({
-      text: kind === 'BURN' ? `-${dmg} Thiêu Đốt` : `-${dmg} Bùn Độc`,
+      text:
+        kind === 'DROWN'
+          ? state.language === 'en'
+            ? `-${dmg} Drowning`
+            : `-${dmg} Chìm`
+          : kind === 'BURN'
+            ? `-${dmg} Thiêu Đốt`
+            : `-${dmg} Bùn Độc`,
       position: [p.x, p.y + 1.55, p.z],
-      color: kind === 'BURN' ? '#fb923c' : '#c084fc',
+      color: kind === 'DROWN' ? '#38bdf8' : kind === 'BURN' ? '#fb923c' : '#c084fc',
     });
 
     if (nextHp <= 0) {
@@ -4769,9 +5089,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     while (exp >= expToNextLevel && level < maxLevel) {
       exp -= expToNextLevel;
       level += 1;
-      maxHp += 20;
-      currentHp = maxHp;
-      baseAttack += 4;
+      maxHp += 15;
+      currentHp = Math.min(maxHp, Math.round(currentHp + maxHp * 0.5));
+      baseAttack += 3;
       defense += 1;
       expToNextLevel = calcExpToNextLevel(level);
       leveledUp = true;
@@ -4893,12 +5213,119 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
   },
 
-  equipWeapon: (weaponId) => {
+  reconcileWeaponsForCharacter: (explicitCharDef) => {
+    const activeChar = explicitCharDef ?? getActiveCharacterDef();
+    if (!activeChar) return;
     set((s) => {
-      const found = s.player.inventory.find((w) => w.id === weaponId);
-      if (!found) return s;
-      soundEngine.playPickup(true);
-      if (found.type === 'BOW') {
+      const inv = [...s.player.inventory];
+      let nextPrimary = s.player.equippedMelee;
+      let nextSecondary = s.player.equippedBow;
+      const starters = getStarterWeaponsForCharacter(activeChar);
+
+      // Build catalog-enriched starter weapons if item catalog is loaded
+      const primDef = getLiveItemAssetById(starters.primary.itemDefId || starters.primary.id);
+      const secDef = getLiveItemAssetById(starters.secondary.itemDefId || starters.secondary.id);
+      const starterPrimary = primDef ? withLiveWeaponConfig(buildWeaponDataFromItemDef(primDef)) : starters.primary;
+      const starterSecondary = secDef ? withLiveWeaponConfig(buildWeaponDataFromItemDef(secDef)) : starters.secondary;
+
+      const primaryValid = !nextPrimary.isUnarmed && canCharacterUseWeapon(activeChar, nextPrimary.type, 'PRIMARY');
+      if (!primaryValid) {
+        if (!nextPrimary.isUnarmed && !inv.some((w) => w.id === nextPrimary.id)) {
+          inv.push(nextPrimary);
+        }
+        const bestInvPrimary = inv
+          .filter((w) => !w.isUnarmed && canCharacterUseWeapon(activeChar, w.type, 'PRIMARY'))
+          .sort((a, b) => b.damageBonus - a.damageBonus)[0];
+        if (bestInvPrimary) {
+          nextPrimary = bestInvPrimary;
+        } else {
+          nextPrimary = starterPrimary;
+          if (!inv.some((w) => w.id === nextPrimary.id)) inv.unshift(nextPrimary);
+        }
+      }
+
+      const secondaryValid = !nextSecondary.isUnarmed && canCharacterUseWeapon(activeChar, nextSecondary.type, 'SECONDARY');
+      if (!secondaryValid) {
+        if (!nextSecondary.isUnarmed && !inv.some((w) => w.id === nextSecondary.id)) {
+          inv.push(nextSecondary);
+        }
+        const bestInvSecondary = inv
+          .filter((w) => !w.isUnarmed && w.id !== nextPrimary.id && canCharacterUseWeapon(activeChar, w.type, 'SECONDARY'))
+          .sort((a, b) => b.damageBonus - a.damageBonus)[0];
+        if (bestInvSecondary) {
+          nextSecondary = bestInvSecondary;
+        } else {
+          nextSecondary = starterSecondary;
+          if (!inv.some((w) => w.id === nextSecondary.id)) inv.push(nextSecondary);
+        }
+      }
+
+      // Also sync character baseStats (Max HP, Base ATK, Defense, Move Speed, Max Stamina)
+      const cfg = getLiveGameConfig();
+      const liveStats = computeLivePlayerBaseStats(s.player.level, s.player.perks, cfg, activeChar);
+      const hpRatio =
+        s.player.maxHp > 0 ? Math.max(0, Math.min(1, s.player.currentHp / s.player.maxHp)) : 1;
+      const nextCurrentHp = s.tutorialMode
+        ? s.player.currentHp
+        : s.player.currentHp > 0
+          ? Math.max(1, Math.min(liveStats.maxHp, Math.round(liveStats.maxHp * hpRatio)))
+          : 0;
+      const stamRatio =
+        s.player.maxStamina > 0 ? Math.max(0, Math.min(1, gameRefs.staminaState.current / s.player.maxStamina)) : 1;
+      const nextStamina = Math.max(0, Math.min(liveStats.maxStamina, Math.round(liveStats.maxStamina * stamRatio)));
+      gameRefs.staminaState.max = liveStats.maxStamina;
+      gameRefs.staminaState.current = nextStamina;
+
+      return {
+        player: {
+          ...s.player,
+          maxHp: s.tutorialMode ? s.player.maxHp : liveStats.maxHp,
+          currentHp: nextCurrentHp,
+          baseAttack: s.tutorialMode ? s.player.baseAttack : liveStats.baseAttack,
+          defense: s.tutorialMode ? s.player.defense : liveStats.defense,
+          moveSpeed: liveStats.moveSpeed,
+          maxStamina: liveStats.maxStamina,
+          stamina: nextStamina,
+          equippedMelee: nextPrimary,
+          equippedBow: nextSecondary,
+          inventory: inv,
+        },
+      };
+    });
+    pushImmediatePlayerState(get());
+  },
+
+  equipWeapon: (weaponId) => {
+    const state = get();
+    const found = state.player.inventory.find((w) => w.id === weaponId);
+    if (!found) return;
+    const activeChar = getActiveCharacterDef();
+    if (activeChar && !canCharacterUseWeapon(activeChar, found.type, 'ANY')) {
+      const lang = state.language;
+      const charName = activeChar.name[lang] || activeChar.name.vi;
+      const weaponTypeLabel = WEAPON_CLASS_META[found.type as ItemWeaponClass]?.label?.[lang] || found.type;
+      const allowedList = [...new Set([
+        ...(activeChar.weaponConfig?.allowedPrimaryWeapons || []),
+        ...(activeChar.weaponConfig?.allowedSecondaryWeapons || []),
+      ])]
+        .map((wc) => WEAPON_CLASS_META[wc as ItemWeaponClass]?.label?.[lang] || wc)
+        .join(', ');
+      state.showEventBanner(
+        lang === 'en'
+          ? `🚫 ${charName} cannot equip ${weaponTypeLabel} (Allowed: ${allowedList})`
+          : `🚫 ${charName} không thể dùng ${weaponTypeLabel} (Chỉ dùng: ${allowedList})`,
+        2600
+      );
+      return;
+    }
+    const targetSlot = activeChar
+      ? resolveWeaponSlotForCharacter(activeChar, found.type)
+      : found.type === 'BOW'
+        ? 'SECONDARY'
+        : 'PRIMARY';
+    soundEngine.playPickup(true);
+    set((s) => {
+      if (targetSlot === 'SECONDARY') {
         return { player: { ...s.player, equippedBow: found } };
       }
       return { player: { ...s.player, equippedMelee: found } };
@@ -4915,15 +5342,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     let nextMelee = state.player.equippedMelee;
     let nextBow = state.player.equippedBow;
 
+    const activeChar = getActiveCharacterDef();
     if (nextMelee.id === weaponId) {
       const fallbackMelee = remainingInventory
-        .filter((w) => w.type !== 'BOW' && !w.isUnarmed)
+        .filter((w) => !w.isUnarmed && (activeChar ? canCharacterUseWeapon(activeChar, w.type, 'PRIMARY') : w.type !== 'BOW'))
         .sort((a, b) => b.damageBonus - a.damageBonus)[0];
       nextMelee = fallbackMelee ?? createUnarmedMeleeFallback();
     }
     if (nextBow.id === weaponId) {
       const fallbackBow = remainingInventory
-        .filter((w) => w.type === 'BOW' && !w.isUnarmed)
+        .filter((w) => !w.isUnarmed && w.id !== nextMelee.id && (activeChar ? canCharacterUseWeapon(activeChar, w.type, 'SECONDARY') : w.type === 'BOW'))
         .sort((a, b) => b.damageBonus - a.damageBonus)[0];
       nextBow = fallbackBow ?? createEmptyBowFallback();
     }
@@ -5207,6 +5635,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       }
 
       state.spawnMobLoot(dropOrigin, target.creatureId, target.kind);
+      emitGameplayEvent('MOB_KILLED', {
+        mobId: target.id,
+        creatureAssetId: target.creatureId,
+        kind: target.kind,
+        isBoss: false,
+      });
     } else {
       // Immediately provoke monster so attacks from outside aggroRange trigger instant detection & pursuit
       provokeEnemyRuntime(target, now, attackerId, state.enemies);
@@ -5790,6 +6224,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         state.gainExp(boss.expReward);
       }
       state.spawnBossLoot([bp.x, 0.8, bp.z], boss.creatureId);
+      emitGameplayEvent('BOSS_DEFEATED', {
+        bossId: boss.id,
+        creatureAssetId: boss.creatureId,
+      });
     } else {
       const threshold = boss.phase2Threshold ?? 0.5;
       const enteringPhase2 = boss.phase === 1 && nextHp <= boss.maxHp * threshold;

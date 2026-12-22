@@ -55,11 +55,11 @@ export function getWorldHalfSizeForPlayers(playerCount: number, mode: GameMode =
     return cfg.baseHalfSize + (clamped - 1) * cfg.halfSizePerPlayer;
   }
   if (mode === 'SOLO') {
-    return Math.max(100, Math.min(600, bounds?.soloHalfSize ?? cfg.soloHalfSize));
+    return Math.max(100, Math.min(1000, bounds?.soloHalfSize ?? cfg.soloHalfSize));
   }
   const coopBase = bounds?.coopBaseHalfSize ?? cfg.coopBaseHalfSize;
   const coopPer = bounds?.coopHalfSizePerPlayer ?? cfg.coopHalfSizePerPlayer;
-  return Math.max(100, Math.min(600, coopBase + (clamped - 1) * coopPer));
+  return Math.max(100, Math.min(1000, coopBase + (clamped - 1) * coopPer));
 }
 
 export function getRoadCenterX(z: number): number {

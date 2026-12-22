@@ -30,6 +30,7 @@ import { applyAssetManifest } from '../store/useAssetStore';
 import { applyLiveMapAssets } from '../store/useMapAssetStore';
 import { applyLiveCreatureAssets } from '../store/useCreatureAssetStore';
 import { applyLiveSkills } from '../store/useSkillCatalogStore';
+import { useNpcStore } from '../store/useNpcStore';
 import { applyLiveItemCatalog } from '../store/useItemAssetStore';
 import type { CurrencyDefinition, ItemAssetDefinition } from '../../shared/itemAssetTypes.mjs';
 import type { BossSkillDefinition } from '../../shared/bossSkillTypes.mjs';
@@ -644,6 +645,15 @@ class MultiplayerClient {
             msg.skills as BossSkillDefinition[],
             typeof msg.version === 'number' ? msg.version : undefined
           );
+        }
+        break;
+      }
+
+      case 'NPCS_UPDATED': {
+        if (Array.isArray(msg.npcs)) {
+          useNpcStore
+            .getState()
+            .applyNpcList(msg.npcs, typeof msg.version === 'number' ? msg.version : undefined);
         }
         break;
       }

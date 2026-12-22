@@ -68,10 +68,118 @@ def hex_rgba(hex_str: str):
     )
 
 
+_TEX_CACHE: dict = {}
+
+
+def _hash2(ix: int, iy: int, seed: int) -> float:
+    n = (ix * 374761393 + iy * 668265263 + seed * 1442695041) & 0xFFFFFFFF
+    n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+    n = n ^ (n >> 16)
+    return n / 4294967295.0
+
+
+def _tile_noise(u: float, v: float, freq: int, seed: int) -> float:
+    x = u * freq
+    y = v * freq
+    ix = int(math.floor(x))
+    iy = int(math.floor(y))
+    tx = x - ix
+    ty = y - iy
+    ux = tx * tx * (3.0 - 2.0 * tx)
+    uy = ty * ty * (3.0 - 2.0 * ty)
+    x0, x1 = ix % freq, (ix + 1) % freq
+    y0, y1 = iy % freq, (iy + 1) % freq
+    a = _hash2(x0, y0, seed)
+    b = _hash2(x1, y0, seed)
+    c = _hash2(x0, y1, seed)
+    d = _hash2(x1, y1, seed)
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
+
+
+def get_or_build_pbr_image(mat_name: str, hex_color: str, tex_kind: str, base_roughness: float):
+    """Generates a compact 96x96 seamless procedural PBR albedo image packed into the GLB."""
+    key = (hex_color.lower(), tex_kind)
+    cached = _TEX_CACHE.get(key)
+    if cached is not None and cached.name in bpy.data.images:
+        return cached
+
+    size = 96
+    h = hex_color.lstrip("#")
+    r0 = int(h[0:2], 16) / 255.0
+    g0 = int(h[2:4], 16) / 255.0
+    b0 = int(h[4:6], 16) / 255.0
+
+    img = bpy.data.images.new(name=f"Tex_{tex_kind}_{h}", width=size, height=size, alpha=False)
+    pixels = [0.0] * (size * size * 4)
+
+    for y in range(size):
+        v = y / size
+        for x in range(size):
+            u = x / size
+            if tex_kind == "cloth":
+                weave = (math.sin(u * math.pi * 32.0) * math.sin(v * math.pi * 32.0)) * 0.032
+                fbm = (_tile_noise(u, v, 6, 11) * 0.65 + _tile_noise(u, v, 12, 23) * 0.35 - 0.5) * 0.085
+                delta = weave + fbm
+            elif tex_kind == "leather":
+                grain = (_tile_noise(u, v, 10, 41) * 0.6 + _tile_noise(u, v, 20, 59) * 0.4 - 0.5) * 0.11
+                crease = math.sin(v * math.pi * 10.0 + _tile_noise(u, v, 4, 67) * 3.0) * 0.025
+                delta = grain + crease
+            elif tex_kind == "metal":
+                brush = (_tile_noise(u * 0.5, v * 2.0, 14, 83) - 0.5) * 0.10
+                sheen = math.sin(v * math.pi * 6.0) * 0.045
+                delta = brush + sheen
+            elif tex_kind == "hair":
+                strands = (math.sin(u * math.pi * 36.0 + _tile_noise(u, v, 4, 101) * 2.4) * 0.055)
+                grad = (v - 0.5) * 0.08
+                delta = strands + grad
+            elif tex_kind == "fur":
+                tuft = (_tile_noise(u, v, 12, 127) * 0.55 + _tile_noise(u, v, 24, 139) * 0.45 - 0.5) * 0.13
+                delta = tuft
+            else:  # skin — ultra-smooth soft tonal warmth
+                soft = (_tile_noise(u, v, 4, 151) - 0.5) * 0.035 + (v - 0.5) * 0.028
+                delta = soft
+
+            rr = max(0.0, min(1.0, r0 * (1.0 + delta)))
+            gg = max(0.0, min(1.0, g0 * (1.0 + delta)))
+            bb = max(0.0, min(1.0, b0 * (1.0 + delta)))
+            idx = (y * size + x) * 4
+            pixels[idx] = rr
+            pixels[idx + 1] = gg
+            pixels[idx + 2] = bb
+            pixels[idx + 3] = 1.0
+
+    img.pixels.foreach_set(pixels)
+    img.pack()
+    _TEX_CACHE[key] = img
+    return img
+
+
+def assign_box_uvs(mesh, uv_scale: float = 2.4):
+    """Generates clean tri-planar / box-projected UV coordinates for seamless procedural textures."""
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    uv_layer = bm.loops.layers.uv.verify()
+    for face in bm.faces:
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for loop in face.loops:
+            co = loop.vert.co
+            if az >= ax and az >= ay:
+                u, v = co.x * uv_scale, co.y * uv_scale
+            elif ax >= ay and ax >= az:
+                u, v = co.y * uv_scale, co.z * uv_scale
+            else:
+                u, v = co.x * uv_scale, co.z * uv_scale
+            loop[uv_layer].uv = (u, v)
+    bm.to_mesh(mesh)
+    bm.free()
+
+
 def clear_scene():
+    _TEX_CACHE.clear()
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
-    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.actions, bpy.data.cameras, bpy.data.lights):
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.images, bpy.data.actions, bpy.data.cameras, bpy.data.lights):
         for block in list(coll):
             try:
                 coll.remove(block)
@@ -87,13 +195,41 @@ def make_mat(
     emission_hex: str | None = None,
     emission_strength: float = 0.0,
     double_sided: bool = False,
+    tex_kind: str | None = None,
 ):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
     if bsdf is None:
-        bsdf = mat.node_tree.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = hex_rgba(hex_color)
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+
+    # Infer subtle procedural PBR texture kind from material name when not explicitly set
+    inferred_kind = tex_kind
+    if inferred_kind is None and not (emission_hex and emission_strength > 0.0):
+        low = name.lower()
+        if "skin" in low:
+            inferred_kind = "skin"
+        elif "hair" in low:
+            inferred_kind = "hair"
+        elif "fur" in low:
+            inferred_kind = "fur"
+        elif "leather" in low:
+            inferred_kind = "leather"
+        elif "armor" in low or "trim" in low or "sword" in low or "weapon" in low or metallic >= 0.4:
+            inferred_kind = "metal"
+        elif "tunic" in low or "cloak" in low or "accent" in low:
+            inferred_kind = "cloth"
+
+    if inferred_kind:
+        img = get_or_build_pbr_image(name, hex_color, inferred_kind, roughness)
+        tex_node = nodes.new("ShaderNodeTexImage")
+        tex_node.image = img
+        links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+    else:
+        bsdf.inputs["Base Color"].default_value = hex_rgba(hex_color)
+
     bsdf.inputs["Roughness"].default_value = roughness
     if "Metallic" in bsdf.inputs:
         bsdf.inputs["Metallic"].default_value = metallic
@@ -112,20 +248,38 @@ def set_mat(obj, mat):
     obj.data.materials.append(mat)
 
 
-def smooth_obj(obj, smooth: bool = False):
+def smooth_obj(obj, smooth: bool = True):
     if obj.type == "MESH" and obj.data:
         for p in obj.data.polygons:
             p.use_smooth = smooth
 
 
-def add_loft(name: str, rings: list, segs: int = 8, mat=None, cap_bottom: bool = True, cap_top: bool = True, smooth: bool = False):
+def apply_smooth_auto_normals(obj, split_angle_deg: float = 42.0):
+    """Applies silky smooth shading across curved surfaces while preserving crisp specular ridges > 42°."""
+    if obj.type != "MESH" or not obj.data:
+        return
+    smooth_obj(obj, True)
+    assign_box_uvs(obj.data, uv_scale=2.2)
+    # Apply EdgeSplit modifier on sharp creases only so organic faces/limbs/cloth stay completely smooth
+    mod = obj.modifiers.new(name="AutoSmoothSplit", type="EDGE_SPLIT")
+    mod.use_edge_angle = True
+    mod.split_angle = math.radians(split_angle_deg)
+    mod.use_edge_sharp = False
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    try:
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+    except Exception:
+        pass
+
+
+def add_loft(name: str, rings: list, segs: int = 12, mat=None, cap_bottom: bool = True, cap_top: bool = True, smooth: bool = True):
     """
-    Build a crisp stylized low-poly lofted mesh from a list of rings:
+    Build a smooth, refined stylized hero lofted mesh from a list of rings:
       ring = (z, cx, cy, rx, ry) or (z, cx, cy, rx, ry, y_front_scale)
-    where y_front_scale scales -Y (front) independently from +Y (back) for heroic low-poly sculpting.
     """
-    # Enforce stylized low-poly facet budget (6-8 sides for crisp silhouette light-catching)
-    lp_segs = max(6, min(8, int(round(segs * 0.58))))
+    lp_segs = max(12, min(18, int(round(segs * 1.55))))
     mesh = bpy.data.meshes.new(name)
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
@@ -173,16 +327,16 @@ def add_loft(name: str, rings: list, segs: int = 8, mat=None, cap_bottom: bool =
     bm.free()
     if mat:
         set_mat(obj, mat)
-    smooth_obj(obj, smooth)
+    smooth_obj(obj, True)
     return obj
 
 
-def add_draped_cape(name: str, rows: list, cols: int = 4, thickness: float = 0.012, mat=None):
+def add_draped_cape(name: str, rows: list, cols: int = 8, thickness: float = 0.012, mat=None):
     """
-    Build a crisp low-poly angular flowing cape/mantle with bold faceted cloth pleats.
+    Build a smooth flowing cloth cape/mantle with soft curved drapes.
       rows = list of (z, y_center, half_width, arch_y, fold_amp)
     """
-    lp_cols = max(3, min(4, int(cols)))
+    lp_cols = max(8, min(12, int(cols) * 2))
     mesh = bpy.data.meshes.new(name)
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
@@ -210,7 +364,6 @@ def add_draped_cape(name: str, rows: list, cols: int = 4, thickness: float = 0.0
             bm.faces.new((front_grid[r][c], front_grid[r][c + 1], front_grid[r + 1][c + 1], front_grid[r + 1][c]))
             bm.faces.new((back_grid[r][c + 1], back_grid[r][c], back_grid[r + 1][c], back_grid[r + 1][c + 1]))
 
-    # Stitch outer edges
     for r in range(n_rows - 1):
         bm.faces.new((back_grid[r][0], front_grid[r][0], front_grid[r + 1][0], back_grid[r + 1][0]))
         bm.faces.new((front_grid[r][lp_cols], back_grid[r][lp_cols], back_grid[r + 1][lp_cols], front_grid[r + 1][lp_cols]))
@@ -223,7 +376,7 @@ def add_draped_cape(name: str, rows: list, cols: int = 4, thickness: float = 0.0
     bm.free()
     if mat:
         set_mat(obj, mat)
-    smooth_obj(obj, False)
+    smooth_obj(obj, True)
     return obj
 
 
@@ -235,13 +388,24 @@ def add_box(name, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), mat=None, bevel
     if mat:
         set_mat(o, mat)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    # Crisp flat-shaded low-poly blocks (avoid micro-bevel triangle bloat)
-    smooth_obj(o, False)
+    # Softly bevel edges so armor plates, cuffs, boots & hair locks look smooth & refined rather than blocky
+    min_dim = min(abs(scale[0]), abs(scale[1]), abs(scale[2]))
+    bev = bevel if bevel > 0.0 else min(0.011, min_dim * 0.16)
+    if bev >= 0.002:
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        try:
+            bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bev, segments=2, affect="EDGES", clamp_overlap=True)
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            bm.to_mesh(o.data)
+        finally:
+            bm.free()
+    smooth_obj(o, True)
     return o
 
 
 def add_cyl(name, verts, radius, depth, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), mat=None):
-    lp_verts = max(5, min(8, int(verts)))
+    lp_verts = max(12, min(16, int(verts) * 2))
     bpy.ops.mesh.primitive_cylinder_add(vertices=lp_verts, radius=radius, depth=depth, location=loc, rotation=rot)
     o = bpy.context.active_object
     o.name = name
@@ -249,12 +413,13 @@ def add_cyl(name, verts, radius, depth, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 
     if mat:
         set_mat(o, mat)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    smooth_obj(o, False)
+    smooth_obj(o, True)
     return o
 
 
 def add_cone(name, verts, r1, r2, depth, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), mat=None):
-    lp_verts = max(4, min(7, int(verts)))
+    # Preserve 4-sided diamond sword/dagger blades; smooth out organic cones (hats, plumes, hair tips)
+    lp_verts = 4 if int(verts) <= 4 else max(10, min(14, int(verts) * 2))
     bpy.ops.mesh.primitive_cone_add(vertices=lp_verts, radius1=r1, radius2=r2, depth=depth, location=loc, rotation=rot)
     o = bpy.context.active_object
     o.name = name
@@ -262,27 +427,28 @@ def add_cone(name, verts, r1, r2, depth, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1,
     if mat:
         set_mat(o, mat)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    smooth_obj(o, False)
+    smooth_obj(o, lp_verts > 4)
     return o
 
 
 def add_sphere(name, subdiv, radius, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), mat=None):
-    # Stylized low-poly icosphere: subdiv=1 (20-80 tris) for hero shapes, subdiv=0 (20 tris) for tiny gems/eyes
-    lp_subdiv = 0 if radius <= 0.032 else 1
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=lp_subdiv, radius=radius, location=loc, rotation=rot)
+    # Smooth UV sphere so heads, cheeks, pauldrons & hair look silky instead of faceted triangles
+    segs = 10 if radius <= 0.032 else 16
+    rings = 8 if radius <= 0.032 else 12
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=segs, ring_count=rings, radius=radius, location=loc, rotation=rot)
     o = bpy.context.active_object
     o.name = name
     o.scale = scale
     if mat:
         set_mat(o, mat)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    smooth_obj(o, False)
+    smooth_obj(o, True)
     return o
 
 
-def add_torus(name, major_r, minor_r, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), mat=None, maj_seg=8, min_seg=4):
-    lp_maj = max(6, min(8, int(maj_seg)))
-    lp_min = max(4, min(5, int(min_seg)))
+def add_torus(name, major_r, minor_r, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1), mat=None, maj_seg=14, min_seg=8):
+    lp_maj = max(12, min(16, int(maj_seg) * 2))
+    lp_min = max(6, min(10, int(min_seg) * 2))
     bpy.ops.mesh.primitive_torus_add(
         major_segments=lp_maj,
         minor_segments=lp_min,
@@ -297,7 +463,7 @@ def add_torus(name, major_r, minor_r, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1,
     if mat:
         set_mat(o, mat)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    smooth_obj(o, False)
+    smooth_obj(o, True)
     return o
 
 
@@ -434,6 +600,20 @@ def set_combat_ready(p: dict, frame: int, archetype: str):
         set_pose(p["leg_r"], frame, drot=(0.14, -0.05, -0.06))
         set_pose(p["shin_r"], frame, drot=(0.22, 0, 0))
         set_pose(p["cloak"], frame, drot=(0.14, 0, 0))
+    elif archetype == "RANGER":
+        set_pose(p["body"], frame, dloc=(0, 0, -0.04), drot=(0.08, 0, -0.22), dscl=(1, 1, 1), key_scale=True)
+        set_pose(p["chest"], frame, drot=(0.05, 0, 0.20), dscl=(1, 1, 1), key_scale=True)
+        set_pose(p["head"], frame, drot=(-0.06, 0, 0.04))
+        set_pose(p["arm_l"], frame, drot=(-0.72, 0.24, 0.08))
+        set_pose(p["forearm_l"], frame, drot=(-0.48, 0, 0.14))
+        set_pose(p["arm_r"], frame, drot=(-0.45, -0.18, -0.06))
+        set_pose(p["forearm_r"], frame, drot=(-0.82, 0, -0.12))
+        set_pose(p["weapon"], frame, drot=(0.08, 0, 0))
+        set_pose(p["leg_l"], frame, drot=(-0.18, 0.04, 0.05))
+        set_pose(p["shin_l"], frame, drot=(0.24, 0, 0))
+        set_pose(p["leg_r"], frame, drot=(0.14, -0.04, -0.05))
+        set_pose(p["shin_r"], frame, drot=(0.18, 0, 0))
+        set_pose(p["cloak"], frame, drot=(0.12, 0, 0))
     else:  # MAGE
         set_pose(p["body"], frame, dloc=(0, 0, -0.01), drot=(0.02, 0, -0.06), dscl=(1, 1, 1), key_scale=True)
         set_pose(p["chest"], frame, drot=(0.02, 0, 0.05), dscl=(1, 1, 1), key_scale=True)
@@ -989,6 +1169,77 @@ def build_shared_animations(p: dict, archetype: str):
 
         sharp_map = {"Skill_1": (10,), "Skill_2": (11,), "Skill_3": (5, 9, 13, 17), "Skill_4": (6,)}
 
+    elif archetype == "RANGER":
+        # Authentic archer form: Left arm aims bow steadily forward, Right arm draws bowstring back to cheek!
+        # Skill_1: Piercing Shot (22f) — deep bow draw -> snappy power release
+        def s1():
+            set_combat_ready(p, 1, archetype)
+            set_pose(p["body"], 7, dloc=(0, 0.08, -0.06), drot=(0.06, 0, 0.45), dscl=(0.94, 0.94, 1.06))
+            set_pose(p["chest"], 7, drot=(0.04, 0, 0.35))
+            set_pose(p["head"], 7, drot=(-0.04, 0, -0.72))
+            set_pose(p["arm_l"], 7, drot=(-1.48, 0.14, -0.06))
+            set_pose(p["forearm_l"], 7, drot=(-0.10, 0, 0))
+            set_pose(p["arm_r"], 7, drot=(-0.92, -0.38, 0.18))
+            set_pose(p["forearm_r"], 7, drot=(-1.58, 0, -0.25))
+            set_pose(p["cloak"], 7, drot=(0.24, 0, 0.22))
+            for f, hold in [(12, 1.0), (13, 1.04)]:
+                set_pose(p["body"], f, dloc=(0, 0.16 * hold, -0.02), drot=(-0.10, 0, 0.25), dscl=(1.08, 1.08, 0.94))
+                set_pose(p["chest"], f, drot=(-0.14, 0, 0.18))
+                set_pose(p["arm_l"], f, drot=(-1.62, 0.18, -0.08))
+                set_pose(p["arm_r"], f, drot=(0.24, -0.78, 0.12))
+                set_pose(p["forearm_r"], f, drot=(-0.35, 0, 0))
+                set_pose(p["cloak"], f, drot=(0.72, 0, -0.24))
+            set_combat_ready(p, 22, archetype)
+
+        # Skill_2: Arrow Rain (26f) — aim bow skyward with Left arm, draw & loose high volley with Right arm
+        def s2():
+            set_combat_ready(p, 1, archetype)
+            set_pose(p["body"], 8, dloc=(0, 0.04, -0.08), drot=(-0.22, 0, 0.28))
+            set_pose(p["chest"], 8, drot=(-0.28, 0, 0.20))
+            set_pose(p["head"], 8, drot=(-0.38, 0, -0.36))
+            set_pose(p["arm_l"], 8, drot=(-2.45, 0.12, -0.05))
+            set_pose(p["forearm_l"], 8, drot=(-0.14, 0, 0))
+            set_pose(p["arm_r"], 8, drot=(-1.85, -0.24, -0.10))
+            set_pose(p["forearm_r"], 8, drot=(-1.45, 0, -0.20))
+            set_pose(p["cloak"], 8, drot=(0.28, 0, 0))
+            for f, hold in [(14, 1.0), (15, 1.03)]:
+                set_pose(p["body"], f, dloc=(0, 0.06, 0.14), drot=(-0.28, 0, 0.15), dscl=(1.06, 1.06, 0.94))
+                set_pose(p["arm_l"], f, drot=(-2.65, 0.15, -0.08))
+                set_pose(p["arm_r"], f, drot=(-0.65, -0.88, 0.15))
+                set_pose(p["cloak"], f, drot=(0.82, 0, 0))
+            set_combat_ready(p, 26, archetype)
+
+        # Skill_3: Evasive Leap (22f) — agile back-vault firing a parting shot forward
+        def s3():
+            set_combat_ready(p, 1, archetype)
+            set_pose(p["body"], 5, dloc=(0, 0.0, -0.16), drot=(0.24, 0, 0), dscl=(1.12, 1.12, 0.86))
+            set_pose(p["body"], 11, dloc=(0, 0.36, 0.42), drot=(-0.26, 0, 0), dscl=(0.92, 0.92, 1.10))
+            set_pose(p["arm_l"], 11, drot=(-1.55, 0.18, -0.06))
+            set_pose(p["arm_r"], 11, drot=(-0.45, -0.72, 0.12))
+            set_pose(p["leg_l"], 11, drot=(-0.65, 0, 0.12))
+            set_pose(p["leg_r"], 11, drot=(0.45, 0, -0.12))
+            set_pose(p["cloak"], 11, drot=(1.15, 0, 0))
+            set_pose(p["body"], 17, dloc=(0, 0.12, -0.10), drot=(0.14, 0, 0), dscl=(1.08, 1.08, 0.92))
+            set_combat_ready(p, 22, archetype)
+
+        # Skill_4: Starlight Barrage (28f) — 3 rapid sweeping consecutive bow releases
+        def s4():
+            set_combat_ready(p, 1, archetype)
+            for idx, f in enumerate((7, 13, 19)):
+                yaw = 0.35 - idx * 0.25
+                set_pose(p["body"], f - 2, dloc=(0, 0.04, -0.05), drot=(0.06, 0, yaw + 0.15))
+                set_pose(p["arm_l"], f - 2, drot=(-1.48, 0.10, 0))
+                set_pose(p["arm_r"], f - 2, drot=(-0.82, -0.30, 0))
+                set_pose(p["forearm_r"], f - 2, drot=(-1.48, 0, -0.22))
+                set_pose(p["body"], f, dloc=(0, 0.12, 0.04), drot=(-0.08, 0, yaw), dscl=(1.06, 1.06, 0.94))
+                set_pose(p["arm_l"], f, drot=(-1.62, 0.18, -0.06))
+                set_pose(p["arm_r"], f, drot=(0.20, -0.76, 0.10))
+                set_pose(p["forearm_r"], f, drot=(-0.32, 0, 0))
+                set_pose(p["cloak"], f, drot=(0.68, 0, yaw * 0.6))
+            set_combat_ready(p, 28, archetype)
+
+        sharp_map = {"Skill_1": (12,), "Skill_2": (14,), "Skill_3": (11,), "Skill_4": (7, 13, 19)}
+
     else:  # MAGE
         # Skill_1: Astral Bolt (22f, 0.70s) — graceful arcane gather -> decisive staff thrust & recoil
         def s1():
@@ -1543,6 +1794,136 @@ SKILL_SETS = {
             ],
         },
     ],
+    "RANGER": [
+        {
+            "slot": 1,
+            "slug": "piercing_arrow",
+            "name": {"vi": "Mũi Tên Xuyên Phá", "en": "Piercing Arrow"},
+            "description": {
+                "vi": "Kéo căng dây cung bắn loạt mũi tên xuyên phá tầm xa với sát thương chí mạng cao.",
+                "en": "Draw deep and loose piercing arrows at high velocity.",
+            },
+            "clip": "Skill_1",
+            "staminaCost": 20,
+            "cooldownSec": 3.8,
+            "castTimeSec": 0.60,
+            "dashDistance": 0,
+            "vfxColorHex": "#4ade80",
+            "damageZones": [
+                {
+                    "nodeName": "DMG_ZONE_Skill1",
+                    "shape": "PROJECTILE",
+                    "radius": 0.6,
+                    "width": 1.0,
+                    "length": 16.0,
+                    "angleDeg": 18,
+                    "projectileCount": 3,
+                    "projectileSpeed": 24.0,
+                    "offsetX": 0.0,
+                    "offsetY": 0.95,
+                    "offsetZ": 0.75,
+                    "hitTimeSec": 0.26,
+                    "damageMult": 1.35,
+                    "knockback": 2.2,
+                }
+            ],
+        },
+        {
+            "slot": 2,
+            "slug": "arrow_rain",
+            "name": {"vi": "Mưa Tên Thảo Nguyên", "en": "Arrow Rain"},
+            "description": {
+                "vi": "Bắn vồng lên trời tạo cơn mưa tên diện rộng gây sát thương và làm chậm kẻ địch.",
+                "en": "Rain a volley of arrows onto target ground, damaging and slowing enemies.",
+            },
+            "clip": "Skill_2",
+            "staminaCost": 28,
+            "cooldownSec": 6.5,
+            "castTimeSec": 0.75,
+            "dashDistance": 0,
+            "vfxColorHex": "#22c55e",
+            "damageZones": [
+                {
+                    "nodeName": "DMG_ZONE_Skill2",
+                    "shape": "CIRCLE",
+                    "radius": 4.2,
+                    "width": 4.2,
+                    "length": 4.2,
+                    "angleDeg": 360,
+                    "offsetX": 0.0,
+                    "offsetY": 0.35,
+                    "offsetZ": 5.0,
+                    "hitTimeSec": 0.42,
+                    "damageMult": 1.75,
+                    "knockback": 2.0,
+                }
+            ],
+        },
+        {
+            "slot": 3,
+            "slug": "evasive_leap",
+            "name": {"vi": "Bước Nhảy Rút Lui", "en": "Evasive Leap"},
+            "description": {
+                "vi": "Nhảy lùi linh hoạt né đòn, tăng tốc độ di chuyển và bắn 3 mũi tên cản đường.",
+                "en": "Vault backward gracefully, boosting speed while firing cover shots.",
+            },
+            "clip": "Skill_3",
+            "staminaCost": 22,
+            "cooldownSec": 5.5,
+            "castTimeSec": 0.55,
+            "dashDistance": -4.0,
+            "vfxColorHex": "#38bdf8",
+            "damageZones": [
+                {
+                    "nodeName": "DMG_ZONE_Skill3",
+                    "shape": "CONE",
+                    "radius": 4.5,
+                    "width": 2.8,
+                    "length": 4.5,
+                    "angleDeg": 70,
+                    "offsetX": 0.0,
+                    "offsetY": 0.8,
+                    "offsetZ": 0.8,
+                    "hitTimeSec": 0.24,
+                    "damageMult": 1.25,
+                    "knockback": 3.4,
+                }
+            ],
+        },
+        {
+            "slot": 4,
+            "slug": "starlight_barrage",
+            "name": {"vi": "Liên Xạ Ánh Sao", "en": "Starlight Barrage"},
+            "description": {
+                "vi": "Phóng loạt 7 mũi tên ánh sao hình quạt xuyên phá toàn bộ kẻ địch phía trước.",
+                "en": "Unleash a sweeping 7-arrow celestial fan volley tearing through foes.",
+            },
+            "clip": "Skill_4",
+            "staminaCost": 34,
+            "cooldownSec": 9.0,
+            "castTimeSec": 0.82,
+            "dashDistance": 0,
+            "vfxColorHex": "#c084fc",
+            "damageZones": [
+                {
+                    "nodeName": "DMG_ZONE_Skill4",
+                    "shape": "PROJECTILE",
+                    "radius": 0.7,
+                    "width": 1.2,
+                    "length": 18.0,
+                    "angleDeg": 48,
+                    "projectileCount": 7,
+                    "projectileSpeed": 25.0,
+                    "offsetX": 0.0,
+                    "offsetY": 0.95,
+                    "offsetZ": 0.75,
+                    "hitTimeSec": 0.34,
+                    "damageMult": 1.55,
+                    "knockback": 2.6,
+                }
+            ],
+        },
+    ],
 }
 
 TEMPLATE_SKILLS_DOC = {
@@ -1560,159 +1941,224 @@ TEMPLATE_SKILLS_DOC = {
 
 CHARACTER_SPECS = [
     {
-        "filename": "char_swordsman_default.glb",
+        "base_name": "char_swordsman_default",
         "archetype": "SWORDSMAN",
         "variant": "DEFAULT",
         "palette": {
-            "tunic": "#1f5f46",
-            "tunic_dark": "#133d2d",
-            "cloak": "#b91c1c",
-            "armor": "#cbd5e1",
-            "trim": "#f59e0b",
-            "leather": "#5c3a21",
-            "skin": "#f0c29e",
-            "skin_shade": "#d49a76",
-            "hair": "#3b2818",
-            "iris": "#1d4ed8",
-            "weapon": "#e2e8f0",
+            "tunic": "#677873",       # Slate-sage segmented tunic (Ref #4)
+            "tunic_dark": "#1c2226",  # Dark charcoal trousers & underlayer
+            "cloak": "#414e52",       # Weathered slate-grey cloak
+            "armor": "#b8c4ce",       # Brushed steel plates & buckle
+            "trim": "#cbd5e1",        # Silver-steel trim
+            "leather": "#8a4f2d",     # Warm chestnut leather duster & boots
+            "fur": "#d8c4a6",         # Cream-beige fur collar & boot cuffs
+            "accent": "#3e271a",      # Dark espresso straps & gloves
+            "skin": "#e8b996",
+            "skin_shade": "#c7916d",
+            "hair": "#cbb084",        # Sandy-blonde swept hair (Ref #4)
+            "iris": "#2563eb",
+            "weapon": "#dce4ec",
             "glow": "#38bdf8",
-            "glow_strength": 1.9,
+            "glow_strength": 1.6,
         },
     },
     {
-        "filename": "char_swordsman_obsidian.glb",
+        "base_name": "char_swordsman_obsidian",
         "archetype": "SWORDSMAN",
         "variant": "OBSIDIAN",
         "palette": {
-            "tunic": "#18181b",
-            "tunic_dark": "#09090b",
-            "cloak": "#9a3412",
-            "armor": "#27272a",
+            "tunic": "#1c1c21",
+            "tunic_dark": "#0b0b0e",
+            "cloak": "#7c2d12",
+            "armor": "#2b2b33",
             "trim": "#f97316",
-            "leather": "#1c1917",
-            "skin": "#e2b49a",
-            "skin_shade": "#c28c70",
-            "hair": "#09090b",
+            "leather": "#3b1d14",
+            "fur": "#44403c",
+            "accent": "#18181b",
+            "skin": "#dfb092",
+            "skin_shade": "#be8a6c",
+            "hair": "#111827",
             "iris": "#f97316",
             "weapon": "#3f3f46",
             "glow": "#f97316",
-            "glow_strength": 3.5,
+            "glow_strength": 3.4,
         },
     },
     {
-        "filename": "char_rogue_default.glb",
+        "base_name": "char_rogue_default",
         "archetype": "ROGUE",
         "variant": "DEFAULT",
         "palette": {
-            "tunic": "#1e1b4b",
-            "tunic_dark": "#110f2e",
-            "cloak": "#312e81",
-            "armor": "#334155",
-            "trim": "#a855f7",
-            "leather": "#1f2937",
-            "skin": "#ecc3a5",
-            "skin_shade": "#cb9a7c",
-            "hair": "#111827",
+            "tunic": "#6c3c20",       # Chestnut brown leather brigandine (Ref #1)
+            "tunic_dark": "#1b1e23",  # Charcoal trousers & face mask
+            "cloak": "#c8a477",       # Warm sand/tan draped hood & scarf (Ref #1)
+            "armor": "#9aa6b2",       # 3-tier steel lamellar pauldrons (Ref #1)
+            "trim": "#d6dde5",        # Steel belt buckle & rivets
+            "leather": "#7a4424",     # Strapped leather boots & bracers
+            "fur": "#dfd0b4",         # Cream-tan under-sleeves & ragged tassets
+            "accent": "#a855f7",      # Subtle shadow-amethyst clasp
+            "skin": "#e6b895",
+            "skin_shade": "#c5926f",
+            "hair": "#2c221e",
             "iris": "#a855f7",
             "weapon": "#94a3b8",
             "glow": "#a855f7",
-            "glow_strength": 2.5,
+            "glow_strength": 2.4,
         },
     },
     {
-        "filename": "char_rogue_bloodmoon.glb",
+        "base_name": "char_rogue_bloodmoon",
         "archetype": "ROGUE",
         "variant": "BLOODMOON",
         "palette": {
-            "tunic": "#2a0a14",
-            "tunic_dark": "#16050a",
+            "tunic": "#2a0c16",
+            "tunic_dark": "#12070c",
             "cloak": "#881337",
-            "armor": "#18181b",
+            "armor": "#27272a",
             "trim": "#fbbf24",
-            "leather": "#1c1917",
-            "skin": "#f3d2be",
-            "skin_shade": "#d4a68d",
+            "leather": "#3b111d",
+            "fur": "#4c1d2e",
+            "accent": "#fb7185",
+            "skin": "#f0ccb6",
+            "skin_shade": "#cfa086",
             "hair": "#e2e8f0",
             "iris": "#fb7185",
             "weapon": "#e11d48",
             "glow": "#fb7185",
+            "glow_strength": 3.5,
+        },
+    },
+    {
+        "base_name": "char_mage_default",
+        "archetype": "MAGE",
+        "variant": "DEFAULT",
+        "palette": {
+            "tunic": "#455670",       # Slate-navy wizard robe (Ref #3)
+            "tunic_dark": "#263245",  # Deep navy inner shadow folds
+            "cloak": "#4e6280",       # Hooked wide-brim wizard hat & cloak
+            "armor": "#e6ddc6",       # Ivory-cream wide flared bell sleeves (Ref #3)
+            "trim": "#e6a83a",        # Rich golden hatband, trim & tabard (Ref #3)
+            "leather": "#734424",     # Leather belt & boots
+            "fur": "#d8ccb2",         # Cream sleeve stripe accent
+            "accent": "#38bdf8",      # Arcane cyan gem
+            "skin": "#f0c4a4",
+            "skin_shade": "#cf9a78",
+            "hair": "#eef2f6",        # Long faceted silver-white beard/hair (Ref #3)
+            "iris": "#38bdf8",
+            "weapon": "#6e3f21",
+            "glow": "#38bdf8",
             "glow_strength": 3.6,
         },
     },
     {
-        "filename": "char_mage_default.glb",
-        "archetype": "MAGE",
-        "variant": "DEFAULT",
-        "palette": {
-            "tunic": "#1d4ed8",
-            "tunic_dark": "#142f85",
-            "cloak": "#1e3a8a",
-            "armor": "#dbeafe",
-            "trim": "#facc15",
-            "leather": "#3b2f63",
-            "skin": "#f5cfb4",
-            "skin_shade": "#d6a487",
-            "hair": "#e2e8f0",
-            "iris": "#38bdf8",
-            "weapon": "#78350f",
-            "glow": "#38bdf8",
-            "glow_strength": 3.8,
-        },
-    },
-    {
-        "filename": "char_mage_ashfall.glb",
+        "base_name": "char_mage_ashfall",
         "archetype": "MAGE",
         "variant": "ASHFALL",
         "palette": {
-            "tunic": "#3b0764",
-            "tunic_dark": "#23043d",
+            "tunic": "#3b105e",
+            "tunic_dark": "#210738",
             "cloak": "#581c87",
-            "armor": "#1f2937",
+            "armor": "#d8cfc2",
             "trim": "#f59e0b",
-            "leather": "#27272a",
-            "skin": "#e8c5b0",
-            "skin_shade": "#c79a82",
+            "leather": "#292524",
+            "fur": "#b45309",
+            "accent": "#f97316",
+            "skin": "#e8c2ab",
+            "skin_shade": "#c5967e",
             "hair": "#fef08a",
             "iris": "#f59e0b",
             "weapon": "#292524",
             "glow": "#f59e0b",
-            "glow_strength": 4.2,
+            "glow_strength": 4.0,
+        },
+    },
+    {
+        "base_name": "char_ranger_default",
+        "archetype": "RANGER",
+        "variant": "DEFAULT",
+        "palette": {
+            "tunic": "#8b5435",       # Fitted chestnut leather corset/tunic (Ref #2)
+            "tunic_dark": "#4e2e1c",  # Dark leather belts & quiver straps
+            "cloak": "#4a735c",       # Forest-sage shoulder capelet & chevron cloak (Ref #2)
+            "armor": "#e0d6c2",       # Ivory sleeves & striped legging wraps
+            "trim": "#c9a66b",        # Warm bronze buckles & arrow fletchings
+            "leather": "#744325",     # Tall boots & diagonal quiver
+            "fur": "#d9ccb6",         # Cream boot cuffs & corset diamond lacing
+            "accent": "#2f5241",      # Deep forest green cloak chevron shade
+            "skin": "#f2c8a4",
+            "skin_shade": "#d49e77",
+            "hair": "#a3876e",        # Sandy-brown faceted elf hair (Ref #2)
+            "iris": "#22c55e",
+            "weapon": "#8a5228",
+            "glow": "#4ade80",
+            "glow_strength": 2.0,
+        },
+    },
+    {
+        "base_name": "char_ranger_starlight",
+        "archetype": "RANGER",
+        "variant": "STARLIGHT",
+        "palette": {
+            "tunic": "#312e81",
+            "tunic_dark": "#17153b",
+            "cloak": "#4338ca",
+            "armor": "#e2e8f0",
+            "trim": "#c084fc",
+            "leather": "#2e2a6b",
+            "fur": "#cbd5e1",
+            "accent": "#38bdf8",
+            "skin": "#f4d2bc",
+            "skin_shade": "#d5a78d",
+            "hair": "#e0e7ff",
+            "iris": "#c084fc",
+            "weapon": "#38bdf8",
+            "glow": "#c084fc",
+            "glow_strength": 3.5,
         },
     },
 ]
 
 
 # =============================================================================
-# ANATOMICAL 14-JOINT CHARACTER BUILDER
+# HEROIC FACETED LOW-POLY 14-JOINT CHARACTER BUILDER (MALE & FEMALE)
 # =============================================================================
 
-def build_character_model(spec: dict, export_template_gltf: bool = False, sync_player_fallback: bool = False):
+def build_character_model(
+    spec: dict,
+    gender: str = "MALE",
+    export_template_gltf: bool = False,
+    sync_player_fallback: bool = False,
+):
     clear_scene()
     bpy.context.scene.render.fps = FPS
     archetype = spec["archetype"]
     variant = spec["variant"]
+    is_female = gender.upper() == "FEMALE"
     p = spec["palette"]
+    filename = f"{spec['base_name']}{'_female' if is_female else ''}.glb"
 
-    # Materials (preserve Mat_Cloak_Crimson and Mat_Sword_Silver for runtime tinting compatibility)
-    mat_tunic = make_mat("Mat_Tunic", p["tunic"], roughness=0.76)
-    mat_tunic_dark = make_mat("Mat_Tunic_Dark", p["tunic_dark"], roughness=0.82)
-    mat_cloak = make_mat("Mat_Cloak_Crimson", p["cloak"], roughness=0.74, double_sided=True)
-    mat_armor = make_mat("Mat_Armor", p["armor"], roughness=0.34, metallic=0.72)
-    mat_trim = make_mat("Mat_Trim_Gold", p["trim"], roughness=0.28, metallic=0.82)
-    mat_leather = make_mat("Mat_Leather", p["leather"], roughness=0.80)
-    mat_skin = make_mat("Mat_Skin", p["skin"], roughness=0.62)
-    mat_skin_shade = make_mat("Mat_Skin_Shade", p["skin_shade"], roughness=0.66)
-    mat_hair = make_mat("Mat_Hair", p["hair"], roughness=0.68)
+    # Crisp Low-Poly Matte/Metallic PBR Materials (preserve Mat_Cloak_Crimson & Mat_Sword_Silver for runtime tinting)
+    mat_tunic = make_mat("Mat_Tunic", p["tunic"], roughness=0.80)
+    mat_tunic_dark = make_mat("Mat_Tunic_Dark", p["tunic_dark"], roughness=0.85)
+    mat_cloak = make_mat("Mat_Cloak_Crimson", p["cloak"], roughness=0.78, double_sided=True)
+    mat_armor = make_mat("Mat_Armor", p["armor"], roughness=0.36, metallic=0.68 if archetype in ("SWORDSMAN", "ROGUE") else 0.08)
+    mat_trim = make_mat("Mat_Trim_Gold", p["trim"], roughness=0.32, metallic=0.78)
+    mat_leather = make_mat("Mat_Leather", p["leather"], roughness=0.82)
+    mat_fur = make_mat("Mat_Fur_Cream", p.get("fur", "#d8c4a6"), roughness=0.88)
+    mat_accent = make_mat("Mat_Accent", p.get("accent", p["tunic_dark"]), roughness=0.75)
+    mat_skin = make_mat("Mat_Skin", p["skin"], roughness=0.68)
+    mat_skin_shade = make_mat("Mat_Skin_Shade", p["skin_shade"], roughness=0.72)
+    mat_hair = make_mat("Mat_Hair", p["hair"], roughness=0.74)
     mat_sclera = make_mat("Mat_Eye_Sclera", "#f8fafc", roughness=0.25)
     mat_iris = make_mat(
         "Mat_Eye_Iris",
         p["iris"],
-        roughness=0.20,
+        roughness=0.22,
         emission_hex=p["iris"] if variant in ("OBSIDIAN", "ASHFALL", "BLOODMOON") else None,
         emission_strength=1.8 if variant in ("OBSIDIAN", "ASHFALL", "BLOODMOON") else 0.0,
     )
-    mat_dark = make_mat("Mat_Dark_Eye", "#0f172a", roughness=0.25)
-    mat_weapon = make_mat("Mat_Sword_Silver", p["weapon"], roughness=0.24, metallic=0.88)
+    mat_dark = make_mat("Mat_Dark_Eye", "#0f172a", roughness=0.30)
+    mat_weapon = make_mat("Mat_Sword_Silver", p["weapon"], roughness=0.26, metallic=0.82 if archetype in ("SWORDSMAN", "ROGUE") else 0.15)
     mat_glow = make_mat(
         "Mat_Arcane_Glow",
         p["glow"],
@@ -1722,22 +2168,32 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
         emission_strength=p["glow_strength"],
     )
 
-    # Heroic Anatomical Proportions (~1.78m total height, Y=0 ground)
-    HIP_Z = 0.90
-    CHEST_Z = 1.04
-    NECK_Z = 1.46
-    SHOULDER_X = 0.235 if archetype != "ROGUE" else 0.215
-    SHOULDER_Z = 1.37
-    ELBOW_X = SHOULDER_X + 0.035
-    ELBOW_Z = 1.10
-    HAND_X = SHOULDER_X + 0.055
+    # Heroic Stylized Low-Poly Proportions (~1.80m Male / ~1.72m Female, Y=0 ground)
+    # Gender-differentiated silhouette ratios (slimmer shoulders/waist & graceful hips for Female)
+    h_scale = 0.96 if is_female else 1.00
+    HIP_Z = 0.91 * h_scale
+    CHEST_Z = 1.05 * h_scale
+    NECK_Z = 1.47 * h_scale
+    base_shoulder_x = 0.238 if archetype == "SWORDSMAN" else (0.215 if archetype == "ROGUE" else 0.222)
+    SHOULDER_X = base_shoulder_x * (0.84 if is_female else 1.0)
+    SHOULDER_Z = 1.38 * h_scale
+    ELBOW_X = SHOULDER_X + (0.028 if is_female else 0.036)
+    ELBOW_Z = 1.11 * h_scale
+    HAND_X = SHOULDER_X + (0.044 if is_female else 0.056)
     HAND_Y = -0.045
-    HAND_Z = 0.80
-    HIP_X = 0.112
-    KNEE_Z = 0.48
-    CLOAK_POS = (0.0, 0.125, 1.38)
+    HAND_Z = 0.81 * h_scale
+    HIP_X = 0.106 if is_female else 0.114
+    KNEE_Z = 0.48 * h_scale
+    CLOAK_POS = (0.0, 0.120, 1.39 * h_scale)
     HAND_R_POS = (-HAND_X, HAND_Y, HAND_Z)
     HAND_L_POS = (HAND_X, HAND_Y, HAND_Z)
+
+    waist_rx = 0.122 if is_female else 0.148
+    pelvis_rx = 0.168 if is_female else 0.172
+    chest_w = (0.176 if is_female else 0.214) if archetype == "SWORDSMAN" else (
+        (0.162 if is_female else 0.194) if archetype in ("ROGUE", "RANGER") else (0.170 if is_female else 0.200)
+    )
+    limb_s = 0.84 if is_female else 1.00
 
     # Root Empty
     bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0, 0, 0))
@@ -1745,427 +2201,580 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
     root.name = "PlayerRoot"
 
     # =========================================================================
-    # 1. BODY (Pelvis / Hips / Belt / Pouches / Tassets or Robe Skirt)
+    # 1. BODY (Pelvis / Multi-Belt / Pouches / Split Duster or Swallowtail or Robe)
     # =========================================================================
     body_parts = [
         add_loft(
             "Pelvis_Core",
             [
-                (0.80, 0.0, 0.005, 0.155, 0.105, 0.95),
-                (0.88, 0.0, 0.002, 0.182, 0.122, 1.02),
-                (0.96, 0.0, 0.000, 0.172, 0.118, 1.00),
-                (1.05, 0.0, 0.000, 0.156, 0.108, 1.00),
+                (0.80 * h_scale, 0.0, 0.004, pelvis_rx * 0.90, 0.098, 0.96),
+                (0.89 * h_scale, 0.0, 0.002, pelvis_rx, 0.114, 1.02),
+                (0.97 * h_scale, 0.0, 0.000, waist_rx * 1.08, 0.106, 1.00),
+                (1.05 * h_scale, 0.0, 0.000, waist_rx, 0.098, 1.00),
             ],
-            segs=14,
+            segs=8,
             mat=mat_tunic_dark,
         ),
         add_loft(
             "Waist_Belt",
             [
-                (0.95, 0.0, 0.0, 0.184, 0.128),
-                (0.99, 0.0, 0.0, 0.188, 0.132),
-                (1.03, 0.0, 0.0, 0.180, 0.126),
+                (0.95 * h_scale, 0.0, 0.0, waist_rx * 1.18, 0.118),
+                (1.00 * h_scale, 0.0, 0.0, waist_rx * 1.22, 0.122),
+                (1.04 * h_scale, 0.0, 0.0, waist_rx * 1.15, 0.116),
             ],
-            segs=14,
+            segs=8,
             mat=mat_leather,
         ),
-        add_box("Belt_Buckle_Frame", loc=(0.0, -0.132, 0.99), scale=(0.088, 0.028, 0.072), mat=mat_trim, bevel=0.006),
-        add_box("Belt_Buckle_Gem", loc=(0.0, -0.144, 0.99), scale=(0.038, 0.014, 0.038), mat=mat_glow, bevel=0.004),
-        add_box("Hip_Pouch_L", loc=(0.185, -0.02, 0.94), rot=(0, 0.14, 0.15), scale=(0.055, 0.075, 0.095), mat=mat_leather, bevel=0.008),
-        add_box("Hip_Pouch_Clasp_L", loc=(0.205, -0.03, 0.955), scale=(0.022, 0.024, 0.024), mat=mat_trim),
+        add_box("Belt_Buckle_Frame", loc=(0.0, -0.126, 0.995 * h_scale), scale=(0.082, 0.026, 0.068), mat=mat_trim),
+        add_box("Belt_Buckle_Inner", loc=(0.0, -0.136, 0.995 * h_scale), scale=(0.042, 0.014, 0.036), mat=mat_tunic_dark),
     ]
 
     if archetype == "SWORDSMAN":
-        # Armored hip tassets + front/back split war-skirt
-        for side_s in (-1, 1):
-            body_parts.append(
-                add_box(
-                    f"Hip_Tasset_{'L' if side_s > 0 else 'R'}",
-                    loc=(side_s * 0.185, -0.01, 0.82),
-                    rot=(0.06, -side_s * 0.18, 0),
-                    scale=(0.055, 0.165, 0.24),
-                    mat=mat_armor,
-                    bevel=0.008,
-                )
-            )
-            body_parts.append(
-                add_box(
-                    f"Hip_Tasset_Trim_{'L' if side_s > 0 else 'R'}",
-                    loc=(side_s * 0.205, -0.01, 0.72),
-                    rot=(0.06, -side_s * 0.18, 0),
-                    scale=(0.024, 0.172, 0.032),
-                    mat=mat_trim,
-                )
-            )
-        body_parts.append(
-            add_box("Front_Tabard_Lower", loc=(0, -0.125, 0.78), rot=(-0.10, 0, 0), scale=(0.14, 0.024, 0.34), mat=mat_tunic, bevel=0.005)
-        )
-        body_parts.append(
-            add_box("Front_Tabard_Border", loc=(0, -0.136, 0.63), rot=(-0.10, 0, 0), scale=(0.146, 0.016, 0.036), mat=mat_trim)
-        )
+        # Ref #4: Dual utility belt + hip pouches + long split brown leather coat-tails/duster
+        body_parts.extend([
+            add_loft(
+                "Lower_Belt_Strap",
+                [
+                    (0.89 * h_scale, 0.0, 0.0, pelvis_rx * 1.06, 0.118),
+                    (0.93 * h_scale, 0.0, 0.0, pelvis_rx * 1.08, 0.120),
+                ],
+                segs=8,
+                mat=mat_accent,
+            ),
+            add_box("Hip_Pouch_L", loc=(pelvis_rx * 1.02, -0.04, 0.93 * h_scale), rot=(0, 0.12, 0.18), scale=(0.064, 0.088, 0.11), mat=mat_leather),
+            add_box("Hip_Pouch_Flap_L", loc=(pelvis_rx * 1.05, -0.05, 0.965 * h_scale), scale=(0.068, 0.092, 0.036), mat=mat_accent),
+            add_box("Hip_Pouch_R", loc=(-pelvis_rx * 1.02, -0.02, 0.92 * h_scale), rot=(0, -0.12, -0.15), scale=(0.056, 0.078, 0.096), mat=mat_leather),
+            # Front split brown leather duster flaps (iconic Ref #4 silhouette)
+            add_box("Duster_Front_L", loc=(0.095, -0.118, 0.67 * h_scale), rot=(-0.07, 0.0, -0.12), scale=(0.115, 0.026, 0.54 * h_scale), mat=mat_leather),
+            add_box("Duster_Front_R", loc=(-0.095, -0.118, 0.67 * h_scale), rot=(-0.07, 0.0, 0.12), scale=(0.115, 0.026, 0.54 * h_scale), mat=mat_leather),
+            # Side & back long slate-grey coat skirt
+            add_loft(
+                "Coat_Back_Skirt",
+                [
+                    (0.42 * h_scale, 0.0, 0.055, pelvis_rx * 1.32, 0.145, 0.35),
+                    (0.68 * h_scale, 0.0, 0.030, pelvis_rx * 1.18, 0.132, 0.55),
+                    (0.94 * h_scale, 0.0, 0.006, pelvis_rx * 1.04, 0.118, 0.85),
+                ],
+                segs=8,
+                mat=mat_tunic,
+                cap_bottom=False,
+            ),
+        ])
     elif archetype == "ROGUE":
-        # Sleek twin side coattails + throwing knife bandolier on hip
-        for side_s in (-1, 1):
-            body_parts.append(
-                add_box(
-                    f"Rogue_Hip_Flap_{'L' if side_s > 0 else 'R'}",
-                    loc=(side_s * 0.165, 0.03, 0.80),
-                    rot=(0.12, -side_s * 0.16, 0),
-                    scale=(0.045, 0.14, 0.26),
-                    mat=mat_cloak,
-                    bevel=0.006,
-                )
-            )
-        body_parts.append(add_box("Knife_Sheath_R", loc=(-0.18, 0.05, 0.90), rot=(0.45, 0.2, 0), scale=(0.04, 0.04, 0.16), mat=mat_leather, bevel=0.005))
-        body_parts.append(add_box("Knife_Hilt_R", loc=(-0.18, 0.01, 0.98), rot=(0.45, 0.2, 0), scale=(0.028, 0.028, 0.055), mat=mat_trim))
+        # Ref #1: Split ragged cloth tassets (cream/tan panels) + leather pouches + hip dagger scabbard
+        body_parts.extend([
+            add_box("Rogue_Pouch_L", loc=(pelvis_rx * 1.06, -0.05, 0.94 * h_scale), rot=(0.08, 0.16, 0.25), scale=(0.072, 0.092, 0.105), mat=mat_leather),
+            add_box("Rogue_Pouch_Back", loc=(-0.08, 0.135, 0.88 * h_scale), rot=(0.14, 0, 0), scale=(0.135, 0.062, 0.115), mat=mat_leather),
+            add_box("Rogue_Hip_Scabbard", loc=(pelvis_rx * 1.05, 0.02, 0.78 * h_scale), rot=(0.48, 0.18, 0), scale=(0.036, 0.048, 0.36), mat=mat_tunic_dark),
+            add_box("Rogue_Scabbard_Hilt", loc=(pelvis_rx * 1.08, -0.08, 0.93 * h_scale), rot=(0.48, 0.18, 0), scale=(0.028, 0.072, 0.09), mat=mat_trim),
+        ])
+        # Ragged multi-panel cloth tassets (front, sides, back)
+        for idx_p, (px, py, pz, rx, ry, rz, pw, ph, pmat) in enumerate([
+            (0.068, -0.122, 0.76 * h_scale, -0.09, 0.0, -0.08, 0.078, 0.34 * h_scale, mat_fur),
+            (-0.068, -0.122, 0.75 * h_scale, -0.09, 0.0, 0.08, 0.078, 0.36 * h_scale, mat_fur),
+            (0.0, -0.128, 0.79 * h_scale, -0.10, 0.0, 0.0, 0.062, 0.28 * h_scale, mat_cloak),
+            (pelvis_rx * 0.98, 0.02, 0.76 * h_scale, 0.05, -0.16, 0.0, 0.042, 0.34 * h_scale, mat_cloak),
+            (-pelvis_rx * 0.98, 0.02, 0.76 * h_scale, 0.05, 0.16, 0.0, 0.042, 0.34 * h_scale, mat_cloak),
+            (0.0, 0.118, 0.77 * h_scale, 0.14, 0.0, 0.0, 0.24, 0.32 * h_scale, mat_leather),
+        ]):
+            body_parts.append(add_box(f"Rogue_Tasset_{idx_p}", loc=(px, py, pz), rot=(rx, ry, rz), scale=(pw, 0.024, ph), mat=pmat))
+    elif archetype == "RANGER":
+        # Ref #2: Dual leather waist belts + hip pouch + split brown swallowtail panels + green chevron back tail
+        body_parts.extend([
+            add_loft(
+                "Ranger_Second_Belt",
+                [
+                    (0.90 * h_scale, 0.0, 0.0, pelvis_rx * 1.05, 0.116),
+                    (0.94 * h_scale, 0.0, 0.0, pelvis_rx * 1.06, 0.118),
+                ],
+                segs=8,
+                mat=mat_tunic_dark,
+            ),
+            add_box("Ranger_Hip_Pouch", loc=(pelvis_rx * 1.05, -0.02, 0.89 * h_scale), rot=(0.06, 0.18, 0.12), scale=(0.062, 0.082, 0.095), mat=mat_leather),
+            # Front/side flared leather tunic panels
+            add_box("Ranger_Skirt_FL", loc=(0.105, -0.108, 0.73 * h_scale), rot=(-0.10, -0.12, -0.22), scale=(0.125, 0.024, 0.38 * h_scale), mat=mat_tunic),
+            add_box("Ranger_Skirt_FR", loc=(-0.105, -0.108, 0.73 * h_scale), rot=(-0.10, 0.12, 0.22), scale=(0.125, 0.024, 0.38 * h_scale), mat=mat_tunic),
+            # Pointed green swallowtail coat behind hips (Ref #2 back view!)
+            add_cone("Ranger_Back_Tail_Main", 4, 0.24, 0.025, 0.62 * h_scale, loc=(0.0, 0.115, 0.64 * h_scale), rot=(math.pi + 0.16, 0, math.pi / 4), scale=(1.15, 0.28, 1.0), mat=mat_cloak),
+            add_cone("Ranger_Back_Tail_Shade", 4, 0.16, 0.020, 0.48 * h_scale, loc=(0.0, 0.128, 0.68 * h_scale), rot=(math.pi + 0.16, 0, math.pi / 4), scale=(1.05, 0.24, 1.0), mat=mat_accent),
+        ])
     else:  # MAGE
-        # Layered flowing arcane robe lower skirt + ornate front stole
+        # Ref #3: Full-length faceted navy robe skirt + ivory side panels + ornate gold diamond central tabard
         body_parts.extend([
             add_loft(
                 "Mage_Robe_Lower",
                 [
-                    (0.28, 0.0, 0.015, 0.30, 0.23, 0.92),
-                    (0.55, 0.0, 0.008, 0.24, 0.18, 0.96),
-                    (0.80, 0.0, 0.002, 0.20, 0.14, 1.00),
-                    (0.96, 0.0, 0.000, 0.18, 0.128, 1.00),
+                    (0.18 * h_scale, 0.0, 0.012, 0.31, 0.23, 0.94),
+                    (0.48 * h_scale, 0.0, 0.008, 0.25, 0.18, 0.96),
+                    (0.76 * h_scale, 0.0, 0.004, 0.20, 0.14, 1.00),
+                    (0.96 * h_scale, 0.0, 0.000, waist_rx * 1.18, 0.120, 1.00),
                 ],
-                segs=16,
+                segs=8,
                 mat=mat_tunic,
                 cap_bottom=False,
             ),
+            # Ivory side trim strips down the front of the robe
+            add_box("Mage_Robe_Panel_L", loc=(0.115, -0.145, 0.56 * h_scale), rot=(-0.14, 0, -0.06), scale=(0.075, 0.024, 0.72 * h_scale), mat=mat_armor),
+            add_box("Mage_Robe_Panel_R", loc=(-0.115, -0.145, 0.56 * h_scale), rot=(-0.14, 0, 0.06), scale=(0.075, 0.024, 0.72 * h_scale), mat=mat_armor),
+            # Ornate golden central tabard with diamond lattice emblem (Ref #3)
+            add_box("Mage_Gold_Tabard", loc=(0.0, -0.156, 0.56 * h_scale), rot=(-0.14, 0, 0), scale=(0.115, 0.026, 0.74 * h_scale), mat=mat_trim),
+            add_box("Mage_Tabard_Diamond1", loc=(0.0, -0.172, 0.42 * h_scale), rot=(-0.14, math.pi / 4, 0), scale=(0.055, 0.016, 0.055), mat=mat_tunic_dark),
+            add_box("Mage_Tabard_Diamond2", loc=(0.0, -0.168, 0.52 * h_scale), rot=(-0.14, math.pi / 4, 0), scale=(0.048, 0.016, 0.048), mat=mat_glow),
             add_loft(
-                "Mage_Robe_Hem_Trim",
+                "Mage_Robe_Hem_Gold",
                 [
-                    (0.26, 0.0, 0.016, 0.312, 0.238, 0.92),
-                    (0.32, 0.0, 0.014, 0.296, 0.226, 0.92),
+                    (0.16 * h_scale, 0.0, 0.012, 0.322, 0.238, 0.94),
+                    (0.22 * h_scale, 0.0, 0.011, 0.308, 0.228, 0.94),
                 ],
-                segs=16,
+                segs=8,
                 mat=mat_trim,
                 cap_bottom=False,
                 cap_top=False,
             ),
-            add_box("Mage_Front_Stole", loc=(0.0, -0.148, 0.68), rot=(-0.12, 0, 0), scale=(0.145, 0.022, 0.62), mat=mat_cloak, bevel=0.004),
-            add_box("Mage_Stole_Sigil", loc=(0.0, -0.162, 0.62), rot=(-0.12, 0, 0), scale=(0.065, 0.014, 0.18), mat=mat_glow),
         ])
 
     body_obj = merge_with_pivot(body_parts, "Body", (0.0, 0.0, HIP_Z))
 
     # =========================================================================
-    # 2. CHEST (Sculpted Upper Torso / Ribcage / Armor / Collar / Back Ornament)
+    # 2. CHEST (Heroic Faceted Torso / Fur Collar / Brigandine / Corset / Robe Mantle)
     # =========================================================================
-    chest_w = 0.215 if archetype == "SWORDSMAN" else (0.192 if archetype == "ROGUE" else 0.198)
+    chest_front_scale = 1.24 if is_female else 1.12
     chest_parts = [
         add_loft(
             "Torso_Upper",
             [
-                (1.02, 0.0, 0.000, 0.150, 0.105, 1.00),
-                (1.14, 0.0, -0.004, chest_w * 0.86, 0.122, 1.08),
-                (1.28, 0.0, -0.008, chest_w, 0.132, 1.14),  # sculpted pectoral/ribcage fullness
-                (1.39, 0.0, -0.002, chest_w * 0.92, 0.112, 1.04),  # clavicle ridge
-                (1.45, 0.0, 0.004, 0.095, 0.082, 0.98),  # trapezius into neck
+                (1.03 * h_scale, 0.0, 0.000, waist_rx, 0.098, 1.00),
+                (1.16 * h_scale, 0.0, -0.004, chest_w * 0.88, 0.118, chest_front_scale * 0.95),
+                (1.29 * h_scale, 0.0, -0.008, chest_w, 0.128, chest_front_scale),
+                (1.40 * h_scale, 0.0, -0.002, chest_w * 0.90, 0.106, 1.02),
+                (1.46 * h_scale, 0.0, 0.004, 0.088, 0.076, 0.98),
             ],
-            segs=14,
+            segs=8,
             mat=mat_tunic,
         ),
-        add_torus("Neck_Collar_Trim", 0.098, 0.022, loc=(0.0, 0.0, 1.43), mat=mat_trim if archetype != "ROGUE" else mat_cloak),
     ]
 
     if archetype == "SWORDSMAN":
+        # Ref #4: Thick sculpted faceted fur mantle/collar + diagonal leather chest strap + metallic clasps
         chest_parts.extend([
-            # Layered sculpted breastplate + pectoral bevel + shoulder baldric
+            add_box("Swordsman_Cross_Strap", loc=(0.0, -0.128, 1.22 * h_scale), rot=(0.05, 0.68, 0), scale=(0.40, 0.028, 0.048), mat=mat_leather),
+            add_box("Swordsman_Strap_Buckle", loc=(-0.04, -0.142, 1.24 * h_scale), rot=(0.05, 0.68, 0), scale=(0.058, 0.022, 0.058), mat=mat_trim),
+            add_box("Swordsman_VNeck", loc=(0.0, -0.118, 1.35 * h_scale), rot=(0.12, 0, 0), scale=(0.11, 0.028, 0.12), mat=mat_tunic_dark),
+            # Thick angular low-poly fur collar around shoulders (Ref #4 center model!)
             add_loft(
-                "Cuirass_Plate",
+                "Fur_Collar_Main",
                 [
-                    (1.06, 0.0, -0.006, 0.166, 0.118, 1.08),
-                    (1.20, 0.0, -0.014, 0.205, 0.134, 1.16),
-                    (1.33, 0.0, -0.012, 0.218, 0.138, 1.16),
-                    (1.40, 0.0, -0.004, 0.165, 0.115, 1.02),
+                    (1.26 * h_scale, 0.0, 0.008, chest_w * 1.18, 0.158, 0.85),
+                    (1.36 * h_scale, 0.0, 0.012, chest_w * 1.32, 0.175, 0.92),
+                    (1.46 * h_scale, 0.0, 0.018, chest_w * 1.08, 0.145, 0.78),
                 ],
-                segs=14,
-                mat=mat_armor,
+                segs=8,
+                mat=mat_fur if variant == "DEFAULT" else mat_armor,
             ),
-            add_box("Chest_Crest_Frame", loc=(0.0, -0.158, 1.27), rot=(0.08, 0, 0), scale=(0.115, 0.028, 0.145), mat=mat_trim, bevel=0.006),
-            add_box("Chest_Crest_Core", loc=(0.0, -0.172, 1.27), rot=(0.08, 0, 0), scale=(0.056, 0.018, 0.086), mat=mat_glow if variant == "OBSIDIAN" else mat_cloak),
-            add_box("Baldric_Strap", loc=(0.0, -0.138, 1.22), rot=(0.04, 0.66, 0), scale=(0.44, 0.028, 0.052), mat=mat_leather, bevel=0.005),
-            add_box("Back_Scabbard_Mount", loc=(0.0, 0.135, 1.24), scale=(0.16, 0.04, 0.16), mat=mat_leather, bevel=0.008),
+            add_box("Fur_Lapel_L", loc=(0.12, -0.112, 1.32 * h_scale), rot=(0.16, 0.25, -0.35), scale=(0.11, 0.075, 0.18), mat=mat_fur if variant == "DEFAULT" else mat_armor),
+            add_box("Fur_Lapel_R", loc=(-0.12, -0.112, 1.32 * h_scale), rot=(0.16, -0.25, 0.35), scale=(0.11, 0.075, 0.18), mat=mat_fur if variant == "DEFAULT" else mat_armor),
         ])
         if variant == "OBSIDIAN":
-            # Volcanic jagged back blades & glowing chest ribs
             for side_s in (-1, 1):
                 chest_parts.extend([
-                    add_cone(f"Obsidian_Fin_{side_s}", 6, 0.052, 0.006, 0.34, loc=(side_s * 0.14, 0.15, 1.46), rot=(0.38, side_s * 0.38, 0), mat=mat_armor),
-                    add_cone(f"Obsidian_Core_{side_s}", 6, 0.026, 0.004, 0.24, loc=(side_s * 0.14, 0.16, 1.45), rot=(0.38, side_s * 0.38, 0), mat=mat_glow),
+                    add_cone(f"Obsidian_Fin_{side_s}", 5, 0.052, 0.006, 0.34, loc=(side_s * 0.14, 0.15, 1.46 * h_scale), rot=(0.38, side_s * 0.38, 0), mat=mat_armor),
+                    add_cone(f"Obsidian_Core_{side_s}", 5, 0.024, 0.004, 0.22, loc=(side_s * 0.14, 0.16, 1.45 * h_scale), rot=(0.38, side_s * 0.38, 0), mat=mat_glow),
                 ])
     elif archetype == "ROGUE":
+        # Ref #1: Thick angular draped cowl scarf + diagonal chest belt with metallic buckle
         chest_parts.extend([
-            add_box("Leather_Harness_L", loc=(0.085, -0.125, 1.24), rot=(0.04, 0.28, 0), scale=(0.052, 0.026, 0.34), mat=mat_leather, bevel=0.004),
-            add_box("Leather_Harness_R", loc=(-0.085, -0.125, 1.24), rot=(0.04, -0.28, 0), scale=(0.052, 0.026, 0.34), mat=mat_leather, bevel=0.004),
-            add_box("Chest_Brooch", loc=(0.0, -0.138, 1.32), scale=(0.068, 0.026, 0.052), mat=mat_trim, bevel=0.005),
-            add_torus("Scarf_Wrap_Lower", 0.145, 0.038, loc=(0.0, 0.005, 1.41), scale=(1.05, 0.92, 1.0), mat=mat_cloak),
-            add_torus("Scarf_Wrap_Upper", 0.125, 0.032, loc=(0.0, 0.002, 1.45), scale=(1.02, 0.90, 1.0), mat=mat_cloak),
+            add_loft(
+                "Rogue_Scarf_Drape",
+                [
+                    (1.26 * h_scale, 0.0, -0.015, chest_w * 0.92, 0.135, 1.18),
+                    (1.36 * h_scale, 0.0, 0.000, chest_w * 1.12, 0.148, 1.08),
+                    (1.44 * h_scale, 0.0, 0.008, 0.142, 0.132, 1.02),
+                ],
+                segs=8,
+                mat=mat_cloak,
+            ),
+            add_box("Rogue_Cross_Belt", loc=(0.0, -0.128, 1.19 * h_scale), rot=(0.04, -0.58, 0), scale=(0.38, 0.028, 0.046), mat=mat_leather),
+            add_box("Rogue_Belt_Clasp", loc=(0.05, -0.140, 1.24 * h_scale), rot=(0.04, -0.58, 0), scale=(0.052, 0.022, 0.052), mat=mat_trim),
         ])
         if variant == "BLOODMOON":
-            chest_parts.append(add_box("Bloodmoon_Talisman", loc=(0.0, -0.145, 1.20), scale=(0.055, 0.018, 0.14), mat=mat_glow, bevel=0.004))
+            chest_parts.append(add_box("Bloodmoon_Talisman", loc=(0.0, -0.142, 1.18 * h_scale), scale=(0.052, 0.018, 0.13), mat=mat_glow))
+    elif archetype == "RANGER":
+        # Ref #2: Layered forest-green shoulder capelet + diamond laced chest + diagonal quiver full of arrows!
+        chest_parts.extend([
+            add_loft(
+                "Ranger_Capelet",
+                [
+                    (1.30 * h_scale, 0.0, 0.004, chest_w * 1.16, 0.142, 0.92),
+                    (1.39 * h_scale, 0.0, 0.006, chest_w * 1.20, 0.140, 0.96),
+                    (1.45 * h_scale, 0.0, 0.008, 0.132, 0.118, 0.98),
+                ],
+                segs=8,
+                mat=mat_cloak,
+            ),
+            # Cream diamond lacing down chest corset (Ref #2 front!)
+            add_box("Ranger_Corset_Diamond1", loc=(0.0, -0.135, 1.29 * h_scale), rot=(0.08, math.pi / 4, 0), scale=(0.042, 0.016, 0.042), mat=mat_fur),
+            add_box("Ranger_Corset_Diamond2", loc=(0.0, -0.132, 1.22 * h_scale), rot=(0.08, math.pi / 4, 0), scale=(0.036, 0.016, 0.036), mat=mat_fur),
+            add_box("Ranger_Brooch", loc=(0.0, -0.138, 1.36 * h_scale), scale=(0.055, 0.022, 0.048), mat=mat_trim),
+            # Iconic diagonal leather quiver across back (Ref #2 back & side views!)
+            add_cyl("Back_Quiver_Tube", 6, 0.068, 0.56, loc=(-0.05, 0.165, 1.24 * h_scale), rot=(0.15, 0.56, 0), mat=mat_leather),
+            add_box("Back_Quiver_Band", loc=(-0.05, 0.168, 1.24 * h_scale), rot=(0.15, 0.56, 0), scale=(0.15, 0.15, 0.045), mat=mat_tunic_dark),
+            add_torus("Quiver_Rim", 0.072, 0.014, loc=(-0.18, 0.135, 1.46 * h_scale), rot=(0.15, 0.56, 0), mat=mat_trim),
+        ])
+        for a_i, (ax, ay) in enumerate(((-0.22, 0.14), (-0.18, 0.16), (-0.15, 0.12), (-0.20, 0.11))):
+            chest_parts.append(add_cyl(f"Quiver_Arrow_{a_i}", 5, 0.011, 0.22, loc=(ax, ay, 1.54 * h_scale), rot=(0.15, 0.56, 0), mat=mat_glow if variant == "STARLIGHT" else mat_fur))
     else:  # MAGE
+        # Ref #3: Gold-trimmed layered shoulder mantle + high collar + front lapel
         chest_parts.extend([
             add_loft(
                 "Mage_Mantle_Shoulders",
                 [
-                    (1.26, 0.0, 0.0, 0.228, 0.148, 1.05),
-                    (1.36, 0.0, 0.0, 0.242, 0.146, 1.04),
-                    (1.42, 0.0, 0.006, 0.165, 0.118, 0.98),
+                    (1.25 * h_scale, 0.0, 0.0, chest_w * 1.18, 0.146, 1.04),
+                    (1.36 * h_scale, 0.0, 0.0, chest_w * 1.24, 0.144, 1.04),
+                    (1.43 * h_scale, 0.0, 0.006, 0.152, 0.116, 0.98),
                 ],
-                segs=14,
+                segs=8,
                 mat=mat_cloak,
             ),
-            add_box("Mage_Chest_Medallion", loc=(0.0, -0.146, 1.32), scale=(0.082, 0.026, 0.082), mat=mat_trim, bevel=0.006),
-            add_sphere("Mage_Chest_Gem", 1, 0.026, loc=(0.0, -0.160, 1.32), mat=mat_glow),
-            add_cone("Mage_High_Collar", 12, 0.145, 0.205, 0.16, loc=(0.0, 0.065, 1.47), rot=(0.24, 0, 0), scale=(1.05, 0.62, 1.0), mat=mat_cloak),
+            add_loft(
+                "Mage_Mantle_Gold_Trim",
+                [
+                    (1.23 * h_scale, 0.0, 0.0, chest_w * 1.21, 0.150, 1.04),
+                    (1.27 * h_scale, 0.0, 0.0, chest_w * 1.19, 0.148, 1.04),
+                ],
+                segs=8,
+                mat=mat_trim,
+            ),
+            add_box("Mage_Chest_Tabard_Top", loc=(0.0, -0.134, 1.18 * h_scale), scale=(0.095, 0.024, 0.28 * h_scale), mat=mat_trim),
+            add_box("Mage_Chest_Medallion", loc=(0.0, -0.142, 1.32 * h_scale), scale=(0.072, 0.024, 0.072), mat=mat_trim),
+            add_sphere("Mage_Chest_Gem", 1, 0.024, loc=(0.0, -0.154, 1.32 * h_scale), mat=mat_glow),
         ])
         if variant == "ASHFALL":
             chest_parts.extend([
-                add_torus("Archmage_Halo", 0.30, 0.020, loc=(0.0, 0.20, 1.62), rot=(math.pi / 2, 0, 0), mat=mat_glow),
-                add_torus("Archmage_Halo_Inner", 0.22, 0.012, loc=(0.0, 0.20, 1.62), rot=(math.pi / 2, 0, 0), mat=mat_trim),
-            ])
-        else:
-            chest_parts.extend([
-                add_sphere("Astral_Back_Orb", 2, 0.072, loc=(0.0, 0.22, 1.56), mat=mat_glow),
-                add_torus("Astral_Orb_Ring", 0.115, 0.011, loc=(0.0, 0.22, 1.56), rot=(0.65, 0.45, 0), mat=mat_trim),
+                add_torus("Archmage_Halo", 0.30, 0.020, loc=(0.0, 0.20, 1.62 * h_scale), rot=(math.pi / 2, 0, 0), mat=mat_glow, maj_seg=8, min_seg=4),
+                add_torus("Archmage_Halo_Inner", 0.22, 0.012, loc=(0.0, 0.20, 1.62 * h_scale), rot=(math.pi / 2, 0, 0), mat=mat_trim, maj_seg=8, min_seg=4),
             ])
 
     chest_obj = merge_with_pivot(chest_parts, "Chest", (0.0, 0.0, CHEST_Z))
 
     # =========================================================================
-    # 3. HEAD (Neck + Sculpted Cranium/Jaw/Nose/Eyes/Brows/Ears/Mouth + Headgear)
+    # 3. HEAD (Chiseled Angular Low-Poly Face + Gender Hair/Beard + Iconic Headgear)
     # =========================================================================
+    jaw_w = 0.072 if is_female else 0.084
+    cheek_w = 0.094 if is_female else 0.104
     head_parts = [
-        # Anatomical neck
         add_loft(
             "Neck_Column",
             [
-                (1.42, 0.0, 0.005, 0.066, 0.062),
-                (1.48, 0.0, 0.002, 0.056, 0.056),
-                (1.53, 0.0, 0.000, 0.058, 0.060),
+                (1.42 * h_scale, 0.0, 0.005, 0.056 if is_female else 0.066, 0.056 if is_female else 0.062),
+                (1.49 * h_scale, 0.0, 0.002, 0.048 if is_female else 0.056, 0.048 if is_female else 0.056),
+                (1.54 * h_scale, 0.0, 0.000, 0.050 if is_female else 0.058, 0.052 if is_female else 0.060),
             ],
-            segs=10,
+            segs=6,
             mat=mat_skin_shade,
         ),
-        # Sculpted human head (chin -> jaw -> cheeks -> brow -> cranium)
         add_loft(
             "Head_Sculpt",
             [
-                (1.505, 0.0, -0.022, 0.044, 0.052, 1.18),  # chin
-                (1.545, 0.0, -0.010, 0.084, 0.095, 1.12),  # jawline / mouth
-                (1.595, 0.0, -0.004, 0.104, 0.116, 1.06),  # cheekbones / nose
-                (1.645, 0.0,  0.000, 0.108, 0.122, 1.04),  # brow / temples
-                (1.705, 0.0,  0.008, 0.106, 0.120, 0.98),  # upper cranium
-                (1.755, 0.0,  0.012, 0.072, 0.084, 0.96),  # crown
+                (1.515 * h_scale, 0.0, -0.022, 0.036 if is_female else 0.044, 0.048, 1.18),  # angular chin
+                (1.555 * h_scale, 0.0, -0.010, jaw_w, 0.092, 1.12),                          # jaw
+                (1.605 * h_scale, 0.0, -0.004, cheek_w, 0.112, 1.06),                        # cheekbones
+                (1.655 * h_scale, 0.0,  0.000, cheek_w * 1.04, 0.118, 1.04),                 # brow
+                (1.715 * h_scale, 0.0,  0.008, cheek_w * 1.00, 0.116, 0.98),                 # upper cranium
+                (1.765 * h_scale, 0.0,  0.012, 0.068, 0.080, 0.96),                          # crown
             ],
-            segs=14,
+            segs=8,
             mat=mat_skin,
         ),
-        # Sculpted nose bridge & tip
-        add_cone("Nose_Bridge", 6, 0.018, 0.009, 0.048, loc=(0.0, -0.118, 1.598), rot=(0.24, 0, 0), scale=(0.82, 1.0, 1.0), mat=mat_skin_shade),
-        # Subtle mouth/lips line
-        add_box("Mouth_Line", loc=(0.0, -0.102, 1.548), scale=(0.046, 0.012, 0.010), mat=mat_skin_shade, bevel=0.003),
-        # Sculpted Ears
-        add_sphere("Ear_L", 1, 0.026, loc=(0.104, 0.006, 1.608), scale=(0.48, 0.78, 1.25), mat=mat_skin_shade),
-        add_sphere("Ear_R", 1, 0.026, loc=(-0.104, 0.006, 1.608), scale=(0.48, 0.78, 1.25), mat=mat_skin_shade),
+        add_cone("Nose_Bridge", 4, 0.016, 0.007, 0.046, loc=(0.0, -0.114, 1.605 * h_scale), rot=(0.24, 0, 0), scale=(0.75, 1.0, 1.0), mat=mat_skin_shade),
+        add_box("Mouth_Line", loc=(0.0, -0.098, 1.556 * h_scale), scale=(0.040 if is_female else 0.046, 0.012, 0.009), mat=mat_skin_shade),
     ]
 
-    # Detailed Eyes (Sclera + Iris + Pupil + Eyebrows) unless covered by full Obsidian visor
+    # Pointed Elf Ears for Ranger (Ref #2), sculpted human ears for others
+    if archetype == "RANGER":
+        head_parts.extend([
+            add_cone("Elf_Ear_L", 4, 0.022, 0.004, 0.11, loc=(cheek_w + 0.038, 0.002, 1.622 * h_scale), rot=(-0.18, 1.25, 0.15), mat=mat_skin),
+            add_cone("Elf_Ear_R", 4, 0.022, 0.004, 0.11, loc=(-(cheek_w + 0.038), 0.002, 1.622 * h_scale), rot=(-0.18, -1.25, -0.15), mat=mat_skin),
+        ])
+    else:
+        head_parts.extend([
+            add_box("Ear_L", loc=(cheek_w + 0.004, 0.006, 1.615 * h_scale), scale=(0.022, 0.036, 0.056), mat=mat_skin_shade),
+            add_box("Ear_R", loc=(-(cheek_w + 0.004), 0.006, 1.615 * h_scale), scale=(0.022, 0.036, 0.056), mat=mat_skin_shade),
+        ])
+
+    # Crisp stylized dark eyes & brows (unless full Obsidian visor or shadowed Mage brim)
     if not (archetype == "SWORDSMAN" and variant == "OBSIDIAN"):
         for side_s, tag in ((1, "L"), (-1, "R")):
-            ex = side_s * 0.042
+            ex = side_s * (0.038 if is_female else 0.042)
             head_parts.extend([
-                add_sphere(f"Eye_Sclera_{tag}", 1, 0.020, loc=(ex, -0.106, 1.622), scale=(1.12, 0.68, 0.78), mat=mat_sclera),
-                add_sphere(f"Eye_Iris_{tag}", 1, 0.013, loc=(ex, -0.116, 1.622), scale=(0.95, 0.55, 0.95), mat=mat_iris),
-                add_sphere(f"Eye_Pupil_{tag}", 1, 0.007, loc=(ex, -0.121, 1.622), scale=(0.9, 0.45, 0.9), mat=mat_dark),
-                add_box(f"Eyebrow_{tag}", loc=(ex, -0.114, 1.644), rot=(0, -side_s * 0.14, 0), scale=(0.044, 0.016, 0.011), mat=mat_hair, bevel=0.002),
+                add_box(f"Eye_Socket_{tag}", loc=(ex, -0.104, 1.630 * h_scale), scale=(0.036, 0.018, 0.020), mat=mat_dark),
+                add_box(f"Eye_Iris_{tag}", loc=(ex, -0.112, 1.630 * h_scale), scale=(0.018, 0.010, 0.016), mat=mat_iris),
+                add_box(f"Eyebrow_{tag}", loc=(ex, -0.112, 1.652 * h_scale), rot=(0, -side_s * 0.16, 0), scale=(0.044, 0.016, 0.011), mat=mat_hair),
             ])
 
-    # Archetype & Skin-Specific Hair / Helm / Hood / Hat
+    # Archetype + Gender Specific Hair, Beard & Headgear
     if archetype == "SWORDSMAN":
         if variant == "OBSIDIAN":
             head_parts.extend([
                 add_loft(
                     "Obsidian_Greathelm",
                     [
-                        (1.50, 0.0, -0.010, 0.112, 0.126, 1.10),
-                        (1.58, 0.0, -0.006, 0.128, 0.140, 1.12),
-                        (1.67, 0.0,  0.002, 0.132, 0.145, 1.08),
-                        (1.76, 0.0,  0.010, 0.105, 0.120, 1.00),
-                        (1.80, 0.0,  0.014, 0.045, 0.055, 1.00),
+                        (1.51 * h_scale, 0.0, -0.010, 0.108, 0.122, 1.10),
+                        (1.59 * h_scale, 0.0, -0.006, 0.124, 0.136, 1.12),
+                        (1.68 * h_scale, 0.0,  0.002, 0.128, 0.142, 1.08),
+                        (1.77 * h_scale, 0.0,  0.010, 0.100, 0.116, 1.00),
+                        (1.81 * h_scale, 0.0,  0.014, 0.042, 0.052, 1.00),
                     ],
-                    segs=14,
+                    segs=8,
                     mat=mat_armor,
                 ),
-                add_box("Helm_Crest_Ridge", loc=(0.0, 0.01, 1.78), scale=(0.032, 0.22, 0.068), mat=mat_trim, bevel=0.006),
-                add_box("Helm_Visor_Slit", loc=(0.0, -0.138, 1.622), scale=(0.145, 0.032, 0.026), mat=mat_glow, bevel=0.004),
-                add_box("Helm_Cheek_Guard_L", loc=(0.092, -0.088, 1.56), rot=(0, 0, -0.35), scale=(0.045, 0.095, 0.11), mat=mat_armor, bevel=0.006),
-                add_box("Helm_Cheek_Guard_R", loc=(-0.092, -0.088, 1.56), rot=(0, 0, 0.35), scale=(0.045, 0.095, 0.11), mat=mat_armor, bevel=0.006),
-                add_cone("Helm_Horn_L", 8, 0.032, 0.006, 0.24, loc=(0.135, -0.01, 1.76), rot=(-0.20, 0.62, 0), mat=mat_trim),
-                add_cone("Helm_Horn_R", 8, 0.032, 0.006, 0.24, loc=(-0.135, -0.01, 1.76), rot=(-0.20, -0.62, 0), mat=mat_trim),
+                add_box("Helm_Crest_Ridge", loc=(0.0, 0.01, 1.79 * h_scale), scale=(0.030, 0.22, 0.064), mat=mat_trim),
+                add_box("Helm_Visor_Slit", loc=(0.0, -0.134, 1.630 * h_scale), scale=(0.142, 0.030, 0.024), mat=mat_glow),
+                add_cone("Helm_Horn_L", 5, 0.030, 0.005, 0.24, loc=(0.13, -0.01, 1.77 * h_scale), rot=(-0.20, 0.62, 0), mat=mat_trim),
+                add_cone("Helm_Horn_R", 5, 0.030, 0.005, 0.24, loc=(-0.13, -0.01, 1.77 * h_scale), rot=(-0.20, -0.62, 0), mat=mat_trim),
             ])
+            if is_female:
+                head_parts.append(add_cone("Obsidian_Helm_Plume", 5, 0.056, 0.012, 0.36, loc=(0.0, 0.15, 1.62 * h_scale), rot=(-0.38, 0, 0), mat=mat_glow))
         else:
-            # Layered Ranger Hair + Crimson Headband + Trailing Tails
-            head_parts.extend([
-                add_sphere("Hair_Base_Cap", 2, 0.124, loc=(0.0, 0.016, 1.675), scale=(1.02, 1.10, 0.94), mat=mat_hair),
-                add_cone("Hair_Bang_C", 6, 0.042, 0.008, 0.11, loc=(0.0, -0.102, 1.675), rot=(0.42, 0, 0), mat=mat_hair),
-                add_cone("Hair_Bang_L", 6, 0.038, 0.008, 0.12, loc=(0.068, -0.082, 1.662), rot=(0.35, -0.32, 0), mat=mat_hair),
-                add_cone("Hair_Bang_R", 6, 0.038, 0.008, 0.12, loc=(-0.068, -0.082, 1.662), rot=(0.35, 0.32, 0), mat=mat_hair),
-                add_cone("Hair_Back_Spikes", 8, 0.095, 0.032, 0.18, loc=(0.0, 0.095, 1.61), rot=(-0.42, 0, 0), scale=(1.15, 0.65, 1.0), mat=mat_hair),
-                add_torus("Ranger_Headband", 0.118, 0.018, loc=(0.0, 0.004, 1.672), scale=(1.02, 1.08, 1.0), mat=mat_cloak),
-                add_box("Headband_Tail_L", loc=(0.038, 0.145, 1.58), rot=(-0.28, 0.14, 0), scale=(0.028, 0.012, 0.22), mat=mat_cloak),
-                add_box("Headband_Tail_R", loc=(-0.032, 0.142, 1.56), rot=(-0.34, -0.12, 0), scale=(0.024, 0.012, 0.19), mat=mat_cloak),
-            ])
-    elif archetype == "ROGUE":
-        if variant == "BLOODMOON":
-            # Ornate Kitsune/Oni Half-Mask + Flowing Silver Hair
-            head_parts.extend([
-                add_sphere("Bloodmoon_Hair_Crown", 2, 0.126, loc=(0.0, 0.018, 1.678), scale=(1.02, 1.12, 0.96), mat=mat_hair),
-                add_cone("Bloodmoon_Ponytail", 8, 0.056, 0.012, 0.32, loc=(0.0, 0.145, 1.56), rot=(-0.35, 0, 0), mat=mat_hair),
-                add_box("Oni_HalfMask", loc=(0.0, -0.095, 1.555), scale=(0.165, 0.082, 0.092), mat=mat_armor, bevel=0.012),
-                add_box("Oni_Mask_Trim", loc=(0.0, -0.135, 1.562), scale=(0.145, 0.016, 0.022), mat=mat_trim),
-                add_cone("Kitsune_Ear_L", 6, 0.036, 0.005, 0.14, loc=(0.095, -0.03, 1.79), rot=(-0.12, 0.28, 0), mat=mat_trim),
-                add_cone("Kitsune_Ear_R", 6, 0.036, 0.005, 0.14, loc=(-0.095, -0.03, 1.79), rot=(-0.12, -0.28, 0), mat=mat_trim),
-                add_cone("Kitsune_Inner_L", 5, 0.020, 0.004, 0.10, loc=(0.095, -0.042, 1.78), rot=(-0.12, 0.28, 0), mat=mat_glow),
-                add_cone("Kitsune_Inner_R", 5, 0.020, 0.004, 0.10, loc=(-0.095, -0.042, 1.78), rot=(-0.12, -0.28, 0), mat=mat_glow),
-            ])
-        else:
-            # Contoured Assassin Hood + Lower Face Mask
+            # Ref #4: Swept-back angular blonde/sandy hair (Male) OR high battle-ponytail + side locks (Female)
             head_parts.extend([
                 add_loft(
-                    "Assassin_Hood",
+                    "Swordsman_Hair_Crown",
                     [
-                        (1.48, 0.0, 0.022, 0.136, 0.142, 0.72),
-                        (1.60, 0.0, 0.016, 0.148, 0.158, 0.86),
-                        (1.71, 0.0, 0.012, 0.140, 0.156, 0.98),
-                        (1.79, 0.0, 0.045, 0.072, 0.108, 1.00),
-                        (1.81, 0.0, 0.135, 0.018, 0.032, 1.00),
+                        (1.62 * h_scale, 0.0, 0.016, cheek_w * 1.12, 0.128, 0.85),
+                        (1.70 * h_scale, 0.0, 0.016, cheek_w * 1.18, 0.136, 0.96),
+                        (1.77 * h_scale, 0.0, 0.020, cheek_w * 0.96, 0.118, 0.98),
+                        (1.81 * h_scale, 0.0, 0.026, 0.048, 0.068, 1.00),
                     ],
-                    segs=14,
-                    mat=mat_cloak,
+                    segs=8,
+                    mat=mat_hair,
                 ),
-                add_box("Rogue_Face_Mask", loc=(0.0, -0.094, 1.552), scale=(0.156, 0.082, 0.088), mat=mat_leather, bevel=0.012),
-                add_box("Rogue_Mask_Trim", loc=(0.0, -0.132, 1.588), scale=(0.128, 0.016, 0.014), mat=mat_trim),
+                add_cone("Hair_Swept_L", 4, 0.044, 0.008, 0.14, loc=(0.078, -0.045, 1.69 * h_scale), rot=(-0.45, -0.35, 0.25), mat=mat_hair),
+                add_cone("Hair_Swept_R", 4, 0.044, 0.008, 0.14, loc=(-0.078, -0.045, 1.69 * h_scale), rot=(-0.45, 0.35, -0.25), mat=mat_hair),
+                add_cone("Hair_Back_Layer", 5, 0.095, 0.032, 0.20, loc=(0.0, 0.095, 1.60 * h_scale), rot=(-0.32, 0, 0), scale=(1.12, 0.62, 1.0), mat=mat_hair),
+            ])
+            if is_female:
+                head_parts.extend([
+                    add_cone("Female_Warrior_Ponytail", 5, 0.062, 0.014, 0.42, loc=(0.0, 0.145, 1.56 * h_scale), rot=(-0.32, 0, 0), mat=mat_hair),
+                    add_box("Female_SideLock_L", loc=(0.088, -0.055, 1.57 * h_scale), rot=(0.08, 0, -0.10), scale=(0.028, 0.036, 0.18), mat=mat_hair),
+                    add_box("Female_SideLock_R", loc=(-0.088, -0.055, 1.57 * h_scale), rot=(0.08, 0, 0.10), scale=(0.028, 0.036, 0.18), mat=mat_hair),
+                ])
+    elif archetype == "ROGUE":
+        # Ref #1: Angular draped faceted hood/cowl + dark lower face mask covering nose & mouth!
+        head_parts.extend([
+            add_loft(
+                "Rogue_Faceted_Hood",
+                [
+                    (1.48 * h_scale, 0.0, 0.018, 0.136, 0.146, 0.72),
+                    (1.60 * h_scale, 0.0, 0.014, 0.152, 0.166, 0.90),
+                    (1.73 * h_scale, 0.0, 0.012, 0.144, 0.162, 1.04),
+                    (1.83 * h_scale, 0.0, 0.038, 0.082, 0.118, 1.04),
+                    (1.86 * h_scale, 0.0, 0.115, 0.022, 0.036, 1.00),
+                ],
+                segs=7,
+                mat=mat_cloak,
+            ),
+            # Dark cloth mask covering nose & mouth (Ref #1)
+            add_box("Rogue_Face_Mask", loc=(0.0, -0.094, 1.565 * h_scale), scale=(0.148, 0.084, 0.094), mat=mat_tunic_dark),
+            add_box("Rogue_Mask_Bridge", loc=(0.0, -0.128, 1.602 * h_scale), scale=(0.118, 0.018, 0.016), mat=mat_trim if variant == "BLOODMOON" else mat_tunic_dark),
+        ])
+        if is_female:
+            # Flowing hair strands peeking from beneath the hood
+            head_parts.extend([
+                add_cone("Rogue_Fem_Strand_L", 4, 0.030, 0.006, 0.24, loc=(0.092, -0.055, 1.54 * h_scale), rot=(0.14, 0.10, -0.12), mat=mat_hair),
+                add_cone("Rogue_Fem_Strand_R", 4, 0.030, 0.006, 0.24, loc=(-0.092, -0.055, 1.54 * h_scale), rot=(0.14, -0.10, 0.12), mat=mat_hair),
+            ])
+        if variant == "BLOODMOON":
+            head_parts.extend([
+                add_cone("Kitsune_Ear_L", 4, 0.034, 0.005, 0.14, loc=(0.095, -0.02, 1.84 * h_scale), rot=(-0.12, 0.28, 0), mat=mat_trim),
+                add_cone("Kitsune_Ear_R", 4, 0.034, 0.005, 0.14, loc=(-0.095, -0.02, 1.84 * h_scale), rot=(-0.12, -0.28, 0), mat=mat_trim),
+                add_cone("Kitsune_Inner_L", 4, 0.018, 0.004, 0.095, loc=(0.095, -0.032, 1.83 * h_scale), rot=(-0.12, 0.28, 0), mat=mat_glow),
+                add_cone("Kitsune_Inner_R", 4, 0.018, 0.004, 0.095, loc=(-0.095, -0.032, 1.83 * h_scale), rot=(-0.12, -0.28, 0), mat=mat_glow),
+            ])
+    elif archetype == "RANGER":
+        # Ref #2: Layered faceted elf hair + high ponytail (Female) or swept ranger locks (Male)
+        head_parts.extend([
+            add_loft(
+                "Ranger_Hair_Crown",
+                [
+                    (1.62 * h_scale, 0.0, 0.016, cheek_w * 1.12, 0.124, 0.85),
+                    (1.71 * h_scale, 0.0, 0.016, cheek_w * 1.16, 0.132, 0.96),
+                    (1.78 * h_scale, 0.0, 0.018, cheek_w * 0.86, 0.108, 0.98),
+                ],
+                segs=7,
+                mat=mat_hair,
+            ),
+            add_cone("Ranger_Bang_L", 4, 0.036, 0.008, 0.20, loc=(0.072, -0.078, 1.62 * h_scale), rot=(0.15, -0.18, 0), mat=mat_hair),
+            add_cone("Ranger_Bang_R", 4, 0.036, 0.008, 0.20, loc=(-0.072, -0.078, 1.62 * h_scale), rot=(0.15, 0.18, 0), mat=mat_hair),
+        ])
+        if is_female:
+            # Signature high faceted elf ponytail draping down the back (Ref #2!)
+            head_parts.extend([
+                add_box("Elf_Ponytail_Knot", loc=(0.0, 0.128, 1.71 * h_scale), scale=(0.075, 0.075, 0.095), mat=mat_hair),
+                add_cone("Elf_Ponytail_Main", 5, 0.105, 0.018, 0.54, loc=(0.0, 0.145, 1.48 * h_scale), rot=(math.pi - 0.18, 0, 0), scale=(1.15, 0.65, 1.0), mat=mat_hair),
+            ])
+        else:
+            head_parts.extend([
+                add_cone("Male_Elf_BackHair", 5, 0.092, 0.025, 0.24, loc=(0.0, 0.098, 1.59 * h_scale), rot=(-0.28, 0, 0), scale=(1.12, 0.62, 1.0), mat=mat_hair),
+            ])
+        if variant == "STARLIGHT":
+            head_parts.extend([
+                add_torus("Starlight_Circlet", 0.116, 0.016, loc=(0.0, 0.002, 1.71 * h_scale), mat=mat_armor, maj_seg=8, min_seg=4),
+                add_cone("Starlight_Crescent_L", 4, 0.020, 0.004, 0.14, loc=(0.076, -0.092, 1.78 * h_scale), rot=(0, 0.32, 0), mat=mat_glow),
+                add_cone("Starlight_Crescent_R", 4, 0.020, 0.004, 0.14, loc=(-0.076, -0.092, 1.78 * h_scale), rot=(0, -0.32, 0), mat=mat_glow),
             ])
     else:  # MAGE
-        if variant == "ASHFALL":
+        # Ref #3: Tall hooked/bent wide-brim wizard hat with golden band + long white faceted beard (Male) OR flowing hair (Female)
+        head_parts.extend([
+            add_cone("Wizard_Hat_Brim", 8, 0.35, 0.14, 0.045, loc=(0.0, 0.006, 1.735 * h_scale), rot=(-0.08, 0, 0), mat=mat_cloak),
+            add_loft(
+                "Wizard_Hat_Band",
+                [
+                    (1.745 * h_scale, 0.0, 0.008, 0.148, 0.152),
+                    (1.805 * h_scale, 0.0, 0.014, 0.132, 0.136),
+                ],
+                segs=8,
+                mat=mat_trim,
+            ),
+            # Iconic hooked/bent wizard hat spire (Ref #3!)
+            add_loft(
+                "Wizard_Hat_Spire",
+                [
+                    (1.80 * h_scale, 0.0, 0.014, 0.130, 0.134),
+                    (1.94 * h_scale, 0.0, 0.032, 0.088, 0.092),
+                    (2.06 * h_scale, 0.0, 0.092, 0.048, 0.052),
+                    (2.02 * h_scale, 0.0, 0.195, 0.022, 0.024),
+                    (1.94 * h_scale, 0.0, 0.255, 0.006, 0.008),
+                ],
+                segs=7,
+                mat=mat_cloak,
+            ),
+            # Flowing hair out the back beneath the wizard hat
+            add_cone("Mage_Back_Hair", 5, 0.125, 0.022, 0.44, loc=(0.0, 0.118, 1.50 * h_scale), rot=(math.pi - 0.18, 0, 0), scale=(1.18, 0.60, 1.0), mat=mat_hair),
+        ])
+        if not is_female:
+            # Iconic long angular faceted wizard beard (Ref #3 Male!)
             head_parts.extend([
-                add_sphere("Ashfall_Hair", 2, 0.124, loc=(0.0, 0.016, 1.674), scale=(1.04, 1.10, 0.96), mat=mat_hair),
-                add_cone("Ashfall_Hair_Back", 8, 0.088, 0.026, 0.24, loc=(0.0, 0.102, 1.58), rot=(-0.25, 0, 0), scale=(1.15, 0.58, 1.0), mat=mat_hair),
-                add_torus("Sun_Crown_Band", 0.120, 0.018, loc=(0.0, 0.002, 1.718), mat=mat_trim),
-                add_cone("Sun_Crown_Spire_C", 6, 0.026, 0.004, 0.17, loc=(0.0, -0.118, 1.80), mat=mat_glow),
-                add_cone("Sun_Crown_Spire_L", 6, 0.022, 0.004, 0.13, loc=(0.086, -0.078, 1.78), rot=(0, 0.20, 0), mat=mat_trim),
-                add_cone("Sun_Crown_Spire_R", 6, 0.022, 0.004, 0.13, loc=(-0.086, -0.078, 1.78), rot=(0, -0.20, 0), mat=mat_trim),
+                add_cone("Wizard_Beard_Main", 5, 0.105, 0.014, 0.46, loc=(0.0, -0.105, 1.38 * h_scale), rot=(math.pi + 0.08, 0, 0), scale=(1.02, 0.62, 1.0), mat=mat_hair),
+                add_cone("Wizard_Mustache_L", 4, 0.032, 0.008, 0.12, loc=(0.045, -0.118, 1.55 * h_scale), rot=(0.25, 0.45, -0.35), mat=mat_hair),
+                add_cone("Wizard_Mustache_R", 4, 0.032, 0.008, 0.12, loc=(-0.045, -0.118, 1.55 * h_scale), rot=(0.25, -0.45, 0.35), mat=mat_hair),
             ])
         else:
-            # Detailed Hair + Classic Pointed Astral Wizard Hat
+            # Female Mage: graceful long side locks framing face instead of beard
             head_parts.extend([
-                add_sphere("Mage_Hair_Back", 2, 0.118, loc=(0.0, 0.024, 1.635), scale=(1.04, 1.08, 0.96), mat=mat_hair),
-                add_cyl("Wizard_Hat_Brim", 18, 0.30, 0.022, loc=(0.0, 0.008, 1.725), rot=(-0.10, 0, 0), mat=mat_cloak),
-                add_torus("Wizard_Hat_Brim_Trim", 0.298, 0.010, loc=(0.0, 0.008, 1.725), rot=(-0.10, 0, 0), mat=mat_trim),
-                add_loft(
-                    "Wizard_Hat_Cone",
-                    [
-                        (1.73, 0.0, 0.008, 0.138, 0.145),
-                        (1.86, 0.0, 0.032, 0.095, 0.102),
-                        (1.98, 0.0, 0.078, 0.048, 0.052),
-                        (2.08, 0.0, 0.145, 0.010, 0.012),
-                    ],
-                    segs=14,
-                    mat=mat_cloak,
-                ),
-                add_torus("Wizard_Hat_Band", 0.142, 0.016, loc=(0.0, 0.010, 1.748), rot=(-0.08, 0, 0), mat=mat_trim),
-                add_box("Wizard_Hat_Clasp", loc=(0.0, -0.148, 1.756), scale=(0.042, 0.018, 0.042), mat=mat_glow, bevel=0.004),
+                add_cone("Mage_Fem_Lock_L", 4, 0.038, 0.008, 0.32, loc=(0.090, -0.055, 1.52 * h_scale), rot=(math.pi + 0.10, 0, -0.08), mat=mat_hair),
+                add_cone("Mage_Fem_Lock_R", 4, 0.038, 0.008, 0.32, loc=(-0.090, -0.055, 1.52 * h_scale), rot=(math.pi + 0.10, 0, 0.08), mat=mat_hair),
             ])
 
     head_obj = merge_with_pivot(head_parts, "Head", (0.0, 0.0, NECK_Z))
 
     # =========================================================================
-    # 4. ARMS (Arm_L/R = Shoulder + Upper Arm, Forearm_L/R = Elbow + Forearm + Hand/Fingers)
+    # 4. ARMS (Faceted Pauldrons / Lamellar Plates / Bell Sleeves + Sculpted Hands)
     # =========================================================================
     def build_arm_pair(side: str):
         sgn = 1.0 if side == "L" else -1.0
         sx = sgn * SHOULDER_X
         ex = sgn * ELBOW_X
         hx = sgn * HAND_X
+        sleeve_mat = mat_fur if archetype == "ROGUE" else (mat_armor if archetype in ("RANGER", "MAGE") else mat_tunic)
 
-        # Upper Arm (Shoulder -> Elbow)
         upper_parts = [
             add_loft(
                 f"UpperArm_{side}",
                 [
-                    (ELBOW_Z, ex, 0.005, 0.048, 0.048),
-                    (1.20, (sx + ex) * 0.5, 0.002, 0.058, 0.056),
-                    (1.31, sx * 1.02, 0.0, 0.064, 0.062),
-                    (SHOULDER_Z, sx, 0.0, 0.060, 0.058),
+                    (ELBOW_Z, ex, 0.005, 0.046 * limb_s, 0.046 * limb_s),
+                    (1.22 * h_scale, (sx + ex) * 0.5, 0.002, 0.056 * limb_s, 0.054 * limb_s),
+                    (1.32 * h_scale, sx * 1.02, 0.0, 0.062 * limb_s, 0.060 * limb_s),
+                    (SHOULDER_Z, sx, 0.0, 0.058 * limb_s, 0.056 * limb_s),
                 ],
-                segs=10,
-                mat=mat_tunic,
+                segs=7,
+                mat=sleeve_mat,
             ),
-            add_sphere(f"Elbow_Cap_{side}", 1, 0.050, loc=(ex, 0.008, ELBOW_Z), mat=mat_armor if archetype == "SWORDSMAN" else mat_leather),
         ]
 
-        # Distinct Pauldrons per Archetype/Skin
-        if archetype == "SWORDSMAN":
+        if archetype == "ROGUE":
+            # Ref #1: Iconic 3-tier layered steel lamellar pauldrons!
+            for tier in range(3):
+                tz = SHOULDER_Z + 0.035 - tier * 0.052
+                tx = sx * (1.02 + tier * 0.11)
+                tw = (0.098 - tier * 0.008) * limb_s
+                upper_parts.append(
+                    add_box(
+                        f"Lamellar_Plate_{side}_{tier}",
+                        loc=(tx, 0.0, tz),
+                        rot=(0.0, -sgn * (0.38 + tier * 0.14), 0.0),
+                        scale=(tw, 0.145 * limb_s, 0.044),
+                        mat=mat_armor,
+                    )
+                )
+        elif archetype == "SWORDSMAN":
             upper_parts.extend([
-                add_sphere(f"Pauldron_Main_{side}", 2, 0.095, loc=(sx * 1.06, 0.0, SHOULDER_Z + 0.018), scale=(1.12, 1.06, 0.88), mat=mat_armor),
-                add_torus(f"Pauldron_Trim_{side}", 0.088, 0.014, loc=(sx * 1.08, 0.0, SHOULDER_Z - 0.025), rot=(0, -sgn * 0.35, 0), mat=mat_trim),
+                add_box(f"Pauldron_Main_{side}", loc=(sx * 1.08, 0.0, SHOULDER_Z + 0.018), rot=(0, -sgn * 0.28, 0), scale=(0.11 * limb_s, 0.14 * limb_s, 0.09), mat=mat_armor if variant == "OBSIDIAN" else mat_leather),
+                add_box(f"Pauldron_Rim_{side}", loc=(sx * 1.12, 0.0, SHOULDER_Z - 0.025), rot=(0, -sgn * 0.32, 0), scale=(0.115 * limb_s, 0.145 * limb_s, 0.022), mat=mat_trim),
             ])
             if variant == "OBSIDIAN":
                 upper_parts.append(
-                    add_cone(f"Pauldron_Spike_{side}", 6, 0.026, 0.004, 0.14, loc=(sx * 1.38, 0.0, SHOULDER_Z + 0.075), rot=(0, sgn * 0.72, 0), mat=mat_trim)
+                    add_cone(f"Pauldron_Spike_{side}", 4, 0.024, 0.004, 0.14, loc=(sx * 1.38, 0.0, SHOULDER_Z + 0.075), rot=(0, sgn * 0.72, 0), mat=mat_trim)
                 )
-        elif archetype == "ROGUE":
+        elif archetype == "RANGER":
+            # Ref #2: Layered forest-green shoulder cap over ivory sleeve
             upper_parts.append(
-                add_sphere(f"Rogue_Pad_{side}", 2, 0.074, loc=(sx * 1.04, 0.0, SHOULDER_Z + 0.010), scale=(1.08, 1.02, 0.76), mat=mat_leather)
+                add_box(f"Ranger_Shoulder_{side}", loc=(sx * 1.05, 0.0, SHOULDER_Z + 0.012), rot=(0, -sgn * 0.30, 0), scale=(0.096 * limb_s, 0.125 * limb_s, 0.075), mat=mat_cloak)
             )
             upper_parts.append(
-                add_box(f"Rogue_Pad_Strap_{side}", loc=(sx * 1.06, 0.0, SHOULDER_Z - 0.01), scale=(0.09, 0.095, 0.018), mat=mat_trim)
+                add_box(f"Ranger_Shoulder_Tier2_{side}", loc=(sx * 1.12, 0.0, SHOULDER_Z - 0.032), rot=(0, -sgn * 0.36, 0), scale=(0.092 * limb_s, 0.118 * limb_s, 0.042), mat=mat_accent)
             )
         else:  # MAGE
-            upper_parts.append(
-                add_sphere(f"Mage_Sleeve_Cap_{side}", 2, 0.082, loc=(sx * 1.05, 0.0, SHOULDER_Z + 0.012), scale=(1.10, 1.04, 0.82), mat=mat_cloak)
-            )
-            upper_parts.append(
-                add_torus(f"Mage_Sleeve_Ring_{side}", 0.072, 0.012, loc=(sx * 1.06, 0.0, SHOULDER_Z - 0.03), rot=(0, -sgn * 0.25, 0), mat=mat_trim)
-            )
+            # Ref #3: Gold-trimmed navy shoulder cap over wide ivory bell sleeve
+            upper_parts.extend([
+                add_box(f"Mage_Cap_{side}", loc=(sx * 1.06, 0.0, SHOULDER_Z + 0.010), rot=(0, -sgn * 0.25, 0), scale=(0.105 * limb_s, 0.135 * limb_s, 0.085), mat=mat_cloak),
+                add_box(f"Mage_Cap_Trim_{side}", loc=(sx * 1.10, 0.0, SHOULDER_Z - 0.036), rot=(0, -sgn * 0.28, 0), scale=(0.110 * limb_s, 0.140 * limb_s, 0.022), mat=mat_trim),
+            ])
 
         arm_obj = merge_with_pivot(upper_parts, f"Arm_{side}", (sx, 0.0, SHOULDER_Z))
 
-        # Forearm + Wrist + Sculpted Hand (Palm + Thumb + Curled Fingers)
-        bracer_mat = mat_armor if archetype == "SWORDSMAN" else (mat_leather if archetype == "ROGUE" else mat_cloak)
-        hand_mat = mat_armor if (archetype == "SWORDSMAN" and variant == "OBSIDIAN") else (mat_leather if archetype == "ROGUE" else mat_skin)
-        forearm_parts = [
-            add_loft(
-                f"Forearm_Tube_{side}",
+        # Forearm: wide flared bell sleeves for Mage (Ref #3), leather gauntlets/bracers for others
+        bracer_mat = mat_armor if archetype == "MAGE" else mat_leather
+        hand_mat = mat_armor if (archetype == "SWORDSMAN" and variant == "OBSIDIAN") else (mat_accent if archetype == "SWORDSMAN" else mat_skin)
+        if archetype == "MAGE":
+            forearm_tube = add_loft(
+                f"Mage_BellSleeve_{side}",
                 [
-                    (HAND_Z + 0.045, hx, HAND_Y * 0.65, 0.040, 0.038),
-                    (0.95, (ex + hx) * 0.5, HAND_Y * 0.35, 0.052 if archetype != "MAGE" else 0.068, 0.050 if archetype != "MAGE" else 0.066),
-                    (ELBOW_Z, ex, 0.005, 0.048, 0.048),
+                    (HAND_Z + 0.035, hx, HAND_Y * 0.65, 0.095 * limb_s, 0.108 * limb_s),
+                    (0.96 * h_scale, (ex + hx) * 0.5, HAND_Y * 0.35, 0.076 * limb_s, 0.082 * limb_s),
+                    (ELBOW_Z, ex, 0.005, 0.052 * limb_s, 0.052 * limb_s),
                 ],
-                segs=10,
+                segs=7,
+                mat=mat_armor,
+            )
+            cuff_ring = add_loft(
+                f"Mage_Sleeve_Band_{side}",
+                [
+                    (HAND_Z + 0.030, hx, HAND_Y * 0.65, 0.099 * limb_s, 0.112 * limb_s),
+                    (HAND_Z + 0.065, hx, HAND_Y * 0.58, 0.092 * limb_s, 0.104 * limb_s),
+                ],
+                segs=7,
+                mat=mat_tunic,
+            )
+        else:
+            forearm_tube = add_loft(
+                f"Forearm_Bracer_{side}",
+                [
+                    (HAND_Z + 0.045, hx, HAND_Y * 0.65, 0.042 * limb_s, 0.040 * limb_s),
+                    (0.96 * h_scale, (ex + hx) * 0.5, HAND_Y * 0.35, 0.056 * limb_s, 0.054 * limb_s),
+                    (ELBOW_Z, ex, 0.005, 0.050 * limb_s, 0.048 * limb_s),
+                ],
+                segs=7,
                 mat=bracer_mat,
-            ),
-            add_torus(f"Wrist_Cuff_{side}", 0.044, 0.010, loc=(hx, HAND_Y * 0.72, HAND_Z + 0.048), mat=mat_trim),
-            # Sculpted Palm
-            add_box(f"Hand_Palm_{side}", loc=(hx, HAND_Y, HAND_Z), scale=(0.048, 0.072, 0.078), mat=hand_mat, bevel=0.010),
-            # Articulated Thumb
-            add_box(f"Hand_Thumb_{side}", loc=(hx - sgn * 0.026, HAND_Y - 0.028, HAND_Z - 0.012), rot=(0.45, sgn * 0.35, 0), scale=(0.022, 0.042, 0.026), mat=hand_mat, bevel=0.005),
-            # Curled Finger Cluster (Index / Middle / Ring / Pinky ridges)
-            add_box(f"Hand_Fingers_Upper_{side}", loc=(hx, HAND_Y - 0.024, HAND_Z - 0.048), rot=(0.35, 0, 0), scale=(0.044, 0.038, 0.044), mat=hand_mat, bevel=0.007),
-            add_box(f"Hand_Fingers_Tip_{side}", loc=(hx, HAND_Y - 0.012, HAND_Z - 0.072), rot=(0.95, 0, 0), scale=(0.040, 0.026, 0.032), mat=hand_mat, bevel=0.005),
-        ]
+            )
+            cuff_ring = add_box(f"Wrist_Cuff_{side}", loc=(hx, HAND_Y * 0.65, HAND_Z + 0.055), scale=(0.098 * limb_s, 0.094 * limb_s, 0.028), mat=mat_tunic_dark if archetype == "ROGUE" else mat_trim)
 
-        # Rogue carries a detailed off-hand curved dagger in Left Hand!
-        if archetype == "ROGUE" and side == "L":
-            forearm_parts.extend([
-                add_cyl("Dagger_L_Grip", 8, 0.018, 0.14, loc=(hx, HAND_Y - 0.02, HAND_Z - 0.02), rot=(math.pi / 2, 0, 0), mat=mat_leather),
-                add_box("Dagger_L_Guard", loc=(hx, HAND_Y - 0.09, HAND_Z - 0.02), scale=(0.095, 0.022, 0.032), mat=mat_trim, bevel=0.004),
-                add_cone("Dagger_L_Blade", 4, 0.042, 0.004, 0.48, loc=(hx, HAND_Y - 0.34, HAND_Z - 0.02), rot=(math.pi / 2, 0, 0), scale=(0.35, 1.0, 1.0), mat=mat_glow if variant == "BLOODMOON" else mat_weapon),
-            ])
+        forearm_parts = [
+            forearm_tube,
+            cuff_ring,
+            add_box(f"Hand_Palm_{side}", loc=(hx, HAND_Y, HAND_Z), scale=(0.048 * limb_s, 0.070 * limb_s, 0.076 * limb_s), mat=hand_mat),
+            add_box(f"Hand_Thumb_{side}", loc=(hx - sgn * 0.024 * limb_s, HAND_Y - 0.026, HAND_Z - 0.012), rot=(0.45, sgn * 0.35, 0), scale=(0.020 * limb_s, 0.038 * limb_s, 0.024 * limb_s), mat=hand_mat),
+            add_box(f"Hand_Fingers_{side}", loc=(hx, HAND_Y - 0.022, HAND_Z - 0.048), rot=(0.38, 0, 0), scale=(0.044 * limb_s, 0.036 * limb_s, 0.048 * limb_s), mat=hand_mat),
+        ]
 
         forearm_obj = merge_with_pivot(forearm_parts, f"Forearm_{side}", (ex, 0.005, ELBOW_Z))
         return arm_obj, forearm_obj
@@ -2174,143 +2783,169 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
     arm_r_obj, forearm_r_obj = build_arm_pair("R")
 
     # =========================================================================
-    # 5. RIGHT-HAND WEAPON (Detailed Multi-Part Class Weapons)
+    # 5. CLASS-MATCHING WEAPON PREVIEW NODE (Hidden in-game when Weapon GLB loads)
     # =========================================================================
     wx, wy, wz = HAND_R_POS
     if archetype == "SWORDSMAN":
-        blade_len = 1.18 if variant == "OBSIDIAN" else 1.02
-        blade_w = 0.074 if variant == "OBSIDIAN" else 0.054
+        blade_len = 1.16 if variant == "OBSIDIAN" else 1.04
+        blade_w = 0.068 if variant == "OBSIDIAN" else 0.052
         weapon_parts = [
-            add_cyl("Sword_Grip", 10, 0.022, 0.24, loc=(wx, wy + 0.07, wz), rot=(math.pi / 2, 0, 0), mat=mat_leather),
-            add_sphere("Sword_Pommel", 1, 0.036, loc=(wx, wy + 0.20, wz), mat=mat_trim),
-            add_box("Sword_Guard_Center", loc=(wx, wy - 0.055, wz), scale=(0.26, 0.042, 0.052), mat=mat_trim, bevel=0.006),
-            add_cone("Sword_Guard_Wing_L", 6, 0.026, 0.006, 0.12, loc=(wx + 0.14, wy - 0.08, wz), rot=(0.4, 0, -1.2), mat=mat_trim),
-            add_cone("Sword_Guard_Wing_R", 6, 0.026, 0.006, 0.12, loc=(wx - 0.14, wy - 0.08, wz), rot=(0.4, 0, 1.2), mat=mat_trim),
-            add_cone("Sword_Blade", 4, blade_w, 0.005, blade_len, loc=(wx, wy - 0.07 - blade_len * 0.5, wz), rot=(math.pi / 2, 0, 0), scale=(1.0, 0.26, 1.0), mat=mat_weapon),
-            add_box("Sword_Rune_Fuller", loc=(wx, wy - 0.07 - blade_len * 0.42, wz), scale=(0.022, blade_len * 0.72, 0.026), mat=mat_glow),
+            add_cyl("Sword_Grip", 6, 0.020, 0.24, loc=(wx, wy + 0.07, wz), rot=(math.pi / 2, 0, 0), mat=mat_leather),
+            add_box("Sword_Pommel", loc=(wx, wy + 0.20, wz), rot=(0, math.pi / 4, 0), scale=(0.048, 0.042, 0.048), mat=mat_trim),
+            add_box("Sword_Guard_Center", loc=(wx, wy - 0.055, wz), scale=(0.24, 0.038, 0.046), mat=mat_trim),
+            add_cone("Sword_Blade", 4, blade_w, 0.005, blade_len, loc=(wx, wy - 0.07 - blade_len * 0.5, wz), rot=(math.pi / 2, 0, 0), scale=(1.0, 0.24, 1.0), mat=mat_weapon),
+            add_box("Sword_Rune_Fuller", loc=(wx, wy - 0.07 - blade_len * 0.40, wz), scale=(0.018, blade_len * 0.68, 0.022), mat=mat_glow if variant == "OBSIDIAN" else mat_trim),
         ]
     elif archetype == "ROGUE":
         weapon_parts = [
-            add_cyl("Dagger_R_Grip", 8, 0.018, 0.15, loc=(wx, wy + 0.04, wz), rot=(math.pi / 2, 0, 0), mat=mat_leather),
-            add_sphere("Dagger_R_Pommel", 1, 0.026, loc=(wx, wy + 0.12, wz), mat=mat_trim),
-            add_box("Dagger_R_Guard", loc=(wx, wy - 0.04, wz), scale=(0.12, 0.026, 0.034), mat=mat_trim, bevel=0.004),
-            add_cone("Dagger_R_Blade", 4, 0.046, 0.004, 0.54, loc=(wx, wy - 0.31, wz), rot=(math.pi / 2, 0, 0), scale=(0.36, 1.0, 1.0), mat=mat_glow if variant == "BLOODMOON" else mat_weapon),
-            add_box("Dagger_R_Edge_Glow", loc=(wx, wy - 0.26, wz), scale=(0.014, 0.34, 0.018), mat=mat_glow),
+            add_cyl("Dagger_R_Grip", 6, 0.017, 0.15, loc=(wx, wy + 0.04, wz), rot=(math.pi / 2, 0, 0), mat=mat_leather),
+            add_box("Dagger_R_Pommel", loc=(wx, wy + 0.12, wz), scale=(0.034, 0.028, 0.034), mat=mat_trim),
+            add_box("Dagger_R_Guard", loc=(wx, wy - 0.04, wz), scale=(0.11, 0.024, 0.032), mat=mat_trim),
+            add_cone("Dagger_R_Blade", 4, 0.044, 0.004, 0.52, loc=(wx, wy - 0.30, wz), rot=(math.pi / 2, 0, 0), scale=(0.34, 1.0, 1.0), mat=mat_glow if variant == "BLOODMOON" else mat_weapon),
+        ]
+    elif archetype == "RANGER":
+        weapon_parts = [
+            add_cyl("Bow_Grip", 6, 0.024, 0.22, loc=(wx, wy - 0.05, wz), mat=mat_leather),
+            add_box("Bow_Limb_Up", loc=(wx, wy - 0.10, wz + 0.26), rot=(-0.26, 0, 0), scale=(0.038, 0.050, 0.40), mat=mat_weapon),
+            add_box("Bow_Limb_UpTip", loc=(wx, wy - 0.02, wz + 0.54), rot=(0.34, 0, 0), scale=(0.030, 0.038, 0.36), mat=mat_weapon),
+            add_box("Bow_Limb_Dn", loc=(wx, wy - 0.10, wz - 0.26), rot=(0.26, 0, 0), scale=(0.038, 0.050, 0.40), mat=mat_weapon),
+            add_box("Bow_Limb_DnTip", loc=(wx, wy - 0.02, wz - 0.54), rot=(-0.34, 0, 0), scale=(0.030, 0.038, 0.36), mat=mat_weapon),
+            add_cyl("Bow_String", 4, 0.006, 1.32, loc=(wx, wy + 0.06, wz), mat=mat_fur),
         ]
     else:  # MAGE
+        # Ref #3: Tall wizard staff with faceted spear-crystal tip & gold cross-wraps
         weapon_parts = [
-            add_cyl("Staff_Shaft", 10, 0.022, 1.66, loc=(wx, wy - 0.18, wz + 0.26), rot=(0.20, 0, 0), mat=mat_weapon),
-            add_torus("Staff_Grip_Wrap", 0.028, 0.008, loc=(wx, wy - 0.02, wz + 0.04), rot=(0.20, 0, 0), mat=mat_leather),
-            add_torus("Staff_Crown_Outer", 0.125, 0.018, loc=(wx, wy - 0.36, wz + 1.08), rot=(0, math.pi / 2, 0), mat=mat_trim),
-            add_torus("Staff_Crown_Inner", 0.085, 0.012, loc=(wx, wy - 0.36, wz + 1.08), rot=(0.55, 0.35, 0), mat=mat_trim),
-            add_sphere("Staff_Crystal", 1, 0.088, loc=(wx, wy - 0.36, wz + 1.08), scale=(0.82, 0.82, 1.25), mat=mat_glow),
+            add_cyl("Staff_Shaft", 6, 0.020, 1.82, loc=(wx, wy - 0.16, wz + 0.28), rot=(0.16, 0, 0), mat=mat_weapon),
+            add_box("Staff_Collar_Gold", loc=(wx, wy - 0.29, wz + 0.94), rot=(0.16, 0, 0), scale=(0.14, 0.036, 0.048), mat=mat_trim),
+            add_cone("Staff_Crystal_Top", 5, 0.068, 0.004, 0.36, loc=(wx, wy - 0.33, wz + 1.18), rot=(0.16, 0, 0), mat=mat_glow),
+            add_cone("Staff_Crystal_Bot", 5, 0.068, 0.008, 0.14, loc=(wx, wy - 0.29, wz + 0.94), rot=(math.pi + 0.16, 0, 0), mat=mat_glow),
         ]
 
     weapon_obj = merge_with_pivot(weapon_parts, "Weapon", HAND_R_POS)
 
     # =========================================================================
-    # 6. INDEPENDENT FLOWING CLOAK (Upper-back collar pivot)
+    # 6. INDEPENDENT FLOWING CLOAK (Faceted Low-Poly Back Drape)
     # =========================================================================
     if archetype == "ROGUE":
-        # Twin split assassin mantle tails
+        # Compact angular back cowl tail (Ref #1 back view — doesn't cover the lamellar pauldrons or pouches!)
         cloak_parts = [
             add_draped_cape(
-                "Rogue_Mantle_L",
+                "Rogue_Cowl_Tail",
                 [
-                    (1.38, 0.12, 0.09, 0.02, 0.005),
-                    (1.12, 0.17, 0.11, 0.03, 0.012),
-                    (0.76, 0.22, 0.10, 0.04, 0.018),
-                    (0.42, 0.25, 0.05, 0.02, 0.012),
+                    (1.40 * h_scale, 0.115, 0.17, 0.02, 0.004),
+                    (1.22 * h_scale, 0.145, 0.15, 0.03, 0.008),
+                    (1.06 * h_scale, 0.155, 0.06, 0.02, 0.006),
+                ],
+                cols=4,
+                mat=mat_cloak,
+            ),
+        ]
+    elif archetype == "RANGER":
+        # Short green capelet back drape (under the diagonal quiver)
+        cloak_parts = [
+            add_draped_cape(
+                "Ranger_Back_Capelet",
+                [
+                    (1.38 * h_scale, 0.118, 0.19, 0.02, 0.004),
+                    (1.16 * h_scale, 0.155, 0.22, 0.03, 0.010),
+                    (0.95 * h_scale, 0.175, 0.14, 0.03, 0.010),
+                ],
+                cols=4,
+                mat=mat_cloak,
+            ),
+        ]
+    else:
+        cape_bottom = 0.20 * h_scale if archetype == "MAGE" else 0.36 * h_scale
+        cape_w = 0.34 if archetype == "MAGE" else 0.30
+        cloak_parts = [
+            add_draped_cape(
+                "Hero_Cape_Main",
+                [
+                    (1.39 * h_scale, 0.120, 0.20, 0.02, 0.005),
+                    (1.10 * h_scale, 0.172, 0.24, 0.04, 0.014),
+                    (0.72 * h_scale, 0.215, cape_w * 0.90, 0.05, 0.020),
+                    (cape_bottom, 0.250, cape_w, 0.05, 0.024),
                 ],
                 cols=5,
                 mat=mat_cloak,
             ),
         ]
-        # Shift left mantle slightly +X and add mirrored right mantle
-        for v in cloak_parts[0].data.vertices:
-            v.co.x += 0.10
-        cloak_parts[0].data.update()
-        rm = add_draped_cape(
-            "Rogue_Mantle_R",
-            [
-                (1.38, 0.12, 0.09, 0.02, 0.005),
-                (1.12, 0.17, 0.11, 0.03, 0.012),
-                (0.76, 0.22, 0.10, 0.04, 0.018),
-                (0.42, 0.25, 0.05, 0.02, 0.012),
-            ],
-            cols=5,
-            mat=mat_cloak,
-        )
-        for v in rm.data.vertices:
-            v.co.x -= 0.10
-        rm.data.update()
-        cloak_parts.append(rm)
-    else:
-        cape_bottom = 0.26 if archetype == "MAGE" else 0.34
-        cape_w = 0.36 if archetype == "MAGE" else 0.32
-        cloak_parts = [
-            add_draped_cape(
-                "Hero_Cape_Main",
-                [
-                    (1.38, 0.125, 0.20, 0.02, 0.006),
-                    (1.10, 0.180, 0.25, 0.04, 0.016),
-                    (0.72, 0.225, cape_w * 0.92, 0.05, 0.024),
-                    (cape_bottom, 0.265, cape_w, 0.06, 0.028),
-                ],
-                cols=8,
-                mat=mat_cloak,
-            ),
-            add_box("Cape_Clasp_L", loc=(0.135, -0.06, 1.385), scale=(0.038, 0.022, 0.038), mat=mat_trim, bevel=0.004),
-            add_box("Cape_Clasp_R", loc=(-0.135, -0.06, 1.385), scale=(0.038, 0.022, 0.038), mat=mat_trim, bevel=0.004),
-        ]
 
     cloak_obj = merge_with_pivot(cloak_parts, "Cloak", CLOAK_POS)
 
     # =========================================================================
-    # 7. LEGS (Leg_L/R = Thigh + Knee Pad, Shin_L/R = Calf + Greave + Ankle + Sculpted Boot)
+    # 7. LEGS (Faceted Trousers/Leggings + Fur-Cuffed or Strapped Tall Boots)
     # =========================================================================
     def build_leg_pair(side: str):
         sgn = 1.0 if side == "L" else -1.0
         lx = sgn * HIP_X
-        thigh_mat = mat_tunic_dark if archetype != "SWORDSMAN" else mat_tunic
-        greave_mat = mat_armor if archetype == "SWORDSMAN" else mat_leather
+        thigh_mat = mat_armor if archetype == "RANGER" else mat_tunic_dark
 
         thigh_parts = [
             add_loft(
                 f"Thigh_{side}",
                 [
-                    (KNEE_Z, lx, 0.004, 0.062, 0.064, 1.04),
-                    (0.66, lx, -0.004, 0.076, 0.080, 1.12),  # quadriceps fullness
-                    (0.82, lx, 0.000, 0.086, 0.088, 1.05),
-                    (HIP_Z, lx, 0.002, 0.082, 0.084, 1.00),
+                    (KNEE_Z, lx, 0.004, 0.060 * limb_s, 0.062 * limb_s, 1.04),
+                    (0.67 * h_scale, lx, -0.004, 0.076 * limb_s, 0.080 * limb_s, 1.10),
+                    (0.83 * h_scale, lx, 0.000, 0.086 * limb_s, 0.088 * limb_s, 1.04),
+                    (HIP_Z, lx, 0.002, 0.082 * limb_s, 0.084 * limb_s, 1.00),
                 ],
-                segs=10,
+                segs=7,
                 mat=thigh_mat,
             ),
-            add_sphere(f"Knee_Guard_{side}", 1, 0.056, loc=(lx, -0.044, KNEE_Z + 0.010), scale=(0.92, 0.65, 1.05), mat=mat_armor if archetype != "MAGE" else mat_trim),
         ]
+        if archetype == "RANGER":
+            # Striped leather wrap bands on Ranger thighs (Ref #2)
+            thigh_parts.append(
+                add_loft(
+                    f"Ranger_LegBand_{side}",
+                    [
+                        (0.62 * h_scale, lx, 0.0, 0.079 * limb_s, 0.083 * limb_s),
+                        (0.70 * h_scale, lx, 0.0, 0.082 * limb_s, 0.086 * limb_s),
+                    ],
+                    segs=7,
+                    mat=mat_tunic,
+                )
+            )
         leg_obj = merge_with_pivot(thigh_parts, f"Leg_{side}", (lx, 0.0, HIP_Z))
 
         shin_parts = [
-            # Sculpted calf muscle tapering to ankle
             add_loft(
-                f"Shin_Calf_{side}",
+                f"Shin_BootShaft_{side}",
                 [
-                    (0.11, lx, 0.008, 0.046, 0.050, 0.96),   # ankle
-                    (0.24, lx, 0.012, 0.056, 0.062, 0.90),   # lower calf
-                    (0.36, lx, 0.015, 0.066, 0.074, 0.88),   # gastrocnemius calf bulge (+Y back)
-                    (KNEE_Z, lx, 0.004, 0.060, 0.062, 1.00),  # knee joint
+                    (0.11 * h_scale, lx, 0.008, 0.048 * limb_s, 0.052 * limb_s, 0.96),
+                    (0.26 * h_scale, lx, 0.010, 0.058 * limb_s, 0.064 * limb_s, 0.92),
+                    (0.39 * h_scale, lx, 0.012, 0.068 * limb_s, 0.074 * limb_s, 0.90),
+                    (KNEE_Z, lx, 0.004, 0.062 * limb_s, 0.064 * limb_s, 1.00),
                 ],
-                segs=10,
-                mat=greave_mat,
+                segs=7,
+                mat=mat_leather,
             ),
-            add_torus(f"Boot_Cuff_{side}", 0.066, 0.014, loc=(lx, 0.010, 0.35), mat=mat_trim),
-            # Sculpted Boot (Heel + Instep + Contoured Toe Box + Distinct Sole)
-            add_box(f"Boot_Heel_{side}", loc=(lx, 0.016, 0.058), scale=(0.098, 0.115, 0.098), mat=mat_leather, bevel=0.014),
-            add_box(f"Boot_Toe_{side}", loc=(lx, -0.068, 0.044), rot=(0.10, 0, 0), scale=(0.094, 0.125, 0.068), mat=mat_leather, bevel=0.016),
-            add_box(f"Boot_Sole_{side}", loc=(lx, -0.025, 0.013), scale=(0.106, 0.235, 0.026), mat=mat_tunic_dark, bevel=0.004),
-            add_box(f"Boot_ToeCap_{side}", loc=(lx, -0.108, 0.040), scale=(0.078, 0.052, 0.048), mat=mat_armor if archetype == "SWORDSMAN" else mat_trim, bevel=0.008),
+            # Angular low-poly boot foot (Heel + Toe + Sole)
+            add_box(f"Boot_Heel_{side}", loc=(lx, 0.016, 0.056), scale=(0.094 * limb_s, 0.112, 0.094), mat=mat_leather),
+            add_box(f"Boot_Toe_{side}", loc=(lx, -0.068, 0.042), rot=(0.12, 0, 0), scale=(0.088 * limb_s, 0.128, 0.064), mat=mat_leather),
+            add_box(f"Boot_Sole_{side}", loc=(lx, -0.025, 0.012), scale=(0.102 * limb_s, 0.236, 0.024), mat=mat_tunic_dark),
         ]
+        # Iconic fur cuffs for Swordsman (Ref #4) & Ranger (Ref #2), leather straps for Rogue (Ref #1)
+        if archetype in ("SWORDSMAN", "RANGER"):
+            shin_parts.append(
+                add_loft(
+                    f"Boot_FurCuff_{side}",
+                    [
+                        (0.34 * h_scale, lx, 0.008, 0.082 * limb_s, 0.086 * limb_s),
+                        (0.42 * h_scale, lx, 0.008, 0.092 * limb_s, 0.096 * limb_s),
+                        (0.46 * h_scale, lx, 0.006, 0.074 * limb_s, 0.078 * limb_s),
+                    ],
+                    segs=7,
+                    mat=mat_fur,
+                )
+            )
+        else:
+            shin_parts.extend([
+                add_box(f"Boot_Strap1_{side}", loc=(lx, 0.006, 0.38 * h_scale), scale=(0.145 * limb_s, 0.155 * limb_s, 0.032), mat=mat_tunic_dark),
+                add_box(f"Boot_Strap2_{side}", loc=(lx, 0.008, 0.26 * h_scale), scale=(0.128 * limb_s, 0.138 * limb_s, 0.026), mat=mat_tunic_dark),
+            ])
+
         shin_obj = merge_with_pivot(shin_parts, f"Shin_{side}", (lx, 0.004, KNEE_Z))
         return leg_obj, shin_obj
 
@@ -2320,7 +2955,7 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
     # =========================================================================
     # 8. SOCKETS & DAMAGE ZONE MARKERS
     # =========================================================================
-    vfx_pos = (0.0, 0.0, 1.18)
+    vfx_pos = (0.0, 0.0, 1.18 * h_scale)
     bpy.ops.object.empty_add(type="PLAIN_AXES", location=vfx_pos)
     vfx_origin = bpy.context.active_object
     vfx_origin.name = "VFX_Origin"
@@ -2365,8 +3000,14 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
         root["luminaCharacterSkillsDoc"] = json.dumps(TEMPLATE_SKILLS_DOC, ensure_ascii=False)
 
     # =========================================================================
-    # 9. ASSEMBLE 14-JOINT HIERARCHY
+    # 9. HEROIC 14-JOINT HIERARCHY & SMOOTH PBR NORMAL POLISH
     # =========================================================================
+    for obj in list(bpy.data.objects):
+        if obj.type == "MESH":
+            # Smooth normals + tri-planar UVs; crisp 42° auto-split preserves tailored armor/blade ridges
+            angle = 34.0 if obj.name == "Weapon" else 44.0
+            apply_smooth_auto_normals(obj, split_angle_deg=angle)
+
     root_p = (0.0, 0.0, 0.0)
     body_p = (0.0, 0.0, HIP_Z)
     chest_p = (0.0, 0.0, CHEST_Z)
@@ -2375,20 +3016,29 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
     forearm_l_p = (ELBOW_X, 0.005, ELBOW_Z)
     arm_r_p = (-SHOULDER_X, 0.0, SHOULDER_Z)
     forearm_r_p = (-ELBOW_X, 0.005, ELBOW_Z)
+    hand_r_p = HAND_R_POS
+    hand_l_p = HAND_L_POS
+    cloak_p = CLOAK_POS
     leg_l_p = (HIP_X, 0.0, HIP_Z)
     shin_l_p = (HIP_X, 0.004, KNEE_Z)
     leg_r_p = (-HIP_X, 0.0, HIP_Z)
     shin_r_p = (-HIP_X, 0.004, KNEE_Z)
+
+    # Dedicated Offhand socket on Left Hand for Shields, Orbs, Grimoires, Crossbows & Offhand Daggers
+    bpy.ops.object.empty_add(type="PLAIN_AXES", location=hand_l_p)
+    offhand_socket = bpy.context.active_object
+    offhand_socket.name = "Offhand"
 
     parent_keep_world(body_obj, root, body_p, root_p)
     parent_keep_world(chest_obj, body_obj, chest_p, body_p)
     parent_keep_world(head_obj, chest_obj, head_p, chest_p)
     parent_keep_world(arm_l_obj, chest_obj, arm_l_p, chest_p)
     parent_keep_world(forearm_l_obj, arm_l_obj, forearm_l_p, arm_l_p)
+    parent_keep_world(offhand_socket, forearm_l_obj, hand_l_p, forearm_l_p)
     parent_keep_world(arm_r_obj, chest_obj, arm_r_p, chest_p)
     parent_keep_world(forearm_r_obj, arm_r_obj, forearm_r_p, arm_r_p)
-    parent_keep_world(weapon_obj, forearm_r_obj, HAND_R_POS, forearm_r_p)
-    parent_keep_world(cloak_obj, chest_obj, CLOAK_POS, chest_p)
+    parent_keep_world(weapon_obj, forearm_r_obj, hand_r_p, forearm_r_p)
+    parent_keep_world(cloak_obj, chest_obj, cloak_p, chest_p)
     parent_keep_world(vfx_origin, chest_obj, vfx_pos, chest_p)
     parent_keep_world(leg_l_obj, body_obj, leg_l_p, body_p)
     parent_keep_world(shin_l_obj, leg_l_obj, shin_l_p, leg_l_p)
@@ -2421,12 +3071,11 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
         archetype,
     )
 
-    # Count total triangles for performance budget check
     total_tris = sum(len(o.data.polygons) * 2 for o in bpy.data.objects if o.type == "MESH" and o.data)
 
     # Export GLB
     os.makedirs(OUT_DIR, exist_ok=True)
-    out_path = os.path.join(OUT_DIR, spec["filename"])
+    out_path = os.path.join(OUT_DIR, filename)
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(
         filepath=out_path,
@@ -2435,7 +3084,8 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
         export_apply=False,
         export_yup=True,
         export_materials="EXPORT",
-        export_texcoords=False,
+        export_texcoords=True,
+        export_normals=True,
         export_extras=True,
         export_animations=True,
         export_animation_mode="NLA_TRACKS",
@@ -2444,7 +3094,7 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
         export_optimize_animation_size=True,
     )
     size_kb = os.path.getsize(out_path) / 1024.0
-    print(f"[Characters] Exported {spec['filename']} ({size_kb:.1f} KB, ~{total_tris} tris)")
+    print(f"[Characters] Exported {filename} ({size_kb:.1f} KB, ~{total_tris} tris)")
 
     if sync_player_fallback:
         for fallback_name in ("player.glb", "player_warden.glb"):
@@ -2470,7 +3120,6 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
             export_nla_strips_merged_animation_name="",
             export_optimize_animation_size=True,
         )
-        # Inline external .bin buffer into self-contained base64 data URI for single-file .gltf download
         with open(tpl_path, "r", encoding="utf-8") as f:
             gltf_doc = json.load(f)
         for buf in gltf_doc.get("buffers", []):
@@ -2489,14 +3138,18 @@ def build_character_model(spec: dict, export_template_gltf: bool = False, sync_p
 
 
 def main():
-    for idx, spec in enumerate(CHARACTER_SPECS):
-        is_canonical = spec["filename"] == "char_swordsman_default.glb"
-        build_character_model(
-            spec,
-            export_template_gltf=is_canonical,
-            sync_player_fallback=is_canonical,
-        )
-    print(f"[Characters] Done! Generated {len(CHARACTER_SPECS)} realistic 14-joint character GLBs + template in {OUT_DIR}")
+    count = 0
+    for spec in CHARACTER_SPECS:
+        for gender in ("MALE", "FEMALE"):
+            is_canonical = spec["base_name"] == "char_swordsman_default" and gender == "MALE"
+            build_character_model(
+                spec,
+                gender=gender,
+                export_template_gltf=is_canonical,
+                sync_player_fallback=is_canonical,
+            )
+            count += 1
+    print(f"[Characters] Done! Generated {count} heroic faceted low-poly character GLBs (Male & Female) + template in {OUT_DIR}")
 
 
 if __name__ == "__main__":

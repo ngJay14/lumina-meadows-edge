@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { gameRefs } from '../../store/gameRefs';
 import { useGameStore } from '../../store/useGameStore';
+import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
 
 const MELEE_HALF_ARC = 0.96; // ~110 deg melee swing cone centered on +Z
 const MAX_FAN_RAYS = 7;
@@ -80,6 +81,9 @@ export function AimTelegraph() {
       opacity: 0.22,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const rimMat = new THREE.MeshBasicMaterial({
       color: '#fde047',
@@ -87,6 +91,9 @@ export function AimTelegraph() {
       opacity: 0.88,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const subtleRingMat = new THREE.MeshBasicMaterial({
       color: '#fde047',
@@ -94,6 +101,9 @@ export function AimTelegraph() {
       opacity: 0.28,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const coneMat = new THREE.ShaderMaterial({
       vertexShader: CONE_VERT_SHADER,
@@ -106,6 +116,9 @@ export function AimTelegraph() {
       transparent: true,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     return { fillMat, rimMat, subtleRingMat, coneMat };
   }, []);
@@ -141,8 +154,14 @@ export function AimTelegraph() {
     }
 
     const p = gameRefs.playerVisualPosition;
+    const curSurface =
+      store.mode !== 'PVP' && !store.tutorialMode
+        ? evaluateLiveWorldSurface(p.x, p.z)
+        : null;
+    // Stay cleanly above terrain (0.0), water (0.056), boss stone slabs (0.10..0.12), rune rings (0.13), and bridges (0.34)
+    const surfaceY = Math.max(0.18, (curSurface?.elevationY ?? 0) + 0.14);
     root.visible = true;
-    root.position.set(p.x, 0.09, p.z);
+    root.position.set(p.x, surfaceY, p.z);
     root.rotation.set(0, ap.yaw, 0);
 
     const pulse = 0.85 + Math.sin(state.clock.elapsedTime * 9.0) * 0.15;
@@ -324,35 +343,35 @@ export function AimTelegraph() {
     <group ref={rootRef} visible={false}>
       {/* 1. MELEE CONE TELEGRAPH */}
       <group ref={meleeGroupRef} visible={false}>
-        <mesh rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat} renderOrder={25}>
           <ringGeometry args={[0.96, 1.0, 40]} />
         </mesh>
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]} material={mats.fillMat}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]} material={mats.fillMat} renderOrder={25}>
           <circleGeometry args={[1, 28, -Math.PI / 2 - MELEE_HALF_ARC, MELEE_HALF_ARC * 2]} />
         </mesh>
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} material={mats.rimMat}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} material={mats.rimMat} renderOrder={26}>
           <ringGeometry args={[0.91, 1.0, 28, 1, -Math.PI / 2 - MELEE_HALF_ARC, MELEE_HALF_ARC * 2]} />
         </mesh>
-        <mesh position={[0, 0.015, 0.72]} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat}>
+        <mesh position={[0, 0.015, 0.72]} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat} renderOrder={26}>
           <coneGeometry args={[0.16, 0.34, 3]} />
         </mesh>
       </group>
 
       {/* 2. BOW / DASH / RADIANT WAVE / SKILL BOX LINE TELEGRAPH */}
       <group ref={lineGroupRef} visible={false}>
-        <mesh ref={lineRangeRingRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat}>
+        <mesh ref={lineRangeRingRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat} renderOrder={25}>
           <ringGeometry args={[0.985, 1.0, 48]} />
         </mesh>
-        <mesh ref={lineBodyRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat}>
+        <mesh ref={lineBodyRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat} renderOrder={25}>
           <planeGeometry args={[1, 1]} />
         </mesh>
-        <mesh ref={lineEdgeLRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.rimMat}>
+        <mesh ref={lineEdgeLRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.rimMat} renderOrder={26}>
           <planeGeometry args={[1, 1]} />
         </mesh>
-        <mesh ref={lineEdgeRRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.rimMat}>
+        <mesh ref={lineEdgeRRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.rimMat} renderOrder={26}>
           <planeGeometry args={[1, 1]} />
         </mesh>
-        <mesh ref={lineTipRef} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat}>
+        <mesh ref={lineTipRef} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat} renderOrder={26}>
           <coneGeometry args={[0.5, 1, 3]} />
         </mesh>
       </group>
@@ -360,40 +379,40 @@ export function AimTelegraph() {
       {/* 3. AoE CIRCLE / RING (SOLAR WHIRLWIND + SKILL CIRCLE/RING/SELF_BUFF + DIRECTIONAL POINTER) */}
       <group ref={circleGroupRef} visible={false}>
         <group ref={circleZoneRef}>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat} renderOrder={25}>
             <circleGeometry args={[1, 36]} />
           </mesh>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} material={mats.rimMat}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} material={mats.rimMat} renderOrder={26}>
             <ringGeometry args={[0.93, 1.0, 36]} />
           </mesh>
         </group>
-        <mesh ref={circleArrowShaftRef} visible={false} rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat}>
+        <mesh ref={circleArrowShaftRef} visible={false} rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat} renderOrder={25}>
           <planeGeometry args={[1, 1]} />
         </mesh>
-        <mesh ref={circleArrowTipRef} visible={false} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat}>
+        <mesh ref={circleArrowTipRef} visible={false} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat} renderOrder={26}>
           <coneGeometry args={[0.5, 1, 3]} />
         </mesh>
       </group>
 
       {/* 4. DYNAMIC-ANGLE SKILL CONE + FORWARD DIRECTIONAL ARROW */}
       <group ref={coneGroupRef} visible={false}>
-        <mesh ref={coneRangeRingRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat}>
+        <mesh ref={coneRangeRingRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat} renderOrder={25}>
           <ringGeometry args={[0.985, 1.0, 44]} />
         </mesh>
-        <mesh ref={coneSectorRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]} material={mats.coneMat}>
+        <mesh ref={coneSectorRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]} material={mats.coneMat} renderOrder={25}>
           <circleGeometry args={[1, 40]} />
         </mesh>
-        <mesh ref={coneArrowShaftRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat}>
+        <mesh ref={coneArrowShaftRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.fillMat} renderOrder={25}>
           <planeGeometry args={[1, 1]} />
         </mesh>
-        <mesh ref={coneArrowTipRef} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat}>
+        <mesh ref={coneArrowTipRef} rotation={[Math.PI / 2, 0, 0]} material={mats.rimMat} renderOrder={26}>
           <coneGeometry args={[0.5, 1, 3]} />
         </mesh>
       </group>
 
       {/* 5. MULTI-ARROW FAN (STARLIGHT VOLLEY & SKILL PROJECTILE FAN 2..7 ARROWS) */}
       <group ref={fanGroupRef} visible={false}>
-        <mesh ref={fanRangeRingRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat}>
+        <mesh ref={fanRangeRingRef} rotation={[-Math.PI / 2, 0, 0]} material={mats.subtleRingMat} renderOrder={25}>
           <ringGeometry args={[0.985, 1.0, 48]} />
         </mesh>
         {FAN_SLOTS.map((idx) => (
@@ -410,6 +429,7 @@ export function AimTelegraph() {
               }}
               rotation={[-Math.PI / 2, 0, 0]}
               material={mats.fillMat}
+              renderOrder={25}
             >
               <planeGeometry args={[1, 1]} />
             </mesh>
@@ -419,6 +439,7 @@ export function AimTelegraph() {
               }}
               rotation={[Math.PI / 2, 0, 0]}
               material={mats.rimMat}
+              renderOrder={26}
             >
               <coneGeometry args={[0.5, 1, 3]} />
             </mesh>

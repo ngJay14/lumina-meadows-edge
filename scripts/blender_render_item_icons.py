@@ -34,13 +34,31 @@ ICON_SPECS = [
     ("mana_stone_bloodmoon", "mana_stone_bloodmoon.glb", "HERO_ITEM", "#EF4444"),
     ("mana_stone_ancient", "mana_stone_ancient.glb", "HERO_ITEM", "#FACC15"),
 
-    # 6 Weapons
+    # 6 Legacy Weapons
     ("rusty-short-sword", "weapon_sword.glb", "SWORD_DIAG", "#CBD5E1"),
     ("meadow-blade", "weapon_meadow_blade.glb", "SWORD_DIAG", "#2ECC71"),
     ("sunfire-claymore", "weapon_sunfire_claymore.glb", "SWORD_DIAG", "#F97316"),
     ("luminas-lightbringer", "weapon_lightbringer.glb", "SWORD_DIAG", "#FACC15"),
     ("hunters-shortbow", "weapon_bow.glb", "BOW_DIAG", "#D97706"),
     ("starlight-longbow", "weapon_starlight_longbow.glb", "BOW_DIAG", "#A855F7"),
+
+    # 16 New Class-Specific Weapons
+    ("oak-buckler", "weapon_oak_buckler.glb", "HERO_ITEM", "#D97706"),
+    ("aegis-kite-shield", "weapon_aegis_kite_shield.glb", "HERO_ITEM", "#38BDF8"),
+    ("frostbrand-blade", "weapon_frostbrand_blade.glb", "SWORD_DIAG", "#38BDF8"),
+    ("windrunner-bow", "weapon_windrunner_bow.glb", "BOW_DIAG", "#4ADE80"),
+    ("scout-hand-crossbow", "weapon_scout_crossbow.glb", "HERO_ITEM", "#94A3B8"),
+    ("astral-repeater", "weapon_astral_repeater.glb", "HERO_ITEM", "#C084FC"),
+    ("iron-fang-dagger", "weapon_iron_fang_dagger.glb", "SWORD_DIAG", "#CBD5E1"),
+    ("venom-stiletto", "weapon_venom_stiletto.glb", "SWORD_DIAG", "#22C55E"),
+    ("bloodmoon-twinblade", "weapon_bloodmoon_twinblade.glb", "SWORD_DIAG", "#FB7185"),
+    ("shadow-kunai", "weapon_shadow_kunai.glb", "SWORD_DIAG", "#A855F7"),
+    ("eclipse-shuriken", "weapon_eclipse_shuriken.glb", "HERO_ITEM", "#F43F5E"),
+    ("apprentice-oak-staff", "weapon_oak_staff.glb", "SWORD_DIAG", "#38BDF8"),
+    ("frost-scepter", "weapon_frost_scepter.glb", "SWORD_DIAG", "#22D3EE"),
+    ("astral-archstaff", "weapon_astral_archstaff.glb", "SWORD_DIAG", "#C084FC"),
+    ("lumina-focus-orb", "weapon_lumina_orb.glb", "HERO_ITEM", "#38BDF8"),
+    ("ashfall-grimoire", "weapon_ashfall_grimoire.glb", "HERO_ITEM", "#F97316"),
 
     # 9 Consumables, Torch, Tactical, Ammo, Repair
     ("item_health_potion", "item_health_potion.glb", "HERO_ITEM", "#FB7185"),
@@ -281,7 +299,12 @@ def render_icon(stem: str, glb_file: str, pose: str, accent_hex: str):
 
 def main():
     only_prefix = os.environ.get("ONLY_PREFIX", "").strip()
-    specs = [s for s in ICON_SPECS if not only_prefix or s[0].startswith(only_prefix)]
+    only_missing = os.environ.get("ONLY_MISSING", "").strip() in ("1", "true", "yes")
+    specs = [
+        s for s in ICON_SPECS
+        if (not only_prefix or s[0].startswith(only_prefix))
+        and (not only_missing or not os.path.exists(os.path.join(OUT_DIR, f"{s[0]}.png")))
+    ]
     print(f"=== Rendering {len(specs)} 2D Transparent PNG Icons via Blender Cycles ===")
     for stem, glb_file, pose, accent_hex in specs:
         render_icon(stem, glb_file, pose, accent_hex)

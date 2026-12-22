@@ -30,7 +30,18 @@ export interface BossArena {
 }
 
 export type Rarity = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
-export type WeaponType = 'SWORD' | 'GREATSWORD' | 'BOW';
+export type WeaponType =
+  | 'SWORD'
+  | 'GREATSWORD'
+  | 'BOW'
+  | 'STAFF'
+  | 'SPEAR'
+  | 'DAGGER'
+  | 'SHIELD'
+  | 'CROSSBOW'
+  | 'THROWING'
+  | 'ORB'
+  | 'GRIMOIRE';
 export type ItemType = 'WEAPON' | 'POTION' | 'EMBER' | 'MANA_STONE' | 'ITEM' | 'CURRENCY';
 export type PlayerState =
   | 'IDLE'

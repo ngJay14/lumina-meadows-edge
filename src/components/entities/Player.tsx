@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { clientCollisionWorld } from '../../utils/clientCollisionWorld';
 import { useGameStore } from '../../store/useGameStore';
 import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemAssetStore';
-import { evaluateLiveWorldSurface } from '../../data/worldRegionsStore';
+import { evaluateLiveWorldSurface, sampleLiveBiomeAt } from '../../data/worldRegionsStore';
 import { gameRefs } from '../../store/gameRefs';
 import { mobileInput } from '../../store/mobileInput';
 import { multiplayerClient } from '../../net/multiplayerClient';
@@ -40,13 +40,23 @@ import {
   sampleDynamicSlowZoneAt,
 } from '../../data/dynamicMapAssets';
 import { stepStaminaState, tryConsumeInstantStamina } from '../../../shared/staminaEngine.mjs';
+import { matchesKeybind } from '../../../shared/keybindsConfig.mjs';
 import { testTargetInDamageZone } from '../../../shared/characterSkillEngine.mjs';
-import { resolveFieldVfxStyle, resolveSkillVfxPreset } from '../../../shared/characterTypes.mjs';
+import {
+  canCharacterUseWeapon,
+  resolveFieldVfxStyle,
+  resolveSkillVfxPreset,
+  resolveSkinModelUrlForGender,
+} from '../../../shared/characterTypes.mjs';
+import { getWeaponCombatStyle } from '../../../shared/itemAssetTypes.mjs';
 import {
   getActiveCharacterDef,
+  getActiveGender,
   getActiveSkinDef,
   useCharacterStore,
 } from '../../store/useCharacterStore';
+import { useNpcStore } from '../../store/useNpcStore';
+import { emitGameplayEvent } from '../../systems/gameplayEventBus';
 import { CharacterSkillVfx3D } from '../shared/CharacterSkillVfx3D';
 import { soundEngine } from '../../utils/audio';
 import { slerpYaw } from '../../utils/animationMixer';
@@ -66,6 +76,8 @@ const _dodgeDir = new THREE.Vector3(0, 0, -1);
 const _staminaStepInput = {
   wantsSprint: false,
   isMoving: false,
+  isSwimming: false,
+  waterDepth: 'NONE' as 'NONE' | 'SHALLOW' | 'DEEP',
   isStunned: false,
   isDead: false,
   isDowned: false,
@@ -93,6 +105,8 @@ export function Player() {
     atkMult: 1,
   });
   const lastIsSwimmingRef = useRef(false);
+  const lastIsDrowningRef = useRef(false);
+  const lastWaterDepthRef = useRef<'NONE' | 'SHALLOW' | 'DEEP'>('NONE');
   const visualGroupRef = useRef<THREE.Group>(null);
 
   // Zero-re-render DOM refs for local player's overhead Level, HP & Stamina bar
@@ -168,6 +182,8 @@ export function Player() {
   const dodgeStartRef = useRef(0);
   const dodgeUntilRef = useRef(0);
   const lastCleanupRef = useRef(0);
+  const lastBasicStamWarnRef = useRef(0);
+  const lastRegionIdRef = useRef<string>('');
   const appliedResetCounterRef = useRef(resetCounter);
   const pcAimKindRef = useRef<'MELEE' | 'BOW' | 'ART' | 'SKILL' | null>(null);
   const pcAimSourceRef = useRef<
@@ -215,9 +231,14 @@ export function Player() {
     gameRefs.inMudSlow = false;
     gameRefs.inBossMud = false;
     gameRefs.isSwimmingLocal = false;
+    gameRefs.isDrowningLocal = false;
+    gameRefs.waterDepthLocal = 'NONE';
+    gameRefs.lastDrownDotAt = 0;
     lastIsSwimmingRef.current = false;
+    lastIsDrowningRef.current = false;
+    lastWaterDepthRef.current = 'NONE';
     surfaceOffsetYRef.current = 0;
-    useGameStore.getState().setIsSwimming(false);
+    useGameStore.getState().setSwimmingState(false, false, 'NONE');
     gameRefs.lastBossMudDotAt = 0;
   }, [resetCounter]);
 
@@ -307,6 +328,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      Boolean(useNpcStore.getState().activeModal) ||
       store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
@@ -324,11 +346,45 @@ export function Player() {
     }
 
     const weapon = store.player.equippedMelee;
-    const speedMult = weapon.attackSpeedMultiplier;
+    const activeChar = getActiveCharacterDef();
+    if (activeChar && !weapon.isUnarmed && !canCharacterUseWeapon(activeChar, weapon.type, 'PRIMARY')) {
+      store.reconcileWeaponsForCharacter(activeChar);
+      return;
+    }
 
-    const nextStep = now <= comboResetAtRef.current ? (attackStepRef.current % 3) + 1 : 1;
-    attackStepRef.current = nextStep;
-    comboResetAtRef.current = now + 1100;
+    // Dynamic per-character basic attack stamina/mana cost
+    const basicStamCost = activeChar?.baseStats?.basicAttackUsesStamina
+      ? Math.max(0, Number(activeChar.baseStats.basicAttackStaminaCost) || 0)
+      : 0;
+    if (basicStamCost > 0) {
+      const stamCfg = getLiveGameConfig().stamina;
+      const stamRes = tryConsumeInstantStamina(gameRefs.staminaState, basicStamCost, stamCfg, now);
+      if (!stamRes.ok) {
+        if (now - lastBasicStamWarnRef.current > 700) {
+          lastBasicStamWarnRef.current = now;
+          store.showEventBanner(
+            store.language === 'en'
+              ? stamRes.reason === 'EXHAUSTED'
+                ? '⚡ Exhausted! Recover Stamina/Mana before attacking.'
+                : `⚡ Not enough Stamina/Mana (need ${basicStamCost})!`
+              : stamRes.reason === 'EXHAUSTED'
+                ? '⚡ Đang kiệt sức! Chờ hồi Thể Lực/Mana trước khi đánh.'
+                : `⚡ Không đủ Thể Lực/Mana để đánh thường (cần ${basicStamCost})!`,
+            1400
+          );
+        }
+        return;
+      }
+      store.syncStaminaHud(
+        gameRefs.staminaState.current,
+        gameRefs.staminaState.max,
+        gameRefs.staminaState.isExhausted
+      );
+    }
+    const speedMult = weapon.attackSpeedMultiplier;
+    const combatStyle = getWeaponCombatStyle(weapon.type);
+    const activeSkin = getActiveSkinDef();
+    const skinWeaponTint = activeSkin?.skinVfx?.weaponGlowHex || weapon.colorHex;
 
     const p = gameRefs.playerPosition;
     const aimYaw =
@@ -340,6 +396,64 @@ export function Player() {
     attackYawRef.current = aimYaw;
     targetYawRef.current = aimYaw;
     gameRefs.playerYaw = aimYaw;
+
+    // Ranged Primary Weapons (Ranger's Bow, Mage's Staff, Throwing) fire projectiles on LMB!
+    if (combatStyle === 'RANGED_ARROW' || combatStyle === 'RANGED_MAGIC' || combatStyle === 'RANGED_THROWN') {
+      if (combatStyle === 'RANGED_ARROW' && weapon.type === 'BOW') {
+        if (!store.consumeArrow()) return;
+      }
+      const dirX = Math.sin(aimYaw);
+      const dirZ = Math.cos(aimYaw);
+      const projSpeed =
+        combatStyle === 'RANGED_ARROW'
+          ? (store.player.perks.includes('BOW_MASTER') ? 24 * 1.15 : 24)
+          : combatStyle === 'RANGED_MAGIC'
+            ? 20
+            : 22;
+      const { damage, isCrit } = store.calculatePlayerDamage(weapon, 1.0, 0);
+      store.breakLocalStealth();
+      const cdMs = Math.round(390 / Math.max(0.5, speedMult));
+      gameRefs.attackCooldownUntil = now + cdMs;
+      gameRefs.attackCooldownDurationMs = cdMs;
+      castLockUntilRef.current = now + Math.min(200, Math.round(cdMs * 0.55));
+      if (combatStyle === 'RANGED_ARROW') {
+        bowVisualUntilRef.current = now + 340;
+        bowReleaseAtRef.current = now;
+        soundEngine.playBowRelease();
+      } else {
+        attackDurationRef.current = 0.28 / Math.max(0.5, speedMult);
+        attackStartRef.current = now;
+        attackActiveRef.current = true;
+        attackHitAppliedRef.current = true; // Damage handled by projectile
+        soundEngine.playSwordSwing(1);
+      }
+      const projKind =
+        combatStyle === 'RANGED_MAGIC'
+          ? ('ARCANE_BOLT' as const)
+          : combatStyle === 'RANGED_THROWN'
+            ? ('SHURIKEN' as const)
+            : ('ARROW' as const);
+      const payload = {
+        owner: 'PLAYER' as const,
+        kind: projKind,
+        position: [p.x + dirX * 0.85, 1.0, p.z + dirZ * 0.85] as [number, number, number],
+        velocity: [dirX * projSpeed, 0, dirZ * projSpeed] as [number, number, number],
+        damage,
+        isCrit,
+        radius: combatStyle === 'RANGED_MAGIC' ? 0.52 : 0.42,
+        color: skinWeaponTint,
+        maxLifeMs: (Math.max(8, weapon.range) / projSpeed) * 1000,
+      };
+      store.spawnProjectile(payload);
+      if (store.mode === 'COOP' || store.mode === 'PVP') {
+        multiplayerClient.sendGameEvent('PROJECTILE_SPAWN', payload, 'OTHERS');
+      }
+      return;
+    }
+
+    const nextStep = now <= comboResetAtRef.current ? (attackStepRef.current % 3) + 1 : 1;
+    attackStepRef.current = nextStep;
+    comboResetAtRef.current = now + 1100;
 
     const swingDuration = (nextStep === 3 ? 0.38 : 0.3) / speedMult;
     attackDurationRef.current = swingDuration;
@@ -359,7 +473,7 @@ export function Player() {
       position: [p.x, 0.95, p.z] as [number, number, number],
       yaw: aimYaw,
       range: weapon.range,
-      color: weapon.colorHex,
+      color: skinWeaponTint,
       comboStep: nextStep,
     };
     store.addSlashVfx(slashPayload);
@@ -378,6 +492,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      Boolean(useNpcStore.getState().activeModal) ||
       store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
@@ -397,12 +512,57 @@ export function Player() {
     const bow = store.player.equippedBow;
     if (bow.isUnarmed) {
       store.showEventBanner(
-        store.language === 'en' ? '🏹 No Bow equipped!' : '🏹 Chưa trang bị Cung!',
+        store.language === 'en' ? '⚔️ No Secondary Weapon equipped!' : '⚔️ Chưa trang bị Vũ Khí Phụ!',
         1600
       );
       return;
     }
-    if (!store.consumeArrow()) return;
+    const activeChar = getActiveCharacterDef();
+    if (activeChar && !canCharacterUseWeapon(activeChar, bow.type, 'SECONDARY')) {
+      store.reconcileWeaponsForCharacter(activeChar);
+      store.showEventBanner(
+        store.language === 'en'
+          ? `🚫 ${activeChar.name.en} cannot use this secondary weapon!`
+          : `🚫 ${activeChar.name.vi} không thể sử dụng vũ khí phụ này!`,
+        2000
+      );
+      return;
+    }
+    const secStyle = getWeaponCombatStyle(bow.type);
+    // Dynamic per-character secondary attack stamina/mana cost
+    const secStamCost = activeChar?.baseStats?.secondaryAttackUsesStamina
+      ? Math.max(0, Number(activeChar.baseStats.secondaryAttackStaminaCost) || 0)
+      : 0;
+    if (secStamCost > 0) {
+      const stamCfg = getLiveGameConfig().stamina;
+      const stamRes = tryConsumeInstantStamina(gameRefs.staminaState, secStamCost, stamCfg, now);
+      if (!stamRes.ok) {
+        if (now - lastBasicStamWarnRef.current > 700) {
+          lastBasicStamWarnRef.current = now;
+          store.showEventBanner(
+            store.language === 'en'
+              ? stamRes.reason === 'EXHAUSTED'
+                ? '⚡ Exhausted! Recover Stamina/Mana first.'
+                : `⚡ Not enough Stamina/Mana (need ${secStamCost})!`
+              : stamRes.reason === 'EXHAUSTED'
+                ? '⚡ Đang kiệt sức! Chờ hồi Thể Lực/Mana.'
+                : `⚡ Không đủ Thể Lực/Mana cho đòn đánh phụ (cần ${secStamCost})!`,
+            1400
+          );
+        }
+        return;
+      }
+      store.syncStaminaHud(
+        gameRefs.staminaState.current,
+        gameRefs.staminaState.max,
+        gameRefs.staminaState.isExhausted
+      );
+    }
+    if (secStyle === 'RANGED_ARROW' && bow.type === 'BOW') {
+      if (!store.consumeArrow()) return;
+    }
+    const activeSkin = getActiveSkinDef();
+    const secTint = activeSkin?.skinVfx?.weaponGlowHex || bow.colorHex;
     const p = gameRefs.playerPosition;
     let dirX: number;
     let dirZ: number;
@@ -413,7 +573,7 @@ export function Player() {
       dirX = Math.sin(aimYaw);
       dirZ = Math.cos(aimYaw);
     } else if (useTouchAutoAim) {
-      const auto = resolveTouchAimDir(Math.min(18, bow.range));
+      const auto = resolveTouchAimDir(Math.min(18, Math.max(4, bow.range)));
       dirX = auto.dirX;
       dirZ = auto.dirZ;
       aimYaw = auto.yaw;
@@ -429,31 +589,123 @@ export function Player() {
 
     targetYawRef.current = aimYaw;
     gameRefs.playerYaw = aimYaw;
-
-    const arrowSpeed = store.player.perks.includes('BOW_MASTER') ? 24 * 1.15 : 24;
-    const { damage, isCrit } = store.calculatePlayerDamage(bow, 1.0, 0);
     store.breakLocalStealth();
 
-    const bowCdMs = Math.round(420 / bow.attackSpeedMultiplier);
+    // Shield Bash (SHIELD on RMB) or Off-hand Melee (SWORD/DAGGER on RMB)
+    if (secStyle === 'SHIELD_BASH' || secStyle === 'MELEE') {
+      const secCdMs = Math.round((secStyle === 'SHIELD_BASH' ? 680 : 340) / Math.max(0.5, bow.attackSpeedMultiplier));
+      bowCooldownUntilRef.current = now + secCdMs;
+      castLockUntilRef.current = now + 220;
+      store.setBowCooldown(now + secCdMs, secCdMs);
+      soundEngine.playSwordSwing(secStyle === 'SHIELD_BASH' ? 3 : 2);
+      const bashRange = Math.max(2.3, bow.range + 0.55);
+      const mult = secStyle === 'SHIELD_BASH' ? 1.15 : 0.95;
+      const kbPower = secStyle === 'SHIELD_BASH' ? 2.6 : 1.0;
+
+      if (secStyle === 'SHIELD_BASH') {
+        const ringPayload = {
+          position: [p.x + dirX * 1.1, 0.2, p.z + dirZ * 1.1] as [number, number, number],
+          maxRadius: bashRange,
+          color: secTint,
+          durationMs: 360,
+        };
+        store.addRingVfx(ringPayload);
+        if (store.mode === 'COOP' || store.mode === 'PVP') {
+          multiplayerClient.sendGameEvent('RING_VFX', ringPayload, 'OTHERS');
+        }
+      } else {
+        const slashPayload = {
+          position: [p.x, 0.92, p.z] as [number, number, number],
+          yaw: aimYaw,
+          range: bashRange,
+          color: secTint,
+          comboStep: 2,
+        };
+        store.addSlashVfx(slashPayload);
+        if (store.mode === 'COOP' || store.mode === 'PVP') {
+          multiplayerClient.sendGameEvent('PLAYER_SLASH', slashPayload, 'OTHERS');
+        }
+      }
+
+      const getDomain = (x: number, z: number): string | null => {
+        const a = getBossArenaAtPoint(x, z);
+        if (!a) return null;
+        const b = store.bosses.find((entry) => entry.id === a.arenaId);
+        return b && b.active && !b.defeated ? a.arenaId : null;
+      };
+      const localDomain = getDomain(p.x, p.z);
+      for (const enemy of store.enemies) {
+        if (enemy.state === 'DEAD') continue;
+        const ep = gameRefs.enemyPositions.get(enemy.id);
+        if (!ep || getDomain(ep.x, ep.z) !== localDomain) continue;
+        const dx = ep.x - p.x;
+        const dz = ep.z - p.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= bashRange) {
+          const dot = (dx * dirX + dz * dirZ) / (dist || 1);
+          if (dot >= 0.15 || dist <= 1.2) {
+            store.damageEnemy(enemy.id, bow, mult, [dirX * kbPower, dirZ * kbPower]);
+          }
+        }
+      }
+      for (const b of store.bosses) {
+        if (!b.active || b.defeated || localDomain !== b.id) continue;
+        const bp = gameRefs.bossPositions.get(b.id);
+        const bx = bp ? bp.x : b.position[0];
+        const bz = bp ? bp.z : b.position[2];
+        if (Math.hypot(bx - p.x, bz - p.z) <= bashRange + 1.0) {
+          store.damageBoss(bow, mult, [dirX * kbPower, dirZ * kbPower], b.id);
+        }
+      }
+      if (store.mode === 'PVP') {
+        for (const rp of gameRefs.remotePlayers.values()) {
+          if (!rp.alive || rp.hp <= 0 || rp.playerState === 'DEAD') continue;
+          const dx = rp.currentPos.x - p.x;
+          const dz = rp.currentPos.z - p.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist <= bashRange && ((dx * dirX + dz * dirZ) / (dist || 1) >= 0.15 || dist <= 1.2)) {
+            store.damageRemotePlayer(rp.id, bow, mult, [dirX * kbPower, dirZ * kbPower]);
+          }
+        }
+      }
+      return;
+    }
+
+    const arrowSpeed =
+      secStyle === 'RANGED_ARROW'
+        ? (store.player.perks.includes('BOW_MASTER') ? 24 * 1.15 : 24)
+        : secStyle === 'RANGED_MAGIC'
+          ? 20
+          : 23;
+    const { damage, isCrit } = store.calculatePlayerDamage(bow, 1.0, 0);
+
+    const bowCdMs = Math.round(420 / Math.max(0.5, bow.attackSpeedMultiplier));
     bowCooldownUntilRef.current = now + bowCdMs;
     bowVisualUntilRef.current = now + 360;
     bowReleaseAtRef.current = now;
     bowAimStartRef.current = 0;
-    castLockUntilRef.current = now + 220;
+    castLockUntilRef.current = now + 200;
     store.setBowCooldown(now + bowCdMs, bowCdMs);
     store.setPlayerState('ATTACK_BOW');
     soundEngine.playBowRelease();
 
+    const projKind =
+      secStyle === 'RANGED_MAGIC'
+        ? ('ARCANE_BOLT' as const)
+        : secStyle === 'RANGED_THROWN'
+          ? ('SHURIKEN' as const)
+          : ('ARROW' as const);
+
     const arrowPayload = {
       owner: 'PLAYER' as const,
-      kind: 'ARROW' as const,
-      position: [p.x + dirX * 0.85, 1.05, p.z + dirZ * 0.85] as [number, number, number],
+      kind: projKind,
+      position: [p.x + dirX * 0.85, 1.02, p.z + dirZ * 0.85] as [number, number, number],
       velocity: [dirX * arrowSpeed, 0, dirZ * arrowSpeed] as [number, number, number],
       damage,
       isCrit,
-      radius: 0.42,
-      color: bow.colorHex,
-      maxLifeMs: (bow.range / arrowSpeed) * 1000,
+      radius: secStyle === 'RANGED_MAGIC' ? 0.54 : 0.42,
+      color: secTint,
+      maxLifeMs: (Math.max(8, bow.range) / arrowSpeed) * 1000,
     };
     store.spawnProjectile(arrowPayload);
     if (store.mode === 'COOP' || store.mode === 'PVP') {
@@ -475,6 +727,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      Boolean(useNpcStore.getState().activeModal) ||
       store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
@@ -572,9 +825,6 @@ export function Player() {
         const cx = startX + dirX * dist;
         const cz = startZ + dirZ * dist;
         if (isPointBlockedBySolidObstacle(cx, cz, 0.55)) break;
-        if (store.mode !== 'PVP' && !store.tutorialMode && !evaluateLiveWorldSurface(cx, cz).walkable) {
-          break;
-        }
         if (
           gameRefs.isLockedInBossArena &&
           lockedBoss &&
@@ -796,6 +1046,7 @@ export function Player() {
   };
 
   const performDodge = () => {
+    if (gameRefs.isSwimmingLocal) return;
     const store = useGameStore.getState();
     if (
       !store.started ||
@@ -804,6 +1055,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      Boolean(useNpcStore.getState().activeModal) ||
       store.portalModalOpen ||
       store.pauseOpen ||
       store.playerState === 'DOWNED'
@@ -1001,7 +1253,14 @@ export function Player() {
       if (nowTs < dodgeUntilRef.current || nowTs < castLockUntilRef.current) return false;
       if (kind === 'MELEE') return nowTs >= gameRefs.attackCooldownUntil;
       if (kind === 'BOW') {
-        return nowTs >= bowCooldownUntilRef.current && nowTs >= s.bowCooldownUntil && s.player.arrows > 0;
+        const sec = s.player.equippedBow;
+        if (sec.isUnarmed) return false;
+        const needsArrows = sec.type === 'BOW';
+        return (
+          nowTs >= bowCooldownUntilRef.current &&
+          nowTs >= s.bowCooldownUntil &&
+          (!needsArrows || s.player.arrows > 0)
+        );
       }
       return nowTs >= s.weaponArtCooldownUntil;
     };
@@ -1061,48 +1320,31 @@ export function Player() {
       }
 
       const code = e.code;
+      const kb = getLiveGameConfig().keybinds;
       const storeNow = useGameStore.getState();
       if (storeNow.isSpectating && !storeNow.pvpMatchEnded) {
-        if (code === 'KeyA' || code === 'ArrowLeft') {
+        if (matchesKeybind(code, 'moveLeft', kb) || code === 'ArrowLeft') {
           if (!e.repeat) storeNow.cycleSpectator(-1);
           return;
         }
-        if (code === 'KeyD' || code === 'ArrowRight') {
+        if (matchesKeybind(code, 'moveRight', kb) || code === 'ArrowRight') {
           if (!e.repeat) storeNow.cycleSpectator(1);
           return;
         }
       }
 
-      if (code === 'KeyW' || code === 'ArrowUp') KEYS.up = true;
-      if (code === 'KeyS' || code === 'ArrowDown') KEYS.down = true;
-      if (code === 'KeyA' || code === 'ArrowLeft') KEYS.left = true;
-      if (code === 'KeyD' || code === 'ArrowRight') KEYS.right = true;
-      if (code === 'ShiftLeft' || code === 'ShiftRight') KEYS.shift = true;
+      if (matchesKeybind(code, 'moveUp', kb)) KEYS.up = true;
+      if (matchesKeybind(code, 'moveDown', kb)) KEYS.down = true;
+      if (matchesKeybind(code, 'moveLeft', kb)) KEYS.left = true;
+      if (matchesKeybind(code, 'moveRight', kb)) KEYS.right = true;
+      if (matchesKeybind(code, 'sprint', kb)) KEYS.shift = true;
 
       // Block OS key-repeat spam on ALL skill/action keys!
       if (e.repeat) return;
 
-      if (code === 'Space') {
-        e.preventDefault();
-        cancelPcAim();
-        performDodge();
-      } else if (code === 'KeyE') {
-        if (canBeginAim() && isSkillReady('BOW')) {
-          const p = gameRefs.playerPosition;
-          const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
-          pcAimKindRef.current = 'BOW';
-          pcAimSourceRef.current = 'KEY_E';
-          syncAimVisualForKind('BOW', yaw, true);
-        }
-      } else if (code === 'KeyR') {
-        if (canBeginAim() && isSkillReady('ART')) {
-          const p = gameRefs.playerPosition;
-          const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
-          pcAimKindRef.current = 'ART';
-          pcAimSourceRef.current = 'KEY_R';
-          syncAimVisualForKind('ART', yaw, true);
-        }
-      } else if (code === 'Escape') {
+      const swimmingNow = gameRefs.isSwimmingLocal;
+
+      if (code === 'Escape') {
         resetAllInputs();
         if (storeNow.forgeOpen) {
           storeNow.toggleForge(false);
@@ -1117,11 +1359,55 @@ export function Player() {
         ) {
           storeNow.togglePause();
         }
-      } else if (storeNow.pauseOpen) {
         return;
-      } else if (code === 'KeyG') {
+      }
+
+      if (storeNow.pauseOpen) return;
+
+      if (matchesKeybind(code, 'muteAudio', kb)) {
+        if (storeNow.started) storeNow.toggleMute();
+        return;
+      }
+
+      // Stamina Potion is explicitly allowed even while swimming / drowning!
+      if (matchesKeybind(code, 'staminaItem', kb)) {
+        if (!storeNow.isSpectating && !storeNow.pvpMatchEnded && storeNow.playerState !== 'DOWNED') {
+          storeNow.useStaminaItem();
+        }
+        return;
+      }
+
+      // While swimming, lock ALL other combat, skills, dodge, items, and modal actions (swim + stamina potion only!)
+      if (swimmingNow) {
+        if (matchesKeybind(code, 'dodge', kb) || matchesKeybind(code, 'inventory', kb)) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if (matchesKeybind(code, 'dodge', kb)) {
+        e.preventDefault();
+        cancelPcAim();
+        performDodge();
+      } else if (matchesKeybind(code, 'secondaryAttack', kb)) {
+        if (canBeginAim() && isSkillReady('BOW')) {
+          const p = gameRefs.playerPosition;
+          const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
+          pcAimKindRef.current = 'BOW';
+          pcAimSourceRef.current = 'KEY_E';
+          syncAimVisualForKind('BOW', yaw, true);
+        }
+      } else if (matchesKeybind(code, 'weaponArt', kb)) {
+        if (canBeginAim() && isSkillReady('ART')) {
+          const p = gameRefs.playerPosition;
+          const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
+          pcAimKindRef.current = 'ART';
+          pcAimSourceRef.current = 'KEY_R';
+          syncAimVisualForKind('ART', yaw, true);
+        }
+      } else if (matchesKeybind(code, 'tacticalItem', kb)) {
         storeNow.useNextTacticalItem();
-      } else if (code === 'KeyX') {
+      } else if (matchesKeybind(code, 'dropWeapon', kb)) {
         if (
           storeNow.started &&
           !storeNow.gameOver &&
@@ -1134,13 +1420,9 @@ export function Player() {
         ) {
           storeNow.dropEquippedWeapon();
         }
-      } else if (code === 'KeyC') {
-        if (!storeNow.isSpectating && !storeNow.pvpMatchEnded && storeNow.playerState !== 'DOWNED') {
-          storeNow.useStaminaItem();
-        }
-      } else if (code === 'KeyT') {
-        if (!gameRefs.isSwimmingLocal) storeNow.useTorch();
-      } else if (code === 'KeyB') {
+      } else if (matchesKeybind(code, 'torch', kb)) {
+        storeNow.useTorch();
+      } else if (matchesKeybind(code, 'forge', kb)) {
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
           if (storeNow.forgeOpen) {
             storeNow.toggleForge(false);
@@ -1159,8 +1441,19 @@ export function Player() {
         const idx = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : 2;
         const chosen = storeNow.pendingPerkChoices[idx];
         if (chosen) storeNow.selectPerk(chosen);
-      } else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
-        const slotIdx = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : code === 'Digit3' ? 2 : 3;
+      } else if (
+        matchesKeybind(code, 'skill1', kb) ||
+        matchesKeybind(code, 'skill2', kb) ||
+        matchesKeybind(code, 'skill3', kb) ||
+        matchesKeybind(code, 'skill4', kb)
+      ) {
+        const slotIdx = matchesKeybind(code, 'skill1', kb)
+          ? 0
+          : matchesKeybind(code, 'skill2', kb)
+            ? 1
+            : matchesKeybind(code, 'skill3', kb)
+              ? 2
+              : 3;
         if (canBeginAim() && gameRefs.isCharacterSkillReady?.(slotIdx, true)) {
           const p = gameRefs.playerPosition;
           const yaw = Math.atan2(gameRefs.mouseWorldPos.x - p.x, gameRefs.mouseWorldPos.z - p.z);
@@ -1173,31 +1466,31 @@ export function Player() {
             | 'KEY_SKILL_3';
           syncSkillAimPreview(slotIdx, yaw, true);
         }
-      } else if (code === 'KeyQ') {
+      } else if (matchesKeybind(code, 'healPotion', kb)) {
         if (!storeNow.isSpectating && !storeNow.pvpMatchEnded && storeNow.playerState !== 'DOWNED') {
           storeNow.healPlayerWithPotion();
         }
-      } else if (code === 'KeyI' || code === 'Tab') {
+      } else if (matchesKeybind(code, 'inventory', kb)) {
         e.preventDefault();
         if (storeNow.started && !storeNow.gameOver && !storeNow.isSpectating && storeNow.playerState !== 'DOWNED') {
           resetAllInputs();
           storeNow.toggleInventory();
         }
-      } else if (code === 'KeyH') {
+      } else if (matchesKeybind(code, 'characterLocker', kb)) {
         if (storeNow.started && !storeNow.gameOver && storeNow.mode !== 'PVP' && !storeNow.isSpectating) {
           resetAllInputs();
           const cs = useCharacterStore.getState();
           cs.setLockerOpen(!cs.lockerOpen);
         }
-      } else if (code === 'KeyN') {
-        if (storeNow.started) {
-          storeNow.toggleMute();
-        }
-      } else if (code === 'KeyF') {
+      } else if (matchesKeybind(code, 'interact', kb)) {
         gameRefs.holdingInteractKey = true;
         if (storeNow.isSpectating || storeNow.pvpMatchEnded || storeNow.playerState === 'DOWNED') return;
+        const nearNpc = useNpcStore.getState().nearbyNpc;
         if (storeNow.nearbyLootId) {
           storeNow.pickupItem(storeNow.nearbyLootId);
+        } else if (nearNpc) {
+          resetAllInputs();
+          useNpcStore.getState().openNpcModal(nearNpc.npcId, nearNpc.instanceId);
         } else if (storeNow.nearbyPortalId) {
           resetAllInputs();
           storeNow.togglePortalModal(true);
@@ -1213,6 +1506,7 @@ export function Player() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       const code = e.code;
+      const kb = getLiveGameConfig().keybinds;
       if (code === 'MetaLeft' || code === 'MetaRight' || code === 'ControlLeft' || code === 'ControlRight' || code === 'AltLeft' || code === 'AltRight') {
         KEYS.up = false;
         KEYS.down = false;
@@ -1220,22 +1514,33 @@ export function Player() {
         KEYS.right = false;
         return;
       }
-      if (code === 'KeyW' || code === 'ArrowUp') KEYS.up = false;
-      if (code === 'KeyS' || code === 'ArrowDown') KEYS.down = false;
-      if (code === 'KeyA' || code === 'ArrowLeft') KEYS.left = false;
-      if (code === 'KeyD' || code === 'ArrowRight') KEYS.right = false;
-      if (code === 'ShiftLeft' || code === 'ShiftRight') KEYS.shift = false;
-      if (code === 'KeyF') gameRefs.holdingInteractKey = false;
-      if (code === 'KeyE' && pcAimSourceRef.current === 'KEY_E') {
+      if (matchesKeybind(code, 'moveUp', kb)) KEYS.up = false;
+      if (matchesKeybind(code, 'moveDown', kb)) KEYS.down = false;
+      if (matchesKeybind(code, 'moveLeft', kb)) KEYS.left = false;
+      if (matchesKeybind(code, 'moveRight', kb)) KEYS.right = false;
+      if (matchesKeybind(code, 'sprint', kb)) KEYS.shift = false;
+      if (matchesKeybind(code, 'interact', kb)) gameRefs.holdingInteractKey = false;
+      if (matchesKeybind(code, 'secondaryAttack', kb) && pcAimSourceRef.current === 'KEY_E') {
         const yaw = gameRefs.aimPreview.yaw;
         cancelPcAim();
         performBowAttack(false, yaw);
-      } else if (code === 'KeyR' && pcAimSourceRef.current === 'KEY_R') {
+      } else if (matchesKeybind(code, 'weaponArt', kb) && pcAimSourceRef.current === 'KEY_R') {
         const yaw = gameRefs.aimPreview.yaw;
         cancelPcAim();
         performWeaponArt(false, yaw);
-      } else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
-        const slotIdx = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : code === 'Digit3' ? 2 : 3;
+      } else if (
+        matchesKeybind(code, 'skill1', kb) ||
+        matchesKeybind(code, 'skill2', kb) ||
+        matchesKeybind(code, 'skill3', kb) ||
+        matchesKeybind(code, 'skill4', kb)
+      ) {
+        const slotIdx = matchesKeybind(code, 'skill1', kb)
+          ? 0
+          : matchesKeybind(code, 'skill2', kb)
+            ? 1
+            : matchesKeybind(code, 'skill3', kb)
+              ? 2
+              : 3;
         if (pcAimSourceRef.current === `KEY_SKILL_${slotIdx}`) {
           const yaw = gameRefs.aimPreview.yaw;
           cancelPcAim();
@@ -1245,6 +1550,7 @@ export function Player() {
     };
 
     const performInteract = () => {
+      if (gameRefs.isSwimmingLocal) return;
       const storeNow = useGameStore.getState();
       if (storeNow.isSpectating || storeNow.pvpMatchEnded || storeNow.playerState === 'DOWNED') return;
       if (storeNow.nearbyLootId) {
@@ -1271,7 +1577,9 @@ export function Player() {
     };
     mobileInput.triggerInteract = performInteract;
     mobileInput.triggerWeaponArt = (overrideYaw?: number) => performWeaponArt(true, overrideYaw);
-    mobileInput.triggerTactical = () => useGameStore.getState().useNextTacticalItem();
+    mobileInput.triggerTactical = () => {
+      if (!gameRefs.isSwimmingLocal) useGameStore.getState().useNextTacticalItem();
+    };
     mobileInput.triggerTorch = () => {
       if (!gameRefs.isSwimmingLocal) useGameStore.getState().useTorch();
     };
@@ -1547,10 +1855,24 @@ export function Player() {
         ? evaluateLiveWorldSurface(tr.x, tr.z)
         : null;
     const isSwimming = Boolean(curSurface?.isSwimming) && !isDowned;
+    const waterDepth: 'NONE' | 'SHALLOW' | 'DEEP' = isSwimming
+      ? curSurface?.waterDepth === 'DEEP' || curSurface?.surface === 'DEEP_WATER'
+        ? 'DEEP'
+        : 'SHALLOW'
+      : 'NONE';
+    const isDrowning = isSwimming && Boolean(gameRefs.staminaState.isDrowning);
     gameRefs.isSwimmingLocal = isSwimming;
-    if (lastIsSwimmingRef.current !== isSwimming) {
+    gameRefs.isDrowningLocal = isDrowning;
+    gameRefs.waterDepthLocal = waterDepth;
+    if (
+      lastIsSwimmingRef.current !== isSwimming ||
+      lastIsDrowningRef.current !== isDrowning ||
+      lastWaterDepthRef.current !== waterDepth
+    ) {
       lastIsSwimmingRef.current = isSwimming;
-      store.setIsSwimming(isSwimming);
+      lastIsDrowningRef.current = isDrowning;
+      lastWaterDepthRef.current = waterDepth;
+      store.setSwimmingState(isSwimming, isDrowning, waterDepth);
     }
 
     if (isSwimming) {
@@ -1565,11 +1887,18 @@ export function Player() {
       if (gameRefs.aimPreview.active) gameRefs.aimPreview.active = false;
     }
 
-    const targetSurfaceOffsetY = isSwimming ? -0.58 : (curSurface?.elevationY ?? 0);
+    // Drowning sinks character noticeably deeper into the river with urgent bobbing!
+    const targetSurfaceOffsetY = isSwimming
+      ? isDrowning
+        ? -1.06 + Math.sin(now * 0.011) * 0.06
+        : waterDepth === 'DEEP'
+          ? -0.64
+          : -0.52
+      : (curSurface?.elevationY ?? 0);
     surfaceOffsetYRef.current = THREE.MathUtils.damp(
       surfaceOffsetYRef.current,
       targetSurfaceOffsetY,
-      (curSurface?.elevationY ?? 0) > 0.001 ? 28 : 16,
+      (curSurface?.elevationY ?? 0) > 0.001 ? 28 : isDrowning ? 9 : 16,
       dt
     );
 
@@ -1604,6 +1933,7 @@ export function Player() {
       store.pvpMatchEnded ||
       store.inventoryOpen ||
       store.forgeOpen ||
+      Boolean(useNpcStore.getState().activeModal) ||
       store.portalModalOpen ||
       store.pauseOpen ||
       store.pendingPerkChoices.length > 0
@@ -1672,6 +2002,11 @@ export function Player() {
 
     const zone = getZoneForPosition(tr.x, tr.z);
     store.setZone(zone);
+    const liveRegId = sampleLiveBiomeAt(tr.x, tr.z)?.primaryRegion?.id || '';
+    if (liveRegId && liveRegId !== lastRegionIdRef.current) {
+      lastRegionIdRef.current = liveRegId;
+      emitGameplayEvent('REGION_ENTERED', { regionId: liveRegId });
+    }
 
     // Stealth detection covers Stealth Bushes, Smoke Bomb Clouds, AND Dynamic STEALTH_HIDE Map Assets!
     const coverId = getStealthCoverIdAt(tr.x, tr.z) ?? findDynamicStealthCoverAt(tr.x, tr.z);
@@ -1873,16 +2208,19 @@ export function Player() {
     if (isRooted || isSkillCastLocked) {
       targetVx = 0;
       targetVz = 0;
-      // Keep stamina regeneration ticking while standing still during cast lock
+      // Keep stamina ticking (drains if already in water, regens on land)
       const stamCfg = getLiveGameConfig().stamina;
       _staminaStepInput.wantsSprint = false;
       _staminaStepInput.isMoving = false;
+      _staminaStepInput.isSwimming = isSwimming;
+      _staminaStepInput.waterDepth = waterDepth;
       _staminaStepInput.isStunned = isRooted || now < gameRefs.playerHurtFlashUntil;
       _staminaStepInput.isDead = store.gameOver;
       _staminaStepInput.isDowned = isDowned;
       _staminaStepInput.isDodging = false;
       _staminaStepInput.isAttacking = true;
-      stepStaminaState(gameRefs.staminaState, _staminaStepInput, stamCfg, dt, now, store.player.maxStamina);
+      const charStamRegen = getActiveCharacterDef()?.baseStats?.staminaRegenPerSec;
+      stepStaminaState(gameRefs.staminaState, _staminaStepInput, stamCfg, dt, now, store.player.maxStamina, charStamRegen);
       gameRefs.isSprintingLocal = false;
       animInputRef.current.isSprinting = false;
       store.syncStaminaHud(
@@ -1908,28 +2246,43 @@ export function Player() {
       const inMag = Math.min(1, Math.hypot(inX, inZ));
 
       const stamCfg = getLiveGameConfig().stamina;
-      _staminaStepInput.wantsSprint = KEYS.shift || mobileInput.sprinting;
+      _staminaStepInput.wantsSprint = !isSwimming && (KEYS.shift || mobileInput.sprinting);
       _staminaStepInput.isMoving = inMag > 0.08;
+      _staminaStepInput.isSwimming = isSwimming;
+      _staminaStepInput.waterDepth = waterDepth;
       _staminaStepInput.isStunned = now < gameRefs.rootedUntil || now < gameRefs.playerHurtFlashUntil;
       _staminaStepInput.isDead = store.gameOver;
       _staminaStepInput.isDowned = isDowned;
       _staminaStepInput.isDodging = isDodging;
       _staminaStepInput.isAttacking = attackActiveRef.current;
+      const charStamRegen = getActiveCharacterDef()?.baseStats?.staminaRegenPerSec;
+      const weatherStamRegenMult = store.mode === 'PVP' ? 1.0 : gameRefs.activeWeather.staminaRegenMult;
+      const weatherStamDrainMult = store.mode === 'PVP' ? 1.0 : gameRefs.activeWeather.staminaDrainMult;
+      const effectiveCharRegen =
+        (charStamRegen && charStamRegen > 0 ? charStamRegen : (stamCfg.regenPerSec || 22)) *
+        weatherStamRegenMult;
       const isSprintingNow = stepStaminaState(
         gameRefs.staminaState,
         _staminaStepInput,
         stamCfg,
         dt,
         now,
-        store.player.maxStamina
+        store.player.maxStamina,
+        effectiveCharRegen
       );
+      if (isSprintingNow && weatherStamDrainMult > 1.01) {
+        const extraDrain = (stamCfg.sprintCostPerSec || 18) * (weatherStamDrainMult - 1) * dt;
+        gameRefs.staminaState.current = Math.max(0, gameRefs.staminaState.current - extraDrain);
+      }
       if (
+        !isSwimming &&
         !isSprintingNow &&
         !isDodging &&
         now < gameRefs.playerSkillBuff.untilMs &&
         gameRefs.playerSkillBuff.staminaRegenMult > 1.01
       ) {
-        const bonusRegen = (stamCfg.regenPerSec || 22) * (gameRefs.playerSkillBuff.staminaRegenMult - 1) * dt;
+        const effectiveBaseRegen = charStamRegen && charStamRegen > 0 ? charStamRegen : (stamCfg.regenPerSec || 22);
+        const bonusRegen = effectiveBaseRegen * (gameRefs.playerSkillBuff.staminaRegenMult - 1) * dt;
         gameRefs.staminaState.current = Math.min(
           gameRefs.staminaState.max,
           gameRefs.staminaState.current + bonusRegen
@@ -1943,12 +2296,31 @@ export function Player() {
         gameRefs.staminaState.isExhausted
       );
 
+      // Gradual drowning HP drain when out of stamina in the river (every 500ms until HP reaches 0!)
+      const drowningNow = isSwimming && Boolean(gameRefs.staminaState.isDrowning);
+      gameRefs.isDrowningLocal = drowningNow;
+      if (drowningNow && !isDowned && !store.gameOver) {
+        if (now - gameRefs.lastDrownDotAt >= 500) {
+          gameRefs.lastDrownDotAt = now;
+          const drownTickDmg = Math.max(1, Math.round((stamCfg.drownDamagePerSec || 14) * 0.5));
+          store.applyBossMudDotDamage(drownTickDmg, 'DROWN');
+        }
+      } else {
+        gameRefs.lastDrownDotAt = 0;
+      }
+
       if (inMag > 0.08) {
         const wx = (inX - inZ) * Math.SQRT1_2;
         const wz = (-inX - inZ) * Math.SQRT1_2;
         const len = Math.hypot(wx, wz) || 1;
-        // Combine mud slow, shallow-water slow (centralized physical rules), Wind Shrine (+35%), Wind Step (+25%), Sprint, and Co-op DOWNED crawl (25%)
-        const waterSlowMult = curSurface ? curSurface.moveSpeedMult : 1.0;
+        // Combine mud slow, dynamic swim/drown speed, Wind Shrine (+35%), Wind Step (+25%), Sprint, and Co-op DOWNED crawl (25%)
+        const waterSlowMult = isSwimming
+          ? drowningNow
+            ? stamCfg.drownSpeedMult || 0.26
+            : waterDepth === 'DEEP'
+              ? stamCfg.swimSpeedMult || 0.58
+              : Math.min(curSurface?.moveSpeedMult ?? 0.65, (stamCfg.swimSpeedMult || 0.58) * 1.12)
+          : (curSurface ? curSurface.moveSpeedMult : 1.0);
         const windMult = now < gameRefs.windBuffUntil ? 1.35 : 1.0;
         const stepMult = now < gameRefs.windStepUntil ? 1.25 : 1.0;
         const sprintMult = isSprintingNow ? stamCfg.sprintSpeedMult : 1.0;
@@ -1957,6 +2329,7 @@ export function Player() {
           now < gameRefs.playerSkillBuff.untilMs ? gameRefs.playerSkillBuff.speedMult : 1.0
         );
         const skillSlowMult = now < gameRefs.playerSkillSlow.untilMs ? gameRefs.playerSkillSlow.mult : 1.0;
+        const weatherSpeedMult = store.mode === 'PVP' ? 1.0 : gameRefs.activeWeather.moveSpeedMult;
         const downedMult = isDowned ? 0.25 : 1.0;
         const baseMoveSpeed =
           store.player.moveSpeed *
@@ -1967,6 +2340,7 @@ export function Player() {
           sprintMult *
           skillSpeedMult *
           skillSlowMult *
+          weatherSpeedMult *
           downedMult;
         const activeArtNow = getActivePlayerWeaponArt(store.player.equippedMelee, store.player.equippedBow);
         const aimingBowNow =
@@ -2005,6 +2379,10 @@ export function Player() {
 
     let vx = _smoothedVel.x;
     let vz = _smoothedVel.y;
+    if (store.mode !== 'PVP' && !isDowned && !store.gameOver && !isDodging) {
+      vx += gameRefs.activeWeather.windPushX;
+      vz += gameRefs.activeWeather.windPushZ;
+    }
 
     const lockedArenaBoss =
       gameRefs.isLockedInBossArena && gameRefs.lockedBossArenaId
@@ -2037,30 +2415,7 @@ export function Player() {
       }
     }
 
-    // Deep River & Coastal Bay smooth bank blocking via centralized physical rules (bridges allow full crossing with side guardrails!)
-    if (store.mode !== 'PVP' && !store.tutorialMode) {
-      const nextX = tr.x + vx * dt;
-      const nextZ = tr.z + vz * dt;
-      const nextSurface = evaluateLiveWorldSurface(nextX, nextZ);
-      if (!nextSurface.walkable) {
-        const pLen = Math.hypot(nextSurface.pushOutX, nextSurface.pushOutZ);
-        if (pLen > 1e-4) {
-          const nx = nextSurface.pushOutX / pLen;
-          const nz = nextSurface.pushOutZ / pLen;
-          const inwardDot = vx * nx + vz * nz;
-          if (inwardDot < 0) {
-            vx -= inwardDot * nx;
-            vz -= inwardDot * nz;
-            _smoothedVel.set(vx, vz);
-          }
-          // Only push back to dry bank if NOT standing on a bridge (prevents bridge-to-shore teleporting)
-          if (curSurface && curSurface.surface !== 'BRIDGE' && !curSurface.walkable) {
-            tr.x += curSurface.pushOutX * 0.55;
-            tr.z += curSurface.pushOutZ * 0.55;
-          }
-        }
-      }
-    }
+    // Deep rivers & lakes are now fully swimmable (draining stamina & drowning at 0 stamina) — never snap/push player back to shore!
 
     // Apply & decay BOUNCE_PAD impulse smoothly (zero allocation)
     const bi = gameRefs.dynamicAssetBounceImpulse;
@@ -2400,7 +2755,14 @@ export function Player() {
     const isAimingBowArt =
       activeArtForBow?.art.kind === 'STARLIGHT_VOLLEY' &&
       (pcAimKindRef.current === 'ART' || (mobileInput.aimActive && mobileInput.aimKind === 'ART'));
-    const isDrawingBow =
+    const isPrimaryBowEquipped = !store.player.equippedMelee.isUnarmed && store.player.equippedMelee.type === 'BOW';
+    const isAimingPrimaryBow =
+      !isDowned &&
+      !isSwimming &&
+      !isDodging &&
+      isPrimaryBowEquipped &&
+      (pcAimKindRef.current === 'MELEE' || (mobileInput.aimActive && mobileInput.aimKind === 'MELEE'));
+    const isAimingSecondary =
       !isDowned &&
       !isSwimming &&
       !isDodging &&
@@ -2408,6 +2770,7 @@ export function Player() {
       (pcAimKindRef.current === 'BOW' ||
         (mobileInput.aimActive && mobileInput.aimKind === 'BOW') ||
         isAimingBowArt);
+    const isDrawingBow = isAimingPrimaryBow || isAimingSecondary;
 
     if (isDrawingBow) {
       if (bowAimStartRef.current === 0) bowAimStartRef.current = now;
@@ -2425,6 +2788,8 @@ export function Player() {
         : 0;
 
     const usingBow = isDrawingBow || now < bowVisualUntilRef.current;
+    const usingSecondaryNow =
+      isAimingSecondary || (!isAimingPrimaryBow && !isPrimaryBowEquipped && now < bowVisualUntilRef.current);
     gameRefs.isAttackingLocal = attackActiveRef.current;
     gameRefs.usingBowLocal = usingBow;
 
@@ -2441,6 +2806,7 @@ export function Player() {
       : 0;
     animIn.comboStep = attackStepRef.current;
     animIn.usingBow = usingBow;
+    animIn.usingSecondary = usingSecondaryNow;
     animIn.bowDrawProgress = bowDrawProgress;
     animIn.bowReleaseProgress = bowReleaseProgress;
     animIn.dodgeProgress = isDodging
@@ -2449,6 +2815,7 @@ export function Player() {
     animIn.hurtFlash = now < gameRefs.playerHurtFlashUntil;
     animIn.isStealthed = isActuallyStealthed;
     animIn.isSwimming = isSwimming;
+    animIn.isDrowning = gameRefs.isDrowningLocal;
     animIn.isSpawnProtected = now < gameRefs.spawnProtectionUntil;
     animIn.isDowned = isDowned;
     const torchRemMs = gameRefs.torchUntil - now;
@@ -2474,17 +2841,23 @@ export function Player() {
     useCharacterStore.getState().pruneWorldSkillVfx(Date.now());
   });
 
-  // Dynamic Character & Skin subscriptions + 4-Skill Executor
+  // Dynamic Character, Skin & Gender subscriptions + 4-Skill Executor
   const selectedCharId = useCharacterStore((s) => s.selectedCharacterId);
   const selectedSkinsMap = useCharacterStore((s) => s.selectedSkins);
+  const selectedGendersMap = useCharacterStore((s) => s.selectedGenders);
   const allSkinsList = useCharacterStore((s) => s.skins);
   const activeCharSkillCast = useCharacterStore((s) => s.activeSkillCast);
   const worldSkillVfx = useCharacterStore((s) => s.worldSkillVfx);
 
-  const activeSkinUrl = useMemo(() => {
-    const sk = getActiveSkinDef(selectedCharId);
-    return sk?.modelUrl || sk?.defaultModelPath || null;
-  }, [selectedCharId, selectedSkinsMap, allSkinsList]);
+  const activeSkinDef = useMemo(
+    () => getActiveSkinDef(selectedCharId),
+    [selectedCharId, selectedSkinsMap, allSkinsList]
+  );
+  const activeGender = useMemo(
+    () => getActiveGender(selectedCharId),
+    [selectedCharId, selectedGendersMap]
+  );
+  const activeSkinUrl = resolveSkinModelUrlForGender(activeSkinDef, activeGender) || null;
 
   useEffect(() => {
     const canCastCharacterSkill = (slotIndex: number, warnStamina = false): boolean => {
@@ -2533,6 +2906,7 @@ export function Player() {
     };
 
     const performCharacterSkill = (slotIndex: number, overrideYaw?: number) => {
+      if (gameRefs.isSwimmingLocal) return;
       const storeNow = useGameStore.getState();
       if (
         !storeNow.started ||
@@ -2651,14 +3025,16 @@ export function Player() {
       const primaryZone = skill.damageZones[0];
       const isMultiplayer = storeNow.mode === 'COOP' || storeNow.mode === 'PVP';
 
-      // Set cooldown + trigger smooth animation clip + concrete 3D Skill VFX
+      // Set cooldown + trigger smooth animation clip + concrete 3D Skill VFX (tinted by Skin VFX if set)
+      const skinSkillTint = getActiveSkinDef(charDef.id)?.skinVfx?.skillTintHex || '';
+      const effectiveSkillColor = skinSkillTint || skill.vfxColorHex;
       charStore.setSkillCooldown(slotIndex, wallNow + Math.round(skill.cooldownSec * 1000));
       charStore.setActiveSkillCast({
         slot: skill.slot,
         clip: skill.clip || `Skill_${skill.slot}`,
         startedAt: wallNow,
         durationMs: durMs,
-        vfxColorHex: skill.vfxColorHex,
+        vfxColorHex: effectiveSkillColor,
       });
 
       if (vfxPreset) {
@@ -2670,7 +3046,7 @@ export function Player() {
           casterX: vfxAnchorX,
           casterZ: vfxAnchorZ,
           casterYaw: castYaw,
-          vfxColorHex: skill.vfxColorHex,
+          vfxColorHex: effectiveSkillColor,
           radius: primaryZone?.radius ?? 3.2,
           length: primaryZone?.length ?? 5.5,
           angleDeg: primaryZone?.angleDeg ?? 50,
@@ -2684,7 +3060,14 @@ export function Player() {
       storeNow.breakLocalStealth();
 
       // Archetype-appropriate sound feedback (supports GLB-only skills where vfxPreset is null)
-      if (vfxPreset === 'SHURIKEN_FAN' || vfxPreset === 'ARCANE_BOLT' || (!vfxPreset && primaryZone?.shape === 'PROJECTILE')) {
+      if (
+        vfxPreset === 'SHURIKEN_FAN' ||
+        vfxPreset === 'ARCANE_BOLT' ||
+        vfxPreset === 'PIERCING_ARROW' ||
+        vfxPreset === 'ARROW_RAIN' ||
+        vfxPreset === 'STARLIGHT_BARRAGE' ||
+        (!vfxPreset && primaryZone?.shape === 'PROJECTILE')
+      ) {
         soundEngine.playBowRelease();
       } else if (
         vfxPreset === 'HOLY_SLAM' ||
@@ -2810,7 +3193,12 @@ export function Player() {
             const speed = Math.max(10, Math.min(34, eff.projectileSpeed || 20));
             const range = Math.max(5, eff.length || 12);
             const mult = Math.max(0.1, eff.damageMult || 1.0) * atkBuff;
-            const projKind = vfxPreset === 'SHURIKEN_FAN' ? ('SHURIKEN' as const) : ('ARCANE_BOLT' as const);
+            const projKind =
+              vfxPreset === 'SHURIKEN_FAN'
+                ? ('SHURIKEN' as const)
+                : vfxPreset === 'PIERCING_ARROW' || vfxPreset === 'STARLIGHT_BARRAGE'
+                  ? ('STARLIGHT_ARROW' as const)
+                  : ('ARCANE_BOLT' as const);
             const { damage, isCrit } = curStore.calculatePlayerDamage(weapon, mult, 0);
             for (let pi = 0; pi < count; pi++) {
               const frac = count === 1 ? 0 : pi / (count - 1) - 0.5;
@@ -3053,6 +3441,7 @@ export function Player() {
           meleeScale={meleeDef?.transform?.defaultScale ?? 1.0}
           meleeAmbientVfx={meleeDef?.ambientVfx ?? null}
           bowColor={equippedBow.colorHex}
+          bowType={equippedBow.type}
           bowRarity={equippedBow.rarity}
           bowUnarmed={Boolean(equippedBow.isUnarmed)}
           bowModelUrl={bowModelUrl}
@@ -3060,6 +3449,7 @@ export function Player() {
           bowAmbientVfx={bowDef?.ambientVfx ?? null}
           animInputRef={animInputRef}
           characterSkinUrl={activeSkinUrl}
+          skinVfx={activeSkinDef?.skinVfx ?? null}
           activeSkillClip={activeCharSkillCast}
         />
 

@@ -26,8 +26,13 @@ import {
   type ItemElement,
 } from '../../../shared/itemAssetTypes.mjs';
 import { useGameStore } from '../../store/useGameStore';
+import { useCharacterStore } from '../../store/useCharacterStore';
 import { resolveItemDefForWeapon, useItemAssetStore } from '../../store/useItemAssetStore';
-import { RARITY_COLORS } from '../../data/weapons';
+import {
+  getWeaponCompatibilityInfo,
+  getWeaponSlotBadgeText,
+  RARITY_COLORS,
+} from '../../data/weapons';
 import {
   getScaledWeaponArtCooldownMs,
   getWeaponArtForWeapon,
@@ -109,6 +114,8 @@ export function ItemInspectModal() {
   const player = useGameStore((s) => s.player);
   const mode = useGameStore((s) => s.mode);
   const roomPlayers = useGameStore((s) => s.roomPlayers);
+  const characters = useCharacterStore((s) => s.characters);
+  const selectedCharacterId = useCharacterStore((s) => s.selectedCharacterId);
 
   useEffect(() => {
     if (!inspectedTarget) return;
@@ -230,13 +237,19 @@ export function ItemInspectModal() {
         ? Math.max(1, roomPlayers.length || 1)
         : 1;
 
+  const resolvedWeaponType = weaponInstance?.type ?? itemDef?.weaponClass ?? null;
+  const weaponCompat =
+    !isCurrency && (itemDef?.itemType === 'WEAPON' || weaponInstance) && resolvedWeaponType
+      ? getWeaponCompatibilityInfo(resolvedWeaponType, characters, selectedCharacterId)
+      : null;
+
   const syntheticWeaponForArt: WeaponData | null =
     weaponInstance ??
     (itemDef && itemDef.itemType === 'WEAPON'
       ? {
           id: itemDef.id,
           name: itemDef.name.en,
-          type: itemDef.weaponClass === 'BOW' ? 'BOW' : itemDef.weaponClass === 'GREATSWORD' ? 'GREATSWORD' : 'SWORD',
+          type: (itemDef.weaponClass || 'SWORD') as WeaponData['type'],
           rarity: itemDef.rarity,
           damageBonus: itemDef.stats.damageBonus ?? 10,
           attackSpeedMultiplier: itemDef.stats.attackSpeedMultiplier ?? 1,
@@ -317,6 +330,19 @@ export function ItemInspectModal() {
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-stone-900/90 border border-stone-700/80 text-stone-300">
                   {typeLabel}
                 </span>
+                {weaponCompat && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide border ${
+                      weaponCompat.slotRole === 'PRIMARY'
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                        : weaponCompat.slotRole === 'SECONDARY'
+                          ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
+                          : 'bg-purple-500/20 border-purple-400/60 text-purple-200'
+                    }`}
+                  >
+                    {getWeaponSlotBadgeText(weaponCompat.slotRole, lang)}
+                  </span>
+                )}
                 {elementMeta && (
                   <span
                     className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide border"
@@ -415,6 +441,47 @@ export function ItemInspectModal() {
                   accent="text-emerald-300"
                 />
               </div>
+
+              {weaponCompat && weaponCompat.compatibleClasses.length > 0 && (
+                <div className="rounded-xl bg-stone-950/90 border border-stone-800 px-3 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                    <span>{tr(lang, 'Lớp Nhân Vật Có Thể Sử Dụng', 'Compatible Character Classes')}</span>
+                    <span className={weaponCompat.activeCharSlot ? 'text-emerald-300' : 'text-rose-400'}>
+                      {weaponCompat.activeCharSlot
+                        ? weaponCompat.activeCharSlot === 'PRIMARY'
+                          ? tr(lang, '✓ Dùng làm Vũ khí Chính', '✓ Usable as Primary')
+                          : tr(lang, '✓ Dùng làm Vũ khí Phụ', '✓ Usable as Secondary')
+                        : tr(lang, '✕ Nhân vật hiện tại không dùng được', '✕ Incompatible with current class')}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {weaponCompat.compatibleClasses.map((cls) => {
+                      const slotHint =
+                        cls.slots.length === 2
+                          ? tr(lang, 'Chính/Phụ', 'Pri/Sec')
+                          : cls.slots[0] === 'PRIMARY'
+                            ? tr(lang, 'Chính', 'Primary')
+                            : tr(lang, 'Phụ', 'Secondary');
+                      return (
+                        <span
+                          key={cls.id}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                            cls.isActive ? 'ring-1 ring-amber-300/80' : ''
+                          }`}
+                          style={{
+                            color: cls.colorHex,
+                            borderColor: `${cls.colorHex}66`,
+                            backgroundColor: `${cls.colorHex}18`,
+                          }}
+                        >
+                          <span>{lang === 'en' ? cls.name.en : cls.name.vi}</span>
+                          <span className="text-[9px] opacity-80">({slotHint})</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {hasDurability && durMax !== null && durPct !== null && (
                 <div className="rounded-xl bg-stone-950/90 border border-stone-800 px-3 py-2 space-y-1">

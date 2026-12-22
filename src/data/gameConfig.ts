@@ -3,11 +3,17 @@
  * Loaded from GET /api/game-config on boot and updated live via WebSocket GAME_CONFIG_UPDATED.
  */
 
+import { useEffect, useState } from 'react';
 import {
   buildDefaultAudioBgmConfig,
   sanitizeAudioBgmConfig,
   type AudioBgmConfig,
 } from '../../shared/bgmCatalog.mjs';
+import {
+  buildDefaultKeybindsConfig,
+  sanitizeKeybindsConfig,
+  type KeybindsConfig,
+} from '../../shared/keybindsConfig.mjs';
 
 export interface GameModesConfig {
   soloEnabled: boolean;
@@ -102,6 +108,12 @@ export interface GameBalanceConfig {
     dodgeCost: number;
     skillCostDefault: number;
     minStaminaToSprint: number;
+    shallowSwimCostPerSec: number;
+    deepSwimCostPerSec: number;
+    swimIdleDrainRatio: number;
+    drownDamagePerSec: number;
+    swimSpeedMult: number;
+    drownSpeedMult: number;
   };
   durability: {
     enabled: boolean;
@@ -131,43 +143,55 @@ export interface GameBalanceConfig {
     successRateDecayPerLevel: number;
     downgradeOnFail: boolean;
   };
+  weaponSell: {
+    enabled: boolean;
+    baseSellRatio: number;
+    minDurabilityPriceRatio: number;
+    durabilityExponent: number;
+    upgradeBonusPerLevelPct: number;
+    fallbackCommonPrice: number;
+    fallbackRarePrice: number;
+    fallbackEpicPrice: number;
+    fallbackLegendaryPrice: number;
+  };
   gameModes: GameModesConfig;
   audio: AudioBgmConfig;
+  keybinds: KeybindsConfig;
 }
 
 export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
   map: {
     baseHalfSize: 48,
     halfSizePerPlayer: 8,
-    soloHalfSize: 360,
-    coopBaseHalfSize: 360,
-    coopHalfSizePerPlayer: 20,
+    soloHalfSize: 560,
+    coopBaseHalfSize: 560,
+    coopHalfSizePerPlayer: 30,
     soloBossCount: 5,
     coopBossCount: 5,
   },
   mobs: {
-    soloCount: 22,
-    coopBaseCount: 22,
-    coopPerPlayer: 7,
-    pvpBaseCount: 20,
-    pvpPerPlayer: 6,
+    soloCount: 42,
+    coopBaseCount: 44,
+    coopPerPlayer: 10,
+    pvpBaseCount: 24,
+    pvpPerPlayer: 7,
     pvpFogZeroMobRadius: 24,
   },
   player: {
     baseMaxHp: 100,
-    baseAttack: 15,
-    baseDefense: 2,
+    baseAttack: 12,
+    baseDefense: 1,
     baseMoveSpeed: 6.0,
-    baseCritChance: 0.1,
+    baseCritChance: 0.07,
     baseCritMultiplier: 1.5,
   },
   cooldowns: {
-    dodgeBaseMs: 1800,
+    dodgeBaseMs: 2200,
     multiplayerScaleStep: 0.16,
-    dashSlashMs: 10500,
-    solarWhirlwindMs: 13000,
-    radiantWaveMs: 13500,
-    starlightVolleyMs: 10500,
+    dashSlashMs: 12500,
+    solarWhirlwindMs: 15500,
+    radiantWaveMs: 16000,
+    starlightVolleyMs: 12500,
   },
   weapons: {
     rustyShortSword: 5,
@@ -187,16 +211,16 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
     explosivePodDamage: 45,
   },
   enemies: {
-    slimeHp: 45,
-    slimeAtk: 10,
-    wispHp: 60,
-    wispAtk: 14,
-    wolfHp: 85,
-    wolfAtk: 18,
-    bossBaseHp: 900,
-    bossHpPerPlayer: 350,
-    bossBaseAtk: 32,
-    bossAtkPerPlayer: 4,
+    slimeHp: 75,
+    slimeAtk: 15,
+    wispHp: 105,
+    wispAtk: 21,
+    wolfHp: 150,
+    wolfAtk: 28,
+    bossBaseHp: 1600,
+    bossHpPerPlayer: 550,
+    bossBaseAtk: 46,
+    bossAtkPerPlayer: 7,
   },
   worldTimers: {
     dayDurationSec: 180,
@@ -210,15 +234,21 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
   },
   stamina: {
     maxStamina: 100,
-    maxStaminaPerLevel: 10,
-    regenPerSec: 22,
-    regenDelayMs: 900,
-    exhaustedLockMs: 1600,
-    sprintSpeedMult: 1.45,
-    sprintCostPerSec: 20,
-    dodgeCost: 25,
-    skillCostDefault: 30,
-    minStaminaToSprint: 12,
+    maxStaminaPerLevel: 8,
+    regenPerSec: 16,
+    regenDelayMs: 1250,
+    exhaustedLockMs: 2200,
+    sprintSpeedMult: 1.42,
+    sprintCostPerSec: 22,
+    dodgeCost: 32,
+    skillCostDefault: 35,
+    minStaminaToSprint: 14,
+    shallowSwimCostPerSec: 8,
+    deepSwimCostPerSec: 17,
+    swimIdleDrainRatio: 0,
+    drownDamagePerSec: 18,
+    swimSpeedMult: 0.56,
+    drownSpeedMult: 0.25,
   },
   durability: {
     enabled: true,
@@ -236,17 +266,28 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
   },
   forge: {
     maxLevel: 5,
-    baseCost: 30,
-    costMultiplier: 1.65,
+    baseCost: 45,
+    costMultiplier: 1.8,
     stoneBaseCost: 1,
     stoneCostStep: 1,
-    damagePctPerLevel: 0.15,
+    damagePctPerLevel: 0.11,
     flatDamagePerLevel: 2,
-    critBonusPerLevel: 0.02,
-    durabilityBonusPerLevel: 10,
-    safeLevel: 3,
-    successRateDecayPerLevel: 0.15,
+    critBonusPerLevel: 0.015,
+    durabilityBonusPerLevel: 8,
+    safeLevel: 2,
+    successRateDecayPerLevel: 0.2,
     downgradeOnFail: false,
+  },
+  weaponSell: {
+    enabled: true,
+    baseSellRatio: 0.5,
+    minDurabilityPriceRatio: 0.1,
+    durabilityExponent: 1.0,
+    upgradeBonusPerLevelPct: 0.15,
+    fallbackCommonPrice: 30,
+    fallbackRarePrice: 80,
+    fallbackEpicPrice: 200,
+    fallbackLegendaryPrice: 500,
   },
   gameModes: {
     soloEnabled: true,
@@ -257,6 +298,7 @@ export const DEFAULT_GAME_CONFIG: GameBalanceConfig = {
     lockReasonEn: 'This mode is temporarily locked for maintenance. Please check back later!',
   },
   audio: buildDefaultAudioBgmConfig(),
+  keybinds: buildDefaultKeybindsConfig(),
 };
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -293,29 +335,31 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
   const durability = src.durability ?? {};
   const inventory = src.inventory ?? {};
   const forge = src.forge ?? {};
+  const weaponSell = src.weaponSell ?? {};
   const gameModes = src.gameModes ?? {};
   const audio = src.audio ?? {};
+  const keybinds = src.keybinds ?? {};
 
   return {
     map: {
       baseHalfSize: clampInt(map.baseHalfSize, d.map.baseHalfSize, 32, 96),
       halfSizePerPlayer: clampInt(map.halfSizePerPlayer, d.map.halfSizePerPlayer, 0, 20),
-      soloHalfSize: clampInt(map.soloHalfSize, d.map.soloHalfSize, 100, 600),
-      coopBaseHalfSize: clampInt(map.coopBaseHalfSize, d.map.coopBaseHalfSize, 100, 600),
+      soloHalfSize: clampInt(map.soloHalfSize, d.map.soloHalfSize, 100, 1000),
+      coopBaseHalfSize: clampInt(map.coopBaseHalfSize, d.map.coopBaseHalfSize, 100, 1000),
       coopHalfSizePerPlayer: clampInt(
         map.coopHalfSizePerPlayer,
         d.map.coopHalfSizePerPlayer,
         0,
-        60
+        80
       ),
       soloBossCount: clampInt(map.soloBossCount, d.map.soloBossCount, 1, 5),
       coopBossCount: clampInt(map.coopBossCount, d.map.coopBossCount, 1, 5),
     },
     mobs: {
-      soloCount: clampInt(mobs.soloCount, d.mobs.soloCount, 0, 80),
-      coopBaseCount: clampInt(mobs.coopBaseCount, d.mobs.coopBaseCount, 0, 80),
-      coopPerPlayer: clampInt(mobs.coopPerPlayer, d.mobs.coopPerPlayer, 0, 20),
-      pvpBaseCount: clampInt(mobs.pvpBaseCount, d.mobs.pvpBaseCount, 0, 80),
+      soloCount: clampInt(mobs.soloCount, d.mobs.soloCount, 0, 140),
+      coopBaseCount: clampInt(mobs.coopBaseCount, d.mobs.coopBaseCount, 0, 140),
+      coopPerPlayer: clampInt(mobs.coopPerPlayer, d.mobs.coopPerPlayer, 0, 25),
+      pvpBaseCount: clampInt(mobs.pvpBaseCount, d.mobs.pvpBaseCount, 0, 100),
       pvpPerPlayer: clampInt(mobs.pvpPerPlayer, d.mobs.pvpPerPlayer, 0, 20),
       pvpFogZeroMobRadius: clampInt(mobs.pvpFogZeroMobRadius, d.mobs.pvpFogZeroMobRadius, 0, 60),
     },
@@ -407,6 +451,12 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
       dodgeCost: clampInt(stamina.dodgeCost, d.stamina.dodgeCost, 0, 100),
       skillCostDefault: clampInt(stamina.skillCostDefault, d.stamina.skillCostDefault, 0, 100),
       minStaminaToSprint: clampInt(stamina.minStaminaToSprint, d.stamina.minStaminaToSprint, 1, 80),
+      shallowSwimCostPerSec: clampFloat(stamina.shallowSwimCostPerSec, d.stamina.shallowSwimCostPerSec, 0.5, 60, 1),
+      deepSwimCostPerSec: clampFloat(stamina.deepSwimCostPerSec, d.stamina.deepSwimCostPerSec, 1, 80, 1),
+      swimIdleDrainRatio: clampFloat(stamina.swimIdleDrainRatio, d.stamina.swimIdleDrainRatio, 0, 1.0, 2),
+      drownDamagePerSec: clampFloat(stamina.drownDamagePerSec, d.stamina.drownDamagePerSec, 2, 100, 1),
+      swimSpeedMult: clampFloat(stamina.swimSpeedMult, d.stamina.swimSpeedMult, 0.2, 1.2, 2),
+      drownSpeedMult: clampFloat(stamina.drownSpeedMult, d.stamina.drownSpeedMult, 0.1, 0.8, 2),
     },
     durability: {
       enabled: durability.enabled !== false,
@@ -436,6 +486,34 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
       successRateDecayPerLevel: clampFloat(forge.successRateDecayPerLevel, d.forge.successRateDecayPerLevel, 0, 0.4, 2),
       downgradeOnFail: Boolean(forge.downgradeOnFail),
     },
+    weaponSell: {
+      enabled: weaponSell.enabled !== false,
+      baseSellRatio: clampFloat(weaponSell.baseSellRatio, d.weaponSell.baseSellRatio, 0.05, 1.0, 2),
+      minDurabilityPriceRatio: clampFloat(
+        weaponSell.minDurabilityPriceRatio,
+        d.weaponSell.minDurabilityPriceRatio,
+        0.0,
+        0.9,
+        2
+      ),
+      durabilityExponent: clampFloat(weaponSell.durabilityExponent, d.weaponSell.durabilityExponent, 0.3, 3.0, 2),
+      upgradeBonusPerLevelPct: clampFloat(
+        weaponSell.upgradeBonusPerLevelPct,
+        d.weaponSell.upgradeBonusPerLevelPct,
+        0.0,
+        1.0,
+        2
+      ),
+      fallbackCommonPrice: clampInt(weaponSell.fallbackCommonPrice, d.weaponSell.fallbackCommonPrice, 1, 10000),
+      fallbackRarePrice: clampInt(weaponSell.fallbackRarePrice, d.weaponSell.fallbackRarePrice, 1, 20000),
+      fallbackEpicPrice: clampInt(weaponSell.fallbackEpicPrice, d.weaponSell.fallbackEpicPrice, 1, 50000),
+      fallbackLegendaryPrice: clampInt(
+        weaponSell.fallbackLegendaryPrice,
+        d.weaponSell.fallbackLegendaryPrice,
+        1,
+        100000
+      ),
+    },
     gameModes: {
       soloEnabled: gameModes.soloEnabled !== false,
       coopEnabled: gameModes.coopEnabled !== false,
@@ -451,6 +529,7 @@ export function sanitizeGameConfig(raw: unknown): GameBalanceConfig {
           : d.gameModes.lockReasonEn,
     },
     audio: sanitizeAudioBgmConfig(audio),
+    keybinds: sanitizeKeybindsConfig(keybinds),
   };
 }
 
@@ -501,6 +580,15 @@ if (typeof window !== 'undefined') {
 
 export function getLiveGameConfig(): GameBalanceConfig {
   return liveGameConfig;
+}
+
+export function useLiveKeybinds(): KeybindsConfig {
+  const [kb, setKb] = useState<KeybindsConfig>(() => liveGameConfig.keybinds);
+  useEffect(() => {
+    setKb(liveGameConfig.keybinds);
+    return subscribeGameConfig((cfg) => setKb(cfg.keybinds));
+  }, []);
+  return kb;
 }
 
 export function subscribeGameConfig(listener: (cfg: GameBalanceConfig) => void): () => void {

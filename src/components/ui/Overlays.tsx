@@ -997,6 +997,13 @@ export function Overlays() {
               <button
                 type="button"
                 disabled={!gameModes.soloEnabled}
+                title={
+                  !gameModes.soloEnabled
+                    ? language === 'en'
+                      ? gameModes.lockReasonEn
+                      : gameModes.lockReasonVi
+                    : undefined
+                }
                 onClick={() => {
                   if (!gameModes.soloEnabled) return;
                   if (roomCode) multiplayerClient.leaveRoom();
@@ -1023,6 +1030,13 @@ export function Overlays() {
               <button
                 type="button"
                 disabled={!gameModes.coopEnabled}
+                title={
+                  !gameModes.coopEnabled
+                    ? language === 'en'
+                      ? gameModes.lockReasonEn
+                      : gameModes.lockReasonVi
+                    : undefined
+                }
                 onClick={() => {
                   if (!gameModes.coopEnabled) return;
                   if (roomCode && roomMode !== 'COOP') multiplayerClient.leaveRoom();
@@ -1049,6 +1063,13 @@ export function Overlays() {
               <button
                 type="button"
                 disabled={!gameModes.pvpEnabled}
+                title={
+                  !gameModes.pvpEnabled
+                    ? language === 'en'
+                      ? gameModes.lockReasonEn
+                      : gameModes.lockReasonVi
+                    : undefined
+                }
                 onClick={() => {
                   if (!gameModes.pvpEnabled) return;
                   if (roomCode && roomMode !== 'PVP') multiplayerClient.leaveRoom();
@@ -1074,14 +1095,27 @@ export function Overlays() {
               </button>
             </div>
 
-            {(!gameModes.soloEnabled || !gameModes.coopEnabled || !gameModes.pvpEnabled) && (
-              <div className="mt-2 px-3 py-1.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-[10px] text-rose-200 flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span className="truncate">
-                  {language === 'en' ? gameModes.lockReasonEn : gameModes.lockReasonVi}
-                </span>
-              </div>
-            )}
+            {(() => {
+              const lockedModeNames: string[] = [];
+              if (!gameModes.soloEnabled) lockedModeNames.push(tr(language, 'Chơi Đơn', 'Solo'));
+              if (!gameModes.coopEnabled) lockedModeNames.push(tr(language, 'Hợp Tác', 'Co-op'));
+              if (!gameModes.pvpEnabled) lockedModeNames.push(tr(language, 'Đối Kháng', 'PvP'));
+              if (!gameModes.tutorialEnabled) {
+                lockedModeNames.push(tr(language, 'Hướng dẫn Tân thủ', 'Newbie Tutorial'));
+              }
+              if (lockedModeNames.length === 0) return null;
+              return (
+                <div className="mt-2 px-3 py-1.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-[10px] sm:text-[11px] text-rose-200 flex items-start gap-1.5 text-left leading-snug">
+                  <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-rose-100 font-extrabold">
+                      {lockedModeNames.join(', ')}:
+                    </strong>{' '}
+                    {language === 'en' ? gameModes.lockReasonEn : gameModes.lockReasonVi}
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Character & Skin Locker Banner inside Main Menu */}
             {(() => {

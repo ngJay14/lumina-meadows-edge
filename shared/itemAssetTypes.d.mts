@@ -11,7 +11,20 @@ export type ItemAssetType =
   | 'MANA_STONE'
   | 'ENHANCE_STONE';
 
-export type ItemWeaponClass = 'SWORD' | 'GREATSWORD' | 'BOW' | 'STAFF' | 'SPEAR' | 'DAGGER';
+export type ItemWeaponClass =
+  | 'SWORD'
+  | 'GREATSWORD'
+  | 'BOW'
+  | 'STAFF'
+  | 'SPEAR'
+  | 'DAGGER'
+  | 'SHIELD'
+  | 'CROSSBOW'
+  | 'THROWING'
+  | 'ORB'
+  | 'GRIMOIRE';
+export type WeaponCombatStyle = 'MELEE' | 'RANGED_ARROW' | 'RANGED_MAGIC' | 'RANGED_THROWN' | 'SHIELD_BASH';
+export type WeaponSlotPreference = 'PRIMARY' | 'SECONDARY' | 'ANY';
 export type ItemRarity = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
 export type ItemElement = 'NONE' | 'LIGHT' | 'FIRE' | 'FROST' | 'NATURE' | 'WIND' | 'VOID' | 'BLOOD';
 export type RepairTargetScope = 'ALL_WEAPONS' | 'MELEE_ONLY' | 'BOW_ONLY' | 'SPECIFIC_ITEM';
@@ -172,7 +185,12 @@ export interface CreatureLootDropEntry {
 export declare const ITEM_TYPES: ItemAssetType[];
 export declare const ITEM_TYPE_META: Record<ItemAssetType, { label: LocalizedLabel; color: string }>;
 export declare const WEAPON_CLASSES: ItemWeaponClass[];
-export declare const WEAPON_CLASS_META: Record<ItemWeaponClass, { label: LocalizedLabel }>;
+export declare const WEAPON_CLASS_META: Record<
+  ItemWeaponClass,
+  { label: LocalizedLabel; defaultSlot: WeaponSlotPreference; combatStyle: WeaponCombatStyle }
+>;
+export declare function getWeaponCombatStyle(weaponClass: string | null | undefined): WeaponCombatStyle;
+export declare function getWeaponDefaultSlot(weaponClass: string | null | undefined): WeaponSlotPreference;
 export declare const ITEM_RARITIES: ItemRarity[];
 export declare const ITEM_RARITY_META: Record<ItemRarity, { label: LocalizedLabel; color: string }>;
 export declare const ITEM_ELEMENTS: ItemElement[];
